@@ -1,0 +1,335 @@
+/// The profile and its medals, replays, and the pilot that flies the demo.
+namespace starfall
+
+/// A run full of turns, mouse moves, bombs and a resize, recorded as it is played.
+priv fn recorded(seed: u64, steps: u64) -> (World, Replay) {
+    let w = World.new(76, 34, seed)
+    let r = Recorder.new(w)
+    let hand = std.rand.seeded(seed * 77 + 5)
+    let steer = Steer {}
+    for i in 0..steps {
+        if i % 17 == 0 {
+            steer = if i % 500 < 250 { Steer { x: hand.below(3).to_i64() - 1, y: hand.below(3).to_i64() - 1 } }
+                else { Steer { target: .Some((hand.below(9000).to_i64() - 100, hand.below(4000).to_i64())) } }
+        }
+        if i % 700 == 699 { r.bomb(); let _ = w.bomb() }
+        if i == 1500 { r.resize(96, 30); w.resize(96, 30) }
+        r.step(steer)
+        w.advance(steer)
+        w.sounds.clear()
+    }
+    (w, r.replay.clone())
+}
+
+/// Everything that matters about two worlds is the same, down to where each thing is.
+priv fn same(a: World, b: World) -> bool {
+    if a.step != b.step || a.score != b.score || a.lives != b.lives || a.shield != b.shield || a.bombs != b.bombs { return false }
+    if a.gun != b.gun || a.sector != b.sector || a.sector_step != b.sector_step || a.ship_x != b.ship_x || a.ship_y != b.ship_y { return false }
+    if a.combo != b.combo || a.max_combo != b.max_combo || a.sweeps != b.sweeps || a.notice != b.notice || a.sky != b.sky { return false }
+    if a.foes.len() != b.foes.len() || a.foe_shots.len() != b.foe_shots.len() || a.shots.len() != b.shots.len() { return false }
+    if a.drops.len() != b.drops.len() || a.sparks.len() != b.sparks.len() || a.stars.len() != b.stars.len() { return false }
+    for i in 0..a.foes.len() {
+        let (f, g) = (a.foes[i], b.foes[i])
+        if f.kind != g.kind || f.x != g.x || f.y != g.y || f.hp != g.hp || f.armor != g.armor || f.age != g.age { return false }
+    }
+    for i in 0..a.foe_shots.len() { if a.foe_shots[i].x != b.foe_shots[i].x || a.foe_shots[i].y != b.foe_shots[i].y { return false } }
+    for i in 0..a.sparks.len() { if a.sparks[i].x != b.sparks[i].x || a.sparks[i].y != b.sparks[i].y { return false } }
+    for i in 0..a.stars.len() { if a.stars[i].x != b.stars[i].x || a.stars[i].y != b.stars[i].y { return false } }
+    // The next roll of the dice too.
+    let (p, q) = (a.rng.clone(), b.rng.clone())
+    p.below(1_000_000) == q.below(1_000_000)
+}
+
+test "a profile comes back from text as it was" {
+    let p = Profile {
+        best_score: 123_456, total_runs: 78, best_sector: 9, bosses_beaten: 31, max_combo: 44, music_volume: 3,
+        effects_volume: 0, sound_mode: 1, view_style: 2, density: -3, medals: 0b101101,
+    }
+    assert Profile.decode(p.encode()) == p
+    assert Profile.decode((Profile {}).encode()) == Profile {}
+    // Windows line ends and stray spaces.
+    assert Profile.decode(p.encode().replace("\n", "\r\n").replace("=", " = ")) == p
+}
+
+test "a damaged profile keeps what makes sense and stays in range" {
+    for text in ["", "\n\n", "nonsense", "=", "===", "best_score", "best_score=", "best_score=ten", "\u{0}\u{1}é=é",
+        "best_score=99999999999999999999999999"] {
+        assert Profile.decode(text) == Profile {}
+    }
+    let p = Profile.decode("starfall-profile 9\nfuture=7\nbest_score=500\nmusic_volume=99\neffects_volume=-4\nsound_mode=12\ndensity=-50\nview_style=8\nmedals=-1\ntotal_runs=-3\n")
+    assert p.best_score == 500 && p.music_volume == 10 && p.effects_volume == 0 && p.sound_mode == 2
+    assert p.density == -3 && p.view_style == 2 && p.medals == 0 && p.total_runs == 0 && p.best_sector == 0
+    // Bits of medals that don't exist are dropped, and scores fit the display.
+    let p = Profile.decode("medals=1023\nbest_score=9000000000000000000\n")
+    assert p.medals == 63 && p.best_score == 2_000_000_000
+    let _ = p.best_score.to_i32()
+}
+
+test "each medal is won by its own deed, once" {
+    let plain = World.new(60, 24, 1)
+    let p = Profile {}
+    assert p.record(plain).is_empty() && p.total_runs == 1 && p.medals == 0
+    for medal in 0..MEDAL_COUNT {
+        let w = World.new(60, 24, 1)
+        match medal {
+            0 => w.clean_sectors = 1
+            1 => w.armors_broken = 1
+            2 => w.sweeps = 1
+            3 => w.max_combo = COMBO_FULL
+            4 => w.sector = 4
+            _ => w.score = 25_000
+        }
+        let p = Profile {}
+        let fresh = p.record(w)
+        assert fresh.len() == 1 && fresh[0] == MEDAL_NAMES[medal]
+        assert p.has(medal) && p.medals == 1u64 << medal && p.earned().len() == 1
+        assert p.record(w).is_empty() && p.total_runs == 2
+    }
+    // Just short of each.
+    let w = World.new(60, 24, 1)
+    w.max_combo = COMBO_FULL - 1
+    w.sector = 3
+    w.score = 24_999
+    let p = Profile {}
+    assert p.record(w).is_empty()
+    assert !(Profile { medals: 63 }).has(MEDAL_COUNT) && !(Profile {}).has(99)
+}
+
+test "records only go up, and bosses add up over runs" {
+    let p = Profile {}
+    let w = World.new(60, 24, 1)
+    w.score = 900
+    w.sector = 2
+    w.bosses_beaten = 1
+    w.max_combo = 5
+    let _ = p.record(w)
+    let _ = p.record(w)
+    w.score = 100
+    w.sector = 1
+    w.max_combo = 2
+    w.bosses_beaten = 0
+    let _ = p.record(w)
+    assert p.best_score == 900 && p.best_sector == 2 && p.max_combo == 5 && p.bosses_beaten == 2 && p.total_runs == 3
+}
+
+test "settings go from the profile to the game and back" {
+    let g = Game.new(60, 24, 3)
+    let p = Profile { best_score: 700, music_volume: 4, effects_volume: 7, sound_mode: 2, view_style: 1, density: 3, total_runs: 5, medals: 9 }
+    g.apply_profile(p)
+    assert g.best == 700 && g.music_volume == 4 && g.effects_volume == 7 && g.sound == .Silent && g.view_style == 1 && g.density == 3
+    let q = Profile { total_runs: 5, medals: 9 }
+    g.sync_profile(mut q)
+    assert q == p
+    // A lower best on either side never wins.
+    g.best = 50
+    g.sync_profile(mut q)
+    assert q.best_score == 700
+    g.best = 9000
+    g.apply_profile(p)
+    assert g.best == 9000
+}
+
+test "a profile is saved in a new folder, replaced, and read back" {
+    provide { std.sys.MemFs } {
+        let path = "/home/me/starfall/profile.txt"
+        assert load_profile(path) == Profile {}
+        let p = Profile { best_score: 4200, medals: 5 }
+        assert save_profile(path, p) && load_profile(path) == p
+        p.best_score = 9000
+        assert save_profile(path, p) && load_profile(path) == p
+        // No temporary files stay behind.
+        assert std.sys.Fs.list("/home/me/starfall")?.len() == 1
+        // Not text at all.
+        std.sys.Fs.write(path, [0xFFu8, 0xFE, 0, 1])?
+        assert load_profile(path) == Profile {}
+        assert load_profile("/home/me/starfall") == Profile {}
+        assert !save_profile("", p)
+        // A file where the folder should be.
+        assert !save_profile("/home/me/starfall/profile.txt/deeper", p)
+    }
+}
+
+test "a profile survives a real disk" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let folder = std.r#test.TempDir.with_prefix("starfall")?
+        let path = std.path.join(folder.path(), "a/b/profile.txt")
+        let p = Profile { best_score: 77, music_volume: 2 }
+        let saved = save_profile(path, p) && save_profile(path, p)
+        let back = load_profile(path)
+        let files = try { std.sys.Fs.list(std.path.join(folder.path(), "a/b"))?.len() } catch { _ => 99 }
+        folder.close()?
+        assert saved && back == p && files == 1
+    }
+}
+
+test "a replay plays back to exactly the same world" {
+    for seed in 1..=6u64 {
+        let (w, r) = recorded(seed, 4000)
+        assert w.score > 0 && r.steps == 4000
+        let .Some(back) = Replay.decode(r.encode()) else {
+            assert false
+            return
+        }
+        assert back == r
+        assert same(w, back.play())
+    }
+}
+
+test "a replay costs little: nothing for steps where nothing changes" {
+    let w = World.new(60, 24, 9)
+    let r = Recorder.new(w)
+    for _ in 0..5000 { r.step(Steer {}) }
+    assert r.replay.events.is_empty() && r.replay.encode() == "SFR2 9 60 24 5000\n\n"
+    r.step(Steer { x: -1 })
+    r.bomb()
+    r.step(Steer { x: 1, target: .Some((1200, 600)) })
+    r.step(Steer { target: .Some((1260, 540)) })
+    r.step(Steer { target: .Some((1260, 540)) })
+    assert r.replay.encode() == "SFR2 9 60 24 5004\n5000k-1,0 1b m1200,600 1m60,-60\n"
+    assert Replay.decode(r.replay.encode()) == .Some(r.replay.clone())
+}
+
+test "text that isn't a safe replay is refused" {
+    for text in ["", "\n", "SFR2", "SFR1 1 60 24 10\n", "SFR9 1 60 24 10\n", "SFR2 1 60 24\n", "SFR2 x 60 24 10\n", "SFR2 1 10 24 10\n", "SFR2 1 60 5 10\n",
+        "SFR2 1 999999 24 10\n", "SFR2 1 60 24 99999999999\n", "SFR2 18446744073709551615 60 24 10\n", "SFR2 1 60 24 10\n5",
+        "SFR2 1 60 24 10\nz", "SFR2 1 60 24 10\n5é", "SFR2 1 60 24 10\nk5,0", "SFR2 1 60 24 10\nk1", "SFR2 1 60 24 10\nk1,1,1",
+        "SFR2 1 60 24 10\nb7", "SFR2 1 60 24 10\nr1,1", "SFR2 1 60 24 10\n8b 8b", "SFR2 1 60 24 10\nm9223372036854775807,0",
+        "SFR2 1 60 24 10\nm-9223372036854775808,0", "SFR2 1 60 24 10\n99999999999999999999b"] {
+        assert Replay.decode(text) is .None
+    }
+    // Every cut of a real one is either refused or safe to play.
+    let (_, r) = recorded(3, 300)
+    let text = r.encode()
+    for end in 0..text.len() {
+        if Replay.decode(text[0..end]) is .Some(cut) { let _ = cut.play() }
+    }
+}
+
+priv fn key_down(code: u32) -> terminal.Event { terminal.Event.Key { code, mods: 0, kind: terminal.KEY_PRESS } }
+
+test "a game records itself, through bombs, a resize and the shots left in the air at the end" {
+    let g = Game.new(60, 24, 40)
+    g.has_releases = true
+    let _ = g.on_event(key_down(' '))
+    let codes: [u32; 4] = [terminal.KEY_LEFT, terminal.KEY_RIGHT, terminal.KEY_UP, ' ']
+    for i in 0..30_000u64 {
+        if g.phase == .Playing && i % 97 == 0 {
+            let code = codes[i / 97 % 4]
+            let _ = g.on_event(key_down(code))
+            if i % 2 == 0 { let _ = g.on_event(terminal.Event.Key { code, mods: 0, kind: terminal.KEY_RELEASE }) }
+        }
+        if i == 800 { g.fit(Frame { zoom: 1.0, width: 90, height: 30, left: 0.0, top: 0.0 }) }
+        if i == 900 { g.pause() }
+        if i == 950 { let _ = g.on_event(key_down('p')) }
+        g.tick()
+        if g.phase == .Over && g.world.shots.is_empty() { break }
+    }
+    assert g.phase == .Over && g.best == g.world.score
+    let r = g.replay()
+    let back = r.play()
+    assert back.score == g.world.score && back.sector == g.world.sector && back.max_combo == g.world.max_combo && back.is_over()
+}
+
+test "a game whose world is swapped before its first step records the new one" {
+    let g = Game.new(60, 24, 40)
+    let _ = g.on_event(key_down(' '))
+    g.world = World.new(100, 30, g.seed)
+    assert g.bomb()
+    for _ in 0..500 { g.tick() }
+    let r = g.replay()
+    assert r.width == 100 && r.events.len() == 1 && same(g.world, r.play())
+    // But one that was only resized keeps its recording.
+    let g = Game.new(60, 24, 40)
+    let _ = g.on_event(key_down(' '))
+    g.fit(Frame { zoom: 1.0, width: 100, height: 30, left: 0.0, top: 0.0 })
+    for _ in 0..500 { g.tick() }
+    let r = g.replay()
+    assert r.width == 60 && same(g.world, r.play())
+}
+
+test "the pilot steps out of the way of a shot, a foe and a wall of shots with one gap" {
+    let empty = World.new(60, 24, 1)
+    empty.warp = 9999
+    empty.safe = 0
+    empty.shield = 0
+    // Straight at it, from both walls and the middle.
+    for start in [0i64, 27, 55] {
+        let w = World.new(60, 24, 1)
+        w.warp = 9999
+        w.safe = 0
+        w.shield = 0
+        w.ship_x = start * CELL
+        for _ in 0..6 {
+            for lean in [-10i64, 0, 10] { w.foe_shots.push(Shot { x: w.ship_x + 2 * CELL, y: 6 * CELL, dx: lean, dy: CELL / 4 }) }
+            for _ in 0..90 { w.advance(autopilot(w)) }
+        }
+        assert w.lives == 3 && w.hits == 0
+    }
+    let w = empty
+    let col: i64 = 0
+    while col < 60 {
+        if (col - 12).abs() > 3 { w.foe_shots.push(Shot { x: col * CELL, y: 2 * CELL, dx: 0, dy: CELL / 5 }) }
+        col += 2
+    }
+    for _ in 0..140 { w.advance(autopilot(w)) }
+    assert w.hits == 0 && w.foe_shots.is_empty()
+}
+
+test "the pilot goes for a pickup and lines up with a foe" {
+    let w = World.new(60, 24, 1)
+    w.warp = 9999
+    w.drops.push(Drop { kind: .Shield, x: 10 * CELL, y: 10 * CELL })
+    for _ in 0..110 { w.advance(autopilot(w)) }
+    assert w.drops.is_empty() && w.shield == 2
+    w.foes.push(Foe { kind: .Scout, x: 45 * CELL, y: 3 * CELL, dx: 0, dy: 0, home: 45 * CELL, hp: 1, full: 1 })
+    for _ in 0..90 { w.advance(autopilot(w)) }
+    assert w.foes.is_empty()
+}
+
+test "the pilot depends only on the world, and always steers one step inside the sky" {
+    for size in [(50i64, 18i64), (96, 30), (200, 60)] {
+        let w = World.new(size.0, size.1, 12)
+        for _ in 0..3000 {
+            let a = autopilot(w)
+            let b = autopilot(w)
+            assert a.target == b.target && a.x == b.x && a.y == b.y
+            let from = w.ship_x
+            w.advance(a)
+            assert (w.ship_x - from).abs() <= CELL
+            w.sounds.clear()
+        }
+    }
+}
+
+test "the pilot survives: it beats bosses, and outlives a ship that sits still" {
+    let bosses: u64 = 0
+    let flown: u64 = 0
+    let idle: u64 = 0
+    for seed in 1..=8u64 {
+        let w = World.new(96, 30, seed)
+        while w.step < 15_000 && !w.is_over() { w.advance(autopilot(w)); w.sounds.clear() }
+        let still = World.new(96, 30, seed)
+        while still.step < 15_000 && !still.is_over() { still.advance(Steer {}); still.sounds.clear() }
+        bosses += w.bosses_beaten
+        flown += w.step
+        idle += still.step
+    }
+    assert bosses >= 8 && flown > idle * 2
+}
+
+test "the demo flies behind the title, silently, and gives way to a real game" {
+    let g = Game.new(80, 30, 4)
+    for _ in 0..60 { g.tick() }
+    assert g.world.step == 0
+    g.attract = true
+    for _ in 0..3000 { g.tick() }
+    assert g.phase == .Title && g.world.step == 3000 && g.world.score > 0 && g.world.sounds.is_empty()
+    g.world.lives = 1
+    g.world.shield = 0
+    g.world.safe = 0
+    g.world.foe_shots.push(Shot { x: g.world.ship_x + 2 * CELL, y: g.world.ship_y, dx: 0, dy: 0 })
+    for _ in 0..200 { g.tick() }
+    assert g.phase == .Title && !g.world.is_over() && g.best == 0
+    let _ = g.on_event(key_down(' '))
+    assert g.phase == .Playing && g.world.step == 0 && g.world.score == 0
+}

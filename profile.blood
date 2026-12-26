@@ -1,0 +1,164 @@
+/// What stays between runs: records, medals and settings, kept as a small text file.
+namespace starfall
+
+/// The medals, as places in `Profile.medals`.
+pub const MEDAL_UNTOUCHABLE: u64 = 0
+pub const MEDAL_ARMOR: u64 = 1
+pub const MEDAL_SWEEP: u64 = 2
+pub const MEDAL_CHAIN: u64 = 3
+pub const MEDAL_VEIL: u64 = 4
+pub const MEDAL_ACE: u64 = 5
+pub const MEDAL_COUNT: u64 = 6
+pub const MEDAL_NAMES: [str; 6] = [
+    "Untouchable Sector", "Armor Breaker", "Full Wave Sweep", "4x Chain", "Iron Veil Victor", "Ace Pilot 25k",
+]
+pub const MEDAL_HINTS: [str; 6] = [
+    "Clear a sector without a hit", "Shatter a boss's armor", "Destroy every ship of a wave",
+    "Chain 10 kills", "Beat the boss of Iron Veil", "Score 25,000 in one run",
+]
+
+priv const ACE_SCORE: u64 = 25_000
+priv const HEADER: str = "starfall-profile 1"
+/// Records stop here, so they always fit the 32 bits the display takes.
+priv const MOST: u64 = 2_000_000_000
+/// No real profile comes near this size.
+priv const MAX_FILE: u64 = 65_536
+
+@derive(Copy, Eq)
+pub struct Profile {
+    best_score: u64 = 0,
+    total_runs: u64 = 0,
+    best_sector: u64 = 0,
+    /// Over every run.
+    bosses_beaten: u64 = 0,
+    max_combo: u64 = 0,
+    music_volume: i32 = 10,
+    effects_volume: i32 = 10,
+    /// 0 everything, 1 effects only, 2 silent.
+    sound_mode: u64 = 0,
+    /// The window's look and the size of its characters, as the display counts them.
+    view_style: i32 = 0,
+    density: i32 = 0,
+    /// One bit for each medal earned.
+    medals: u64 = 0,
+}
+
+pub fn Profile.has(p: Profile, medal: u64) -> bool { medal < MEDAL_COUNT && p.medals >> medal & 1 == 1 }
+
+/// The names of the medals earned so far.
+pub fn Profile.earned(p: Profile) -> Vec<str> {
+    let names: Vec<str> = []
+    for i in 0..MEDAL_COUNT { if p.has(i) { names.push(MEDAL_NAMES[i].clone()) } }
+    names
+}
+
+/// The nearest profile whose every value is in range.
+priv fn Profile.bounded(p: Profile) -> Profile {
+    Profile {
+        best_score: std.num.min(p.best_score, MOST),
+        total_runs: std.num.min(p.total_runs, MOST),
+        best_sector: std.num.min(p.best_sector, MOST),
+        bosses_beaten: std.num.min(p.bosses_beaten, MOST),
+        max_combo: std.num.min(p.max_combo, MOST),
+        music_volume: std.num.clamp(p.music_volume, 0, 10),
+        effects_volume: std.num.clamp(p.effects_volume, 0, 10),
+        sound_mode: std.num.min(p.sound_mode, 2),
+        view_style: std.num.clamp(p.view_style, 0, 2),
+        density: std.num.clamp(p.density, -3, 4),
+        medals: p.medals & ((1u64 << MEDAL_COUNT) - 1),
+    }
+}
+
+pub fn Profile.encode(p: Profile) -> str {
+    let p = p.bounded()
+    "$HEADER\nbest_score=${p.best_score}\ntotal_runs=${p.total_runs}\nbest_sector=${p.best_sector}\nbosses_beaten=${p.bosses_beaten}\nmax_combo=${p.max_combo}\nmusic_volume=${p.music_volume}\neffects_volume=${p.effects_volume}\nsound_mode=${p.sound_mode}\nview_style=${p.view_style}\ndensity=${p.density}\nmedals=${p.medals}\n"
+}
+
+/// Reads a profile back. A line that is missing or makes no sense leaves its default, one with an
+/// unknown name is skipped, and a value out of range becomes the nearest that is in it.
+pub fn Profile.decode(text: str) -> Profile {
+    let p = Profile {}
+    for line in text.lines() {
+        let parts = line.split("=")
+        if parts.len() != 2 { continue }
+        let n = std.num.parse_i64(parts[1].trim()) catch { _ => continue }
+        let count = std.num.max(n, 0).to_u64()
+        let small = std.num.clamp(n, -100, 100).to_i32()
+        let key = parts[0].trim()
+        if key == "best_score" { p.best_score = count }
+        else if key == "total_runs" { p.total_runs = count }
+        else if key == "best_sector" { p.best_sector = count }
+        else if key == "bosses_beaten" { p.bosses_beaten = count }
+        else if key == "max_combo" { p.max_combo = count }
+        else if key == "music_volume" { p.music_volume = small }
+        else if key == "effects_volume" { p.effects_volume = small }
+        else if key == "sound_mode" { p.sound_mode = count }
+        else if key == "view_style" { p.view_style = small }
+        else if key == "density" { p.density = small }
+        else if key == "medals" { p.medals = count }
+    }
+    p.bounded()
+}
+
+/// Adds a finished run and returns the names of the medals it won for the first time. Call it once
+/// for each run, when it ends.
+pub fn Profile.record(mut p: Profile, w: World) -> Vec<str> {
+    p.best_score = std.num.max(p.best_score, w.score)
+    p.best_sector = std.num.max(p.best_sector, w.sector)
+    p.max_combo = std.num.max(p.max_combo, w.max_combo)
+    p.total_runs += 1
+    p.bosses_beaten += w.bosses_beaten
+    p = p.bounded()
+    let won: [bool; 6] = [
+        w.clean_sectors > 0, w.armors_broken > 0, w.sweeps > 0,
+        w.max_combo >= COMBO_FULL, w.sector > 3, w.score >= ACE_SCORE,
+    ]
+    let fresh: Vec<str> = []
+    for i in 0..MEDAL_COUNT {
+        if won[i] && !p.has(i) {
+            p.medals |= 1u64 << i
+            fresh.push(MEDAL_NAMES[i].clone())
+        }
+    }
+    fresh
+}
+
+/// Sets a game up the way the player left it.
+pub fn Game.apply_profile(mut g: Game, p: Profile) {
+    let p = p.bounded()
+    g.best = std.num.max(g.best, p.best_score)
+    g.music_volume = p.music_volume
+    g.effects_volume = p.effects_volume
+    g.sound = match p.sound_mode { 0 => .All, 1 => .Effects, _ => .Silent }
+    g.view_style = p.view_style
+    g.density = p.density
+}
+
+/// Copies the game's settings and best score into the profile. It doesn't count a run: that is
+/// `Profile.record`.
+pub fn Game.sync_profile(g: Game, mut p: Profile) {
+    p.best_score = std.num.max(p.best_score, g.best)
+    p.music_volume = g.music_volume
+    p.effects_volume = g.effects_volume
+    p.sound_mode = match g.sound { .All => 0, .Effects => 1, .Silent => 2 }
+    p.view_style = g.view_style
+    p.density = g.density
+    p = p.bounded()
+}
+
+/// The profile at `path`, or a new one when there is none that can be read.
+pub fn load_profile(path: str) -> Profile needs { std.sys.Fs } {
+    try { Profile.decode(std.sys.Fs.read_regular_bounded(path, MAX_FILE)?.to_str()?) } catch { _ => Profile {} }
+}
+
+/// Saves to a new file that then takes the old one's place, so a crash or a full disk never
+/// leaves half a profile. Makes the folder if it has to. Returns `false`, with the old file as it
+/// was, when it can't.
+pub fn save_profile(path: str, p: Profile) -> bool needs { std.sys.Fs } {
+    try {
+        let folder = std.path.parent(path)?
+        if !folder.is_empty() { std.sys.Fs.make_dir_all(folder)? }
+        std.sys.Fs.write_atomic(path, p.encode())?
+        true
+    } catch { _ => false }
+}

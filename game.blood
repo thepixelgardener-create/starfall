@@ -33,6 +33,13 @@ pub struct Game {
     mouse: Option<(i64, i64)> = .None,
     /// How the playfield sits in the window.
     frame: Frame,
+    /// The window's look and the size of its characters, kept here so they can be saved.
+    view_style: i32 = 0,
+    density: i32 = 0,
+    /// Flies a demo behind the title instead of just drifting.
+    attract: bool = false,
+    /// The run so far, for a replay.
+    tape: Recorder = Recorder {},
 }
 
 pub fn Game.new(width: i64, height: i64, seed: u64) -> Game {
@@ -44,7 +51,10 @@ pub fn Game.fit(mut g: Game, frame: Frame) {
     let (width, height) = (frame.width, frame.height)
     g.frame = frame
     if width == g.world.width && height == g.world.height { return }
-    if g.phase == .Title { g.world = World.new(width, height, g.seed) } else { g.world.resize(width, height) }
+    if g.phase == .Title { g.world = World.new(width, height, g.seed) } else {
+        g.tape.resize(width, height)
+        g.world.resize(width, height)
+    }
 }
 
 priv fn Game.launch(mut g: Game) {
@@ -53,7 +63,32 @@ priv fn Game.launch(mut g: Game) {
     g.held = Held {}
     g.mouse = .None
     g.world.ship_cue(.Launch)
+    g.tape = Recorder.new(g.world)
     g.phase = .Playing
+}
+
+/// The run being played, or the last one, up to now.
+pub fn Game.replay(g: Game) -> Replay { g.tape.replay.clone() }
+
+/// Drops a bomb and records it.
+pub fn Game.bomb(mut g: Game) -> bool {
+    g.check_tape()
+    g.tape.bomb()
+    g.world.bomb()
+}
+
+/// Starts the recording again if the world was replaced before its first step.
+priv fn Game.check_tape(mut g: Game) {
+    if g.world.step == 0 && !g.tape.follows(g.world) { g.tape = Recorder.new(g.world) }
+}
+
+/// One step of the demo. It is silent, and starts over when its ship is lost.
+priv fn Game.fly_demo(mut g: Game) {
+    if g.world.is_over() && g.world.sparks.is_empty() {
+        g.world = World.new(g.world.width, g.world.height, g.world.seed + 1)
+    }
+    g.world.advance(autopilot(g.world))
+    g.world.sounds.clear()
 }
 
 pub fn Game.steer(g: Game) -> Steer {
@@ -75,8 +110,20 @@ pub fn Game.pause(mut g: Game) {
 pub fn Game.tick(mut g: Game) {
     g.clock += 1
     match g.phase {
-        .Playing | .Over => g.world.advance(g.steer())
-        .Title => g.world.drift()
+        .Playing => {
+            let steer = g.steer()
+            g.check_tape()
+            g.tape.step(steer)
+            g.world.advance(steer)
+        }
+        .Over => {
+            // Shots still in the air can score, so the recording ends with the last of them.
+            let steer = g.steer()
+            if !g.world.shots.is_empty() { g.tape.step(steer) }
+            g.world.advance(steer)
+            g.best = std.num.max(g.best, g.world.score)
+        }
+        .Title => if g.attract { g.fly_demo() } else { g.world.drift() }
         .Paused => {}
     }
     if g.phase == .Playing && g.world.is_over() {
@@ -110,7 +157,7 @@ pub fn Game.on_event(mut g: Game, ev: terminal.Event) -> tui.Action {
             let cell = CELL.to_f32() / g.frame.zoom
             g.mouse = .Some((((col.to_f32() + 0.5 - g.frame.left) * cell).to_i64(), ((row.to_f32() + 0.5 - g.frame.top) * cell).to_i64()))
             if kind == terminal.MOUSE_PRESS && button == 0 {
-                if g.phase == .Playing { let _ = g.world.bomb() } else { g.go() }
+                if g.phase == .Playing { let _ = g.bomb() } else { g.go() }
             }
             .None
         }
@@ -183,7 +230,7 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
         }
     }
     if code == ' ' || code == terminal.KEY_ENTER {
-        if g.phase == .Playing { let _ = g.world.bomb() } else { g.go() }
+        if g.phase == .Playing { let _ = g.bomb() } else { g.go() }
     }
     .Redraw
 }

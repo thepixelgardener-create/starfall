@@ -3,9 +3,20 @@ namespace starfall
 
 priv const FRAME_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND
 
+pub fn profile_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(dir) && !dir.is_empty() {
+        return "${dir}/starfall/profile.txt"
+    }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() {
+        return "${home}/.local/state/starfall/profile.txt"
+    }
+    ""
+}
+
 pub fn main() -> u8 {
     provide {
-        std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Clock.Live, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup,
+        std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live,
+        terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup,
         std.tasks.PoolTasks, AudioSys, Video,
     } {
         let arg = std.sys.Env.arg(0) ?? ""
@@ -25,7 +36,14 @@ pub fn main() -> u8 {
         rt.note_host_size(size)
         let wake = terminal.WakeChannel.open()
         let game = Game.new(MIN_WIDTH, MIN_HEIGHT, std.sys.Clock.now())
-        play(mut rt, mut host, wake, mut game, mut player)
+        let path = profile_path()
+        let prof = if path.is_empty() { Profile {} } else { load_profile(path) }
+        game.apply_profile(prof)
+        play(mut rt, mut host, wake, mut game, mut prof, path, mut player)
+        if !path.is_empty() {
+            game.sync_profile(mut prof)
+            let _ = save_profile(path, prof)
+        }
         player.stop()
         let _ = terminal.WakeChannel.close(move wake)
         terminal.Host.close(move host).to_u8()
@@ -34,12 +52,13 @@ pub fn main() -> u8 {
 
 /// Moves the game on by exactly one step, draws it, and reads keys until the frame is due. Frames go
 /// out at fixed times, however long each took to draw, so the motion is even.
-priv fn play(mut rt: tui.Runtime<()>, mut host: terminal.Host, wake: terminal.WakeChannel, mut game: Game, mut player: Player)
-    needs { AudioSys, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
+priv fn play(mut rt: tui.Runtime<()>, mut host: terminal.Host, wake: terminal.WakeChannel, mut game: Game, mut prof: Profile, path: str, mut player: Player)
+    needs { AudioSys, std.sys.Fs, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
     let stage = Stage.new()
     let scratch: [u8; 4096] = [0; 4096]
     let events: Vec<terminal.Event> = []
     let due = host.now()
+    let recorded = false
     while host.is_tty() {
         if rt.modes.want != 0 {
             if !host.apply(mut rt.modes) { return }
@@ -53,20 +72,42 @@ priv fn play(mut rt: tui.Runtime<()>, mut host: terminal.Host, wake: terminal.Wa
             rt.step_host_bytes([], false, host.now(), mut events)
             for ev in events {
                 let _ = rt.route_event(ev)
+                let was = game.phase
                 if game.on_event(ev) == .Quit { return }
+                if game.phase == .Playing && was != .Playing && was != .Paused { recorded = false }
             }
             if host.now() >= due { break }
         }
         if !rt.flush(mut host) { return }
         due += FRAME_NS
+        let was = game.phase
         game.tick()
+        if was == .Playing && game.phase == .Over && !recorded {
+            recorded = true
+            let fresh = prof.record(game.world)
+            if !fresh.is_empty() { game.world.say("MEDAL: ${fresh[0]}", 150) }
+            if !path.is_empty() {
+                game.sync_profile(mut prof)
+                let _ = save_profile(path, prof)
+            }
+        }
         player.pump(mut game)
         // Makes up for a late frame, but not for a long stall: that would skip into danger.
         let now = host.now()
         let missed = if now > due { (now - due) / FRAME_NS } else { 0 }
         if missed > 6 { due = host.now() } else {
             for _ in 0..missed {
+                let was2 = game.phase
                 game.tick()
+                if was2 == .Playing && game.phase == .Over && !recorded {
+                    recorded = true
+                    let fresh = prof.record(game.world)
+                    if !fresh.is_empty() { game.world.say("MEDAL: ${fresh[0]}", 150) }
+                    if !path.is_empty() {
+                        game.sync_profile(mut prof)
+                        let _ = save_profile(path, prof)
+                    }
+                }
                 player.pump(mut game)
                 due += FRAME_NS
             }

@@ -93,7 +93,7 @@ pub fn encode_tick(mut b: std.bytes.Bytes, state: ScoreState, sounds: [SoundEven
     b.clear()
     for i in 0..4u64 { if THEMES[i] == state.theme { b.push_byte(i.to_u8()) } }
     for i in 0..3u64 { if MODES[i] == state.mode { b.push_byte(i.to_u8()) } }
-    b.push_byte(((state.sector - 1) % 3 + 1).to_u8())
+    b.push_byte(((state.sector - 1) % 6 + 1).to_u8())
     b.push_byte(state.build.to_u8())
     b.push_byte(if state.paused { 1 } else { 0 })
     b.push_byte(state.music_volume.to_u8())

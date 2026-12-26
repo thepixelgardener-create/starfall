@@ -1,7 +1,7 @@
 /// The rules, checked by hand-made scenes and by a simple pilot that plays whole games.
 namespace starfall
 
-priv const FOES: [FoeKind; 7] = [FoeKind.Scout, .Weaver, .Dart, .Gunner, .Rock, .Pebble, .Boss]
+priv const FOES: [FoeKind; 10] = [FoeKind.Scout, .Weaver, .Dart, .Gunner, .Rock, .Pebble, .Boss, .Striker, .Cruiser, .Turret]
 
 priv fn quiet() -> World {
     let w = World.new(60, 24, 1)
@@ -57,7 +57,7 @@ test "speeds divide a cell evenly, so nothing stutters" {
                 w.spawn(kind, 20, 10)
                 let f = w.foes[0]
                 assert f.dy == 0 || CELL % f.dy == 0
-                if kind == .Boss { assert CELL % f.dx == 0 }
+                if kind == .Boss || kind == .Striker || kind == .Cruiser { assert CELL % f.dx == 0 }
             }
         }
     }
@@ -123,6 +123,19 @@ test "sprites are ASCII and as big as they say" {
                 }
             }
         }
+    }
+    for kind in [PartKind.LeftTurret, .RightTurret, .ShieldPod, .PlasmaPod] {
+        for alive in [false, true] {
+            let rows = kind.sprite(alive)
+            assert rows.len() == 3
+            for row in rows { assert row.len() == 4 }
+        }
+    }
+    // Ore changes how a rock looks, not where it can be hit.
+    for frame in 0..FoeKind.Rock.frames() {
+        let (plain, ore) = (FoeKind.Rock.sprite(frame, 0), crystal_sprite(frame))
+        assert ore.len() == plain.len()
+        for row in 0..4i64 { for col in 0..7i64 { assert is_solid(plain, col, row) == is_solid(ore, col, row) } }
     }
     for lean in -1..=1i64 {
         let rows = ship_sprite(lean)
@@ -229,4 +242,465 @@ test "drops are caught and used" {
     for kind in [DropKind.Gun, .Shield, .Bomb] { w.drops.push(Drop { kind, x: w.ship_x, y: w.ship_y }) }
     w.advance(Steer {})
     assert w.gun == 2 && w.shield == 1 && w.bombs == 3 && w.drops.is_empty()
+}
+
+/// A boss with 80 strength under 20 armor.
+priv fn armored() -> Foe {
+    let f = foe(.Boss, 20, 2, 80)
+    f.armor = 20
+    f.armor_full = 20
+    f
+}
+
+test "armor takes hits in full and lets a quarter through" {
+    let w = quiet()
+    w.foes.push(armored())
+    for i in 1..=19i64 {
+        w.damage(0, 1)
+        assert w.foes[0].armor == 20 - i && w.foes[0].hp == 80 - i / 4
+    }
+    assert w.armors_broken == 0 && w.notice != "ARMOR SHATTERED!"
+}
+
+test "breaking the armor flashes, roars and lets everything through from then on" {
+    let w = quiet()
+    w.foes.push(armored())
+    w.damage(0, 19)
+    w.sounds.clear()
+    w.sparks.clear()
+    w.blasts.clear()
+    w.damage(0, 1)
+    assert w.foes[0].armor == 0 && w.foes[0].armor_full == 20 && w.foes[0].hp == 75
+    assert w.armors_broken == 1 && w.notice == "ARMOR SHATTERED!" && w.sparks.len() >= 40
+    assert w.blasts.len() == 1 && w.blasts[0].kind == .Wave
+    let roared = false
+    for e in w.sounds { if e.cue == .Breakup { roared = true } }
+    assert roared
+    w.damage(0, 3)
+    assert w.foes[0].hp == 72 && w.armors_broken == 1
+}
+
+test "a bomb that breaks the armor spends the rest of its force on the boss" {
+    let w = quiet()
+    let f = armored()
+    f.armor = 8
+    w.foes.push(f)
+    assert w.bomb()
+    // 8 on the armor lets 2 through, and the other 10 count in full.
+    assert w.foes[0].armor == 0 && w.foes[0].hp == 68 && w.armors_broken == 1
+}
+
+test "a boss can fall with its armor on, and a sector's boss always wears some" {
+    let w = quiet()
+    let f = armored()
+    f.hp = 1
+    w.foes.push(f)
+    w.damage(0, 8)
+    w.clear_dead()
+    assert w.foes.is_empty() && w.sector == 2 && w.bosses_beaten == 1 && w.armors_broken == 0
+    for sector in [1u64, 5, 20] {
+        assert boss_armor(sector) * 100 <= boss_hp(sector) * 30 && boss_armor(sector) * 100 > boss_hp(sector) * 28
+        let w = quiet()
+        w.sector = sector
+        w.lay_out()
+        w.sector_step = SECTOR_STEPS
+        w.advance(Steer {})
+        assert w.foes.len() == 1 && w.foes[0].armor == boss_armor(sector) && w.foes[0].armor_full == boss_armor(sector)
+    }
+}
+
+test "a chain of kills pays up to four times as much" {
+    let w = quiet()
+    let pays: [u64; 12] = [1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4]
+    let total: u64 = 0
+    for i in 0..12u64 {
+        w.foes.push(foe(.Scout, 5, 5, 1))
+        w.damage(0, 1)
+        w.clear_dead()
+        total += pays[i] * 10
+        assert w.combo == i + 1 && w.multiplier() == pays[i] && w.combo_left == COMBO_STEPS && w.score == total
+        assert w.prizes[i].points == pays[i] * 10
+    }
+    assert w.max_combo == 12
+}
+
+test "a chain runs out a little over two seconds after its last kill" {
+    let w = quiet()
+    w.warp = 9999
+    for _ in 0..3 {
+        w.foes.push(foe(.Scout, 5, 5, 1))
+        w.damage(0, 1)
+        w.clear_dead()
+        for _ in 0..COMBO_STEPS - 1 { w.advance(Steer {}) }
+    }
+    assert w.combo == 3 && w.combo_left == 1 && w.multiplier() == 2
+    w.advance(Steer {})
+    assert w.combo == 0 && w.combo_left == 0 && w.multiplier() == 1 && w.max_combo == 3
+}
+
+test "a hit ends the chain, even one the shield takes" {
+    for shield in [0u64, 1] {
+        let w = quiet()
+        w.shield = shield
+        w.combo = 9
+        w.combo_left = 100
+        w.max_combo = 9
+        w.foe_shots.push(aimed(w))
+        w.advance(Steer {})
+        assert w.combo == 0 && w.combo_left == 0 && w.max_combo == 9
+    }
+}
+
+test "beating a boss counts it, and a sector without a hit" {
+    let w = quiet()
+    w.foes.push(foe(.Boss, 30, 2, 10))
+    w.damage(0, 10)
+    assert w.bosses_beaten == 1 && w.clean_sectors == 1
+    w.foes.clear()
+    w.hits = 1
+    w.foes.push(foe(.Boss, 30, 2, 10))
+    w.damage(0, 10)
+    assert w.bosses_beaten == 2 && w.clean_sectors == 1
+}
+
+test "an arc bends smoothly, dips below the straight line and ends exactly on its place" {
+    assert bend(0, 64, 900) == 0 && bend(64, 64, 900) == 0 && bend(32, 64, 900) == 900 && bend(5, 0, 900) == 0
+    for goal in [3i64, 20, 55] {
+        let w = quiet()
+        w.warp = 9999
+        w.spawn(.Scout, 0, 0)
+        let fall = w.foes[0].dy
+        w.foes[0].sweep(goal * CELL, 4 * CELL, 6 * CELL, 64, 10)
+        let lowest: i64 = 0
+        let last = w.foes[0]
+        for i in 0..64u64 {
+            w.advance(Steer {})
+            let f = w.foes[0]
+            assert f.x - last.x == f.dx || i == 63
+            assert (f.x - last.x).abs() <= CELL && (f.y - last.y).abs() <= CELL / 2 && f.x >= last.x
+            lowest = std.num.max(lowest, f.y)
+            last = f
+        }
+        let f = w.foes[0]
+        assert f.x == goal * CELL && f.y == 4 * CELL && f.entry_steps == 0 && f.home == f.x && lowest >= 6 * CELL
+        // It holds its place, then leaves at its own speed.
+        for _ in 0..10 { w.advance(Steer {}) }
+        assert w.foes[0].y == 4 * CELL
+        w.advance(Steer {})
+        assert w.foes[0].y == 4 * CELL + fall && w.foes[0].dy == fall
+    }
+}
+
+test "a weaver that sweeps in goes on weaving from where it lands" {
+    let w = quiet()
+    w.warp = 9999
+    w.ship_x = 0
+    w.spawn(.Weaver, 8, 0)
+    w.foes[0].sweep(30 * CELL, 4 * CELL, 0, 40, 0)
+    for _ in 0..41 { w.advance(Steer {}) }
+    assert (w.foes[0].x - 30 * CELL).abs() <= CELL / 3
+}
+
+test "a led shot is aimed ahead of the ship, but never far, and changing course beats it" {
+    for turn in [0i64, -1] {
+        for from in [4i64, 25, 50] {
+            let w = World.new(100, 30, 1)
+            w.warp = 9999
+            w.shield = 0
+            w.ship_x = from * CELL
+            for _ in 0..24 { w.advance(Steer { x: 1 }) }
+            w.safe = 0
+            assert w.ship_dx > CELL / 2 && w.ship_dx <= CELL
+            w.aim_ahead(50 * CELL, 5 * CELL)
+            let s = w.foe_shots[0]
+            assert s.dx.abs() <= 40 && s.dy == w.foe_shot_speed()
+            for _ in 0..200 { w.advance(Steer { x: turn }) }
+            assert w.hits == 0 && w.foe_shots.is_empty()
+        }
+    }
+    // At rest it goes straight for the ship.
+    let w = quiet()
+    w.aim_ahead(w.ship_x + 2 * CELL, 2 * CELL)
+    assert w.foe_shots[0].dx == 0
+    // On the move it lands ahead of where the ship was, within the lead allowed.
+    w.ship_dx = 2 * CELL
+    w.aim_ahead(w.ship_x + 2 * CELL, 2 * CELL)
+    let s = w.foe_shots[1]
+    let lands = s.x + s.dx * ((w.ship_y - s.y) / s.dy)
+    assert lands > w.ship_x + 2 * CELL && lands <= w.ship_x + (2 + MAX_LEAD) * CELL
+}
+
+/// A quiet world 96 by 30 that sends nothing by itself.
+priv fn arena(sector: u64) -> World {
+    let w = World.new(96, 30, 5)
+    w.sector = sector
+    w.warp = 99999
+    w.safe = 0
+    w.shield = 0
+    w
+}
+
+test "a striker sweeps the upper sky from wall to wall, firing pairs that spread, and then leaves" {
+    let w = arena(5)
+    w.safe = 99999
+    w.spawn(.Striker, 0, 0)
+    assert w.foes[0].kind.size() == (6, 3) && FoeKind.Striker.points() == 45
+    let (least, most) = (std.i64.MAX, 0i64)
+    let volleys: u64 = 0
+    let held: u64 = 0
+    while !w.foes.is_empty() {
+        w.shots.clear()
+        let before = w.foe_shots.len()
+        let from = w.foes[0]
+        w.advance(Steer {})
+        w.foe_shots.clear()
+        if w.foes.is_empty() { break }
+        let f = w.foes[0]
+        assert (f.x - from.x).abs() == CELL / 3 || f.x == 0 || f.x == 90 * CELL
+        if f.y == from.y { held += 1; assert f.y < 30 * CELL / 3 && (f.dy == 0 || f.stay == 0) }
+        least = std.num.min(least, f.x)
+        most = std.num.max(most, f.x)
+        assert before == 0 && w.step < 2000
+        if f.windup(5) == WINDUP && f.y >= 0 { volleys += 1 }
+    }
+    assert least == 0 || most == 90 * CELL
+    assert most - least > 60 * CELL && held == 200 && volleys >= 2
+    // The pair starts at the two blades and opens out.
+    let w = arena(5)
+    w.spawn(.Striker, 45, 10)
+    w.foes[0].age = 39
+    w.advance(Steer {})
+    assert w.foe_shots.len() == 2 && w.foe_shots[1].x - w.foe_shots[0].x >= 5 * CELL
+    // Both are aimed, but the lean outwards is more than what draws them together.
+    assert w.foe_shots[1].dx > w.foe_shots[0].dx
+}
+
+test "a cruiser is tough, holds its line and fires three aimed shots in a row" {
+    for sector in [1u64, 3, 6] {
+        let w = arena(sector)
+        w.spawn(.Cruiser, 10, 0)
+        let level = sector.to_i64()
+        assert w.foes[0].hp == 7 + level * 2 && w.foes[0].kind.size() == (9, 4) && FoeKind.Cruiser.points() == 120
+        w.foes[0].y = w.foes[0].hold
+        w.foes[0].age = 39
+        let shots: u64 = 0
+        for step in 0..30u64 {
+            w.shots.clear()
+            let y = w.foes[0].y
+            w.advance(Steer {})
+            assert w.foes[0].y == y && w.foes[0].dx > 0
+            if w.foe_shots.len() > shots { shots += 1; assert step == (shots - 1) * 8 }
+            assert w.foe_shots.len() == shots
+        }
+        // All three head for a ship that is over on the right.
+        assert shots == 3
+        for s in w.foe_shots { assert s.dx > 0 }
+    }
+    let drops: u64 = 0
+    let w = arena(3)
+    w.fx = std.rand.seeded(3)
+    for _ in 0..400 {
+        w.spawn(.Cruiser, 40, 10)
+        w.damage(0, 99)
+        w.clear_dead()
+        drops += w.drops.len()
+        w.drops.clear()
+    }
+    assert drops > 160 && drops < 240
+}
+
+test "a turret goes by with the ground, glows before it fires, and holds its fire up close" {
+    for height in [20i64, 30, 45] {
+        for sector in [1u64, 4, 12] {
+            let w = World.new(96, height, 5)
+            w.sector = sector
+            w.warp = 99999
+            w.safe = 99999
+            w.spawn(.Turret, 20, 0)
+            let x = w.foes[0].x
+            assert w.foes[0].kind.size() == (6, 3) && FoeKind.Turret.points() == 75
+            let glow: u64 = 0
+            let fired: u64 = 0
+            while !w.foes.is_empty() {
+                w.shots.clear()
+                let from = w.foes[0].y
+                let before = w.foe_shots.len()
+                w.advance(Steer {})
+                if w.foes.is_empty() { break }
+                let f = w.foes[0]
+                assert f.x == x && f.y - from == TERRAIN_SPEED
+                glow = if f.windup(sector) > 0 { glow + 1 } else { 0 }
+                if w.foe_shots.len() > before {
+                    fired += 1
+                    assert glow == WINDUP && f.y + 6 * CELL < w.ship_y && w.foe_shots[before].dx > 0
+                }
+            }
+            assert fired >= 1
+        }
+    }
+}
+
+test "a rock with ore is tougher, always breaks into pebbles, and always leaves a pickup and more points" {
+    let w = arena(1)
+    w.spawn(.Rock, 40, 10)
+    let plain = w.foes[0].hp
+    w.foes[0].crystallize()
+    assert w.foes[0].hp == plain * 3 / 2 && w.foes[0].full == w.foes[0].hp
+    for seed in 1..=30u64 {
+        let w = World.new(96, 30, seed)
+        w.warp = 0
+        w.spawn(.Rock, 40, 10)
+        w.foes[0].crystallize()
+        w.damage(0, 99)
+        w.clear_dead()
+        assert w.foes.len() == 3 && w.foes[0].kind == .Pebble && !w.foes[0].crystal
+        assert w.drops.len() == 1 && w.drops[0].kind == .Gun && w.score == 30 + 75
+    }
+}
+
+/// The boss of a sector in place, holding still in the middle of a quiet sky.
+priv fn besieged(sector: u64) -> World {
+    let w = arena(sector)
+    w.call_boss()
+    w.foes[0].y = 2 * CELL
+    w.foes[0].dx = 0
+    w
+}
+
+/// A shot at a cell of the boss, counted from its top left corner.
+priv fn shot_at(boss: Foe, col: i64, row: i64) -> Shot { Shot { x: boss.x + col * CELL, y: boss.y + row * CELL, dx: 0, dy: 0 } }
+
+test "a part takes the shots meant for it, before the hull" {
+    for sector in [1u64, 3, 6] {
+        let w = besieged(sector)
+        for i in 0..w.parts.len() {
+            let p = w.parts[i]
+            let (hull, armor) = (w.foes[0].hp, w.foes[0].armor)
+            w.shots = [shot_at(w.foes[0], p.ox + 1, p.oy + 1)]
+            w.advance(Steer {})
+            assert w.parts[i].hp == p.hp - 1 && w.parts[i].hurt > 0
+            assert w.foes[0].hp == hull && w.foes[0].armor == armor
+        }
+        // A shot from below flies over the hull to a pod, and hits the hull anywhere else.
+        if sector == 3 {
+            let pod = w.parts[2].hp
+            let armor = w.foes[0].armor
+            w.shots = [Shot { x: w.foes[0].x + 11 * CELL, y: w.foes[0].y + 9 * CELL, dx: 0, dy: -CELL }]
+            for _ in 0..7 { w.advance(Steer {}) }
+            assert w.parts[2].hp == pod - 1 && w.foes[0].armor == armor
+        }
+        let armor = w.foes[0].armor
+        w.shots = [shot_at(w.foes[0], 6, 3)]
+        w.advance(Steer {})
+        assert w.foes[0].armor == armor - 1
+    }
+}
+
+test "breaking a part pays, shakes and says so, and its wreck stays until the boss is gone" {
+    let w = besieged(1)
+    w.combo = 6
+    w.combo_left = 99
+    w.sounds.clear()
+    w.damage_part(0, 99)
+    assert !w.parts[0].alive && w.parts[0].hp == 0 && w.parts.len() == 2 && w.live_parts() == 1
+    assert w.parts_broken == 1 && w.score == 250 * 3 && w.prizes.len() == 1 && w.prizes[0].points == 750
+    assert w.notice == "LEFT TURRET DESTROYED!" && w.shake == 12 && w.sparks.len() >= 20 && w.drops.is_empty()
+    let (fire, wave) = (false, false)
+    for b in w.blasts { if b.kind == .Fire { fire = true } else if b.size == 18 { wave = true } }
+    let roared = false
+    for e in w.sounds { if e.cue == .Breakup { roared = true } }
+    assert fire && wave && roared
+    // A wreck takes no more hits: they reach the hull, or go by where there is none.
+    w.damage_part(0, 5)
+    assert w.parts_broken == 1 && w.score == 750
+    w.damage_part(1, 99)
+    assert w.notice == "RIGHT TURRET DESTROYED!" && w.live_parts() == 0
+    w.damage(0, 9999)
+    assert w.sector == 2 && w.parts.is_empty() && w.parts_broken == 2 && w.boss_index() is .None
+}
+
+/// Shots fired on the flanks of a boss over `steps`: left ones and right ones.
+priv fn flanks(mut w: World, steps: u64) -> (u64, u64) {
+    let (left, right) = (0u64, 0u64)
+    let x = w.foes[0].x
+    for _ in 0..steps {
+        w.foe_shots.clear()
+        w.foes[0].age += 1
+        w.boss_fire(w.foes[0])
+        for s in w.foe_shots {
+            if s.x == x + 3 * CELL { left += 1 }
+            if s.x == x + 22 * CELL { right += 1 }
+        }
+    }
+    (left, right)
+}
+
+test "each turret fires from its own flank until it is destroyed" {
+    let w = besieged(1)
+    assert flanks(mut w, 240) == (4, 4)
+    w.damage_part(0, 99)
+    assert flanks(mut w, 240) == (0, 4)
+    w.damage_part(1, 99)
+    assert flanks(mut w, 240) == (0, 0)
+}
+
+test "a shield pod halves what reaches the hull, and takes the armor down with it" {
+    let w = besieged(3)
+    let hull = w.foes[0].hp
+    w.damage(0, 16)
+    // 16 on the armor let 4 through, and the pod stops half of those.
+    assert w.foes[0].hp == hull - 2 && w.foes[0].armor == boss_armor(3) - 16
+    w.damage_part(2, 99)
+    assert w.foes[0].armor == 0 && w.armors_broken == 1 && w.drops.len() == 1 && w.drops[0].kind == .Gun
+    assert w.notice == "SHIELD POD DOWN!" && w.later == "ARMOR SHATTERED!"
+    w.damage(0, 10)
+    assert w.foes[0].hp == hull - 12
+    // With the armor already gone, the pod still halves each shot, down to the last half point.
+    let w = besieged(3)
+    w.foes[0].armor = 0
+    for i in 1..=9i64 {
+        w.damage(0, 1)
+        assert w.foes[0].hp == hull - i / 2
+    }
+    w.damage_part(2, 99)
+    assert w.armors_broken == 0 && w.later.is_empty()
+}
+
+test "a plasma pod adds aimed bolts, and hurts the hull when it goes" {
+    let w = besieged(6)
+    let x = w.foes[0].x + 16 * CELL
+    let bolts: u64 = 0
+    for _ in 0..240 {
+        w.foe_shots.clear()
+        w.foes[0].age += 1
+        w.boss_fire(w.foes[0])
+        for s in w.foe_shots { if s.x == x { bolts += 1 } }
+    }
+    assert bolts >= 6
+    let hull = w.foes[0].hp
+    w.damage_part(3, 99)
+    assert w.foes[0].hp == hull - w.foes[0].full * 15 / 100 && w.notice == "PLASMA POD DOWN!" && w.drops.len() == 1
+    for _ in 0..240 {
+        w.foe_shots.clear()
+        w.foes[0].age += 1
+        w.boss_fire(w.foes[0])
+        for s in w.foe_shots { assert s.x != x }
+    }
+    // The shock can be what finishes it.
+    let w = besieged(6)
+    w.foes[0].hp = 5
+    w.damage_part(3, 99)
+    w.clear_dead()
+    assert w.sector == 7 && w.bosses_beaten == 1 && w.parts.is_empty() && w.foes.is_empty()
+}
+
+test "a bomb hurts every part, and one that ends the boss is safe" {
+    let w = besieged(6)
+    let before = w.parts.clone()
+    assert w.bomb()
+    for i in 0..4u64 { assert w.parts[i].hp == before[i].hp - 18 && w.parts[i].alive }
+    for i in 0..4u64 { w.parts[i].hp = 1 }
+    w.foes[0].hp = 3
+    assert w.bomb()
+    assert w.sector == 7 && w.parts.is_empty() && w.foes.is_empty()
 }

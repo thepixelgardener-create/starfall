@@ -279,3 +279,84 @@ test "M goes through the sound settings and says which one is on" {
         assert !r.shows("SOUND:")
     }
 }
+
+test "1 to 4 change the volumes on every screen, and the title and pause say so at once" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(100, 40)
+        for phase in [Phase.Title, .Playing, .Paused, .Over] {
+            r.game.phase = phase
+            r.game.music_volume = 10
+            r.game.effects_volume = 10
+            let _ = r.press('1')
+            r.draw()
+            assert r.game.music_volume == 9 && r.game.effects_volume == 10 && r.shows("MUSIC 9  FX 10")
+            for _ in 0..3 { let _ = r.press('3') }
+            r.draw()
+            assert r.game.effects_volume == 7 && r.shows("MUSIC 9  FX 7")
+            let _ = r.press('2')
+            let _ = r.press('2')
+            let _ = r.press('4')
+            assert r.game.music_volume == 10 && r.game.effects_volume == 8 && r.game.phase == phase
+        }
+    }
+}
+
+test "every sector and its boss draws in both looks, whole and with its parts shot off" {
+    provide { std.tasks.PoolTasks } {
+        for classic in [true, false] {
+            let r = Rig.new(if classic { 100 } else { 130 }, 44)
+            let _ = r.press(' ')
+            r.game.classic = classic
+            for sector in 1..=6u64 {
+                r.game.world.sector = sector
+                r.game.world.foes.clear()
+                r.game.world.queue.clear()
+                r.game.world.lay_out()
+                r.game.world.warp = 0
+                for kind in [FoeKind.Striker, .Cruiser, .Turret, .Rock] { r.game.world.spawn(kind, 8 + 14 * r.game.world.foes.len().to_i64(), 20) }
+                r.game.world.foes[3].crystallize()
+                r.game.world.call_boss()
+                for f in mut r.game.world.foes { if f.kind == .Boss { f.y = 2 * CELL } }
+                r.draw()
+                assert r.shows("L-GUN[###] R-GUN[###]") && r.shows("SHIELD[###]") == (sector >= 3) && r.shows("PLASMA[###]") == (sector >= 6)
+                r.game.world.damage_part(0, 99)
+                r.game.world.damage_part(1, 9)
+                for _ in 0..3 { r.game.world.safe = 9; r.game.tick() }
+                r.draw()
+                assert r.shows("L-GUN[xxx] R-GUN[##")
+                for c in r.stage.text.chars { assert c == 0 || (c >= 32 && c < 127) }
+                if classic { continue }
+                for strip in r.stage.scene.canvas.strips { for c in strip.chars { assert c & 0xFFFFFFFF >= 32 && c & 0xFFFFFFFF < 127 } }
+            }
+        }
+    }
+}
+
+test "the demo and the new gauges leave the screen in ASCII, and a run still starts" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(100, 40)
+        r.game.attract = true
+        for i in 0..1500u64 {
+            r.game.tick()
+            if i % 100 != 0 { continue }
+            r.draw()
+            for c in r.stage.text.chars { assert c >= 32 && c < 127 }
+        }
+        assert r.game.phase == .Title && r.game.world.step == 1500
+        let _ = r.press(' ')
+        assert r.game.phase == .Playing && r.game.world.step == 0
+    }
+}
+
+test "bombs from the keys go through the recording" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(80, 30)
+        let _ = r.press(' ')
+        for _ in 0..10 { r.game.tick() }
+        let bombs = r.game.world.bombs
+        let _ = r.press(' ')
+        let tape = r.game.replay()
+        assert r.game.world.bombs == bombs - 1 && tape.steps == 10
+        assert tape.events.len() == 1 && tape.events[0] == ReplayEvent { wait: 10, action: .Bomb }
+    }
+}

@@ -1,0 +1,25 @@
+#version 450 core
+// OpenGL 4.5 separable bloom compute pass.
+layout(local_size_x = 16, local_size_y = 8) in;
+
+layout(binding = 0) uniform sampler2D source;
+layout(rgba16f, binding = 0) writeonly uniform image2D dst_img;
+
+layout(location = 0) uniform vec2 axis;
+layout(location = 1) uniform int first;
+layout(location = 2) uniform ivec2 dst_size;
+
+void main(){
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= dst_size.x || gid.y >= dst_size.y)
+        return;
+    vec2 uv = (vec2(gid) + 0.5) / vec2(dst_size);
+    vec3 c = vec3(0.0);
+    for (int i = -4; i <= 4; i++) {
+        vec3 v = texture(source, uv + axis * float(i)).rgb;
+        if (first != 0)
+            v = max(v - 0.12, 0.0);
+        c += v * exp(-0.15 * float(i * i)) * 0.22;
+    }
+    imageStore(dst_img, gid, vec4(c, 1.0));
+}

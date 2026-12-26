@@ -1,52 +1,51 @@
 # Starfall
 
-An arcade space shooter for Linux, written in [Blood](https://github.com/anomalyco/blood). Fly through three sectors, hunt supply ships and survive a three-phase boss at the end of each sector.
+An arcade space shooter for Linux, written in [Blood](https://github.com/anomalyco/blood) with an **OpenGL 4.5 Core Profile** GPU ASCII/3D renderer, six distinct sectors (including a low-orbit planet surface level and black hole core), independently destructible boss parts, SDL3 gamepad + rumble support, persistent profile & medals, and a procedural synthwave soundtrack.
 
-![Starfall title screen with a twin-engine ship above a ringed planet](screenshot.png)
+![Starfall title screen with separate Music and SFX bars and a twin-engine interceptor above a ringed planet](screenshot.png)
 
 ## Play
 
-Launch **Starfall** or run `./starfall` for fullscreen. Use `./starfall --windowed` for a resizable window or `./starfall --terminal` for the terminal edition. Both use the same rules and music.
+Launch **Starfall** or run `./starfall` for fullscreen. Use `./starfall --windowed` for a resizable window or `./starfall --terminal` for the terminal edition. Both editions share the same simulation, six sectors, destructible boss parts, persistent profile, and synthwave soundtrack.
 
-Press **Space** to launch. Your ship fires automatically. Keep moving, line up shots, and save a bomb for a tight spot.
+Press **Space** (or **A** / **RT** on a gamepad) to launch. Your ship fires automatically. Keep moving, target glowing boss wing turrets and shield pods, chain kills for up to a **×4** score multiplier, and save a bomb for tight spots.
 
 | Control | Action |
 | --- | --- |
-| WASD, arrows or mouse | Steer |
-| Space, Enter or left click | Launch, resume or retry. In flight, spend a bomb to clear enemies and shots and damage the boss |
-| P or Esc | Pause or resume during a run |
-| M | Cycle through full audio, effects only and silent |
-| 1 / 2 | Turn music down / up |
-| 3 / 4 | Turn effects down / up |
-| V | Cycle through shaded ASCII, clean 3D and dense ASCII |
-| − / + / 0 | Shrink, enlarge or reset the ASCII characters |
+| WASD, arrows, mouse, or left stick / D-pad | Steer |
+| Space, Enter, left click, or gamepad A / B / RB / RT | Launch, resume, retry, or detonate bomb |
+| P, Esc, or gamepad Start | Pause or resume |
+| 1 / 2 | Turn **music** volume down / up (0–100%) |
+| 3 / 4 | Turn **SFX** volume down / up (0–100%) |
+| M or gamepad X | Cycle through all audio, SFX only, and muted |
+| V or gamepad Y | Cycle through Shaded ASCII, Clean 3D, and Dense ASCII |
+| − / + / 0 or gamepad LB / Back | Shrink, enlarge, or reset ASCII glyph size |
 | F or F11 | Toggle fullscreen |
-| F3 | Show frame rate and output resolution |
+| F3 | Show FPS, resolution, and OpenGL 4.5 status |
 | Q | Quit |
 
-In the terminal, **V** switches between rendered and plain characters. Use your terminal's font size and fullscreen shortcuts for scaling. The minimum size is 60 columns by 22 rows. A terminal with the Kitty keyboard protocol supports continuous steering. Try the mouse if your terminal does not report key releases.
+## Six Sectors & Destructible Bosses
 
-## Flying the sectors
+Each sector runs 45 seconds of handcrafted waves before a three-phase dreadnought arrives with a destructible armor bar and **2 to 4 independently targetable 3D parts** (wing turrets, shield generators, and plasma pods). Destroying wing turrets removes their flanking fire; shattering a shield pod strips the boss's armor mitigation immediately; destroying plasma pods weakens its volleys. After Sector 6 the campaign loops (`II`, `III`, …) with remixed waves.
 
-Each sector has 45 seconds of scripted waves before the boss arrives. The top bar tracks wave progress, then switches to boss health. Each boss changes attacks twice. After Iron Veil the game loops, mixing and mirroring the formations.
+1. **Ember Reach** — 5-plane parallax nebula & ringed gas giant. Curved scout squadrons, weavers, walls, and **Warden** (2 destructible wing turrets).
+2. **Shard Belt** — Cracked magma planet & dense parallax **asteroid fields** with fracturing rocks and glowing **crystal-veined ore asteroids** (guaranteed powerup drops), diving darts, and **Lasher** (2 destructible pincer turrets).
+3. **Iron Veil** — Counter-rotating artificial Dyson sun & gliding orbital girders. Gun lines, heavy twin-hull **Cruisers**, and **Bastion** (2 turrets + shield pod).
+4. **Kestrel Canyon *(Planet Surface Level)*** — Low-orbit flight over terraced canyons, glowing geothermal rivers, plateau outposts, cloud shadows, and a 2× parallax cumulus cloud deck. Planetary AA **Turrets**, fast **Strikers**, and **Sovereign** (2 turrets + shield pod).
+5. **Cryo Drift** — Glacial ice moon, dual-layer aurora curtains, and parallax ice shards. Striker squadrons, crystal asteroid belts, Cruisers, and **Glacier** (2 turrets + shield pod).
+6. **Abyssal Core** — Swirling black hole accretion disk with relativistic jets and a beat-pulsing Einstein photon ring. Elite Cruisers, Turrets, Strikers, and **Nexus** (4 destructible parts: 2 wing turrets + shield pod + plasma pod).
 
-- **Ember Reach** starts with scout formations. Find the opening in the wall and watch for the pincer before the Warden arrives.
-- **Shard Belt** brings rock showers and diving darts. Red dashed lines warn of incoming dives. The Lasher guards the exit.
-- **Iron Veil** opens with a gun line. Watch for the green **GAP** marker to slip through a curtain of fire when fighting the Bastion.
+Rapid kills build a **×2 / ×3 / ×4 chain multiplier**. Your best score, runs, separate Music/SFX volumes, audio mode, display style, glyph density, and **6 unlockable medals** persist automatically in `~/.local/state/starfall/profile.txt`.
 
-An amber marker flags a guaranteed supply drop. Green upgrades your gun, blue adds a shield and gold gives you a bomb. Clear an entire wave or finish a sector without taking a hit to earn bonus points. Extra ships come at 5,000 points, then 10,000, 20,000 and so on, up to five at once. Your best score lasts until you quit.
+## OpenGL 4.5 Renderer & Procedural Audio
 
-## Rendering and sound
+- **OpenGL 4.5 Core Profile (`gpu/`):** Direct State Access (DSA), triple-buffered persistent coherent ring SSBOs/VBOs with `GLsync` fences and AVX2 non-temporal streaming writes, bucketed instanced 3D mesh rendering with up to **64 dynamic lights**, and **GL 4.5 Compute Shaders** (`blur.comp`, `cells.comp`) for separable HDR bloom and 2×4 glyph matching.
+- **Reactive Space-Time Warp & Beat Sync:** A 64×36 coupled spring grid distorts the sky and clouds around explosions, bombs, and thrusters, while sectors subtly pulse on the 125 BPM synthwave beat.
+- **Procedural Synthwave & Cinema SFX:** Eight original 125 BPM synthwave themes (Title, 6 distinct sector themes, and Boss) plus 19 stereo effects synthesized at 48 kHz in an isolated child process via PipeWire (`pw-cat`), using Blood's `AnalogPolySynth`, `ReeseBass`, `CinemaDrum`, `BraamHorn`, `ModalVoice`, `TensionRiser`, and multi-mode damped-sine chimes—verified with both `audio.analyze_qa` and `audio.CriticReport`.
 
-Blood runs the simulation at 60 ticks per second. The native window targets the display refresh rate up to 144 Hz and interpolates movement. The game fits the arena when you start a run. Resizing mid-flight preserves its shape and collision boundaries. Change character size independently with **−** and **+**.
+## Build & Install
 
-The GPU lights the ship models and draws the skies, exhaust, explosions and shields. A shader samples each cell on a 2 by 4 grid and selects a character from a table of 65,536 patterns. The scene buffer fits within 1536 by 960 pixels to keep the workload bounded on high-DPI displays. Final compositing, characters and gauges use the full output resolution.
-
-The game synthesizes five original synthwave themes and 19 stereo effects in a separate process. Audio uses PipeWire's `pw-cat` at 48 kHz. Without it, the game runs silently.
-
-## Build and install
-
-Use Blood 0.0.19, a C23 compiler with `#embed` support, SDL3 and OpenGL 3.3 or later. The build embeds its shaders. Run these commands in the project directory with `blood` on your path.
+Requires Blood 0.0.19, a C23 compiler with `#embed` support, SDL3, and an OpenGL 4.5+ driver. Shaders are embedded directly in the binary.
 
 ```sh
 blood test --release
@@ -54,7 +53,7 @@ blood build starfall.main --release -o ./starfall
 ./starfall --windowed
 ```
 
-Install the executable, icon and desktop launcher for the current user. The optional terminal launcher uses Ghostty.
+Install the executable, icon, and desktop entry:
 
 ```sh
 install -Dm755 starfall "$HOME/.local/bin/starfall"
@@ -63,23 +62,15 @@ mkdir -p "$HOME/.local/share/applications"
 sed "s|/home/frueh/.local/bin/starfall|$HOME/.local/bin/starfall|g" Starfall.desktop > "$HOME/.local/share/applications/Starfall.desktop"
 ```
 
-After rebuilding, repeat the executable install command.
-
 ## Benchmark
 
-Run a silent, scripted flight on the OpenGL driver without display pacing. The report includes simulation and rendering time and waits for the GPU each frame. It does not measure live display FPS. Use **F3** during play for that.
-
 ```sh
-SDL_VIDEO_DRIVER=offscreen STARFALL_SIZE=1920x1080 STARFALL_SECTOR=1 \
-  STARFALL_STEP=3050 STARFALL_FRAMES=240 ./starfall --benchmark
+SDL_VIDEO_DRIVER=offscreen STARFALL_SIZE=1920x1080 STARFALL_SECTOR=4 \
+  STARFALL_STEP=480 STARFALL_FRAMES=240 ./starfall --benchmark
 ```
 
-Set `STARFALL_STEP=0` for the title screen. Set `STARFALL_CAPTURE=/tmp/starfall.png` to save the last frame.
+Set `STARFALL_STEP=0` for the title screen, `STARFALL_SECTOR=1..6` for any sector, and `STARFALL_CAPTURE=/tmp/starfall.png` to capture the final frame.
 
-## Source guide
+## License & Credits
 
-- `world.blood`, `levels.blood` and `game.blood` handle combat, waves, bosses and input.
-- `video.blood` sends models, particles and display data to the SDL3 and OpenGL code in `gpu/`.
-- `models.blood`, `shapes.blood` and `glyphs.blood` supply geometry and character matching to both renderers.
-- `music.blood`, `sound.blood`, `synth_audio.blood` and `sound_player.blood` cover composition, mixing, synthesis and playback.
-- `view.blood`, `scene.blood` and `canvas.blood` drive the terminal renderer. `sprites.blood` and `sky.blood` supply its plain view.
+Licensed under the [MIT License](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for open-source Blood ecosystem projects whose patterns inspired parts of Starfall.

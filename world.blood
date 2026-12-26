@@ -22,8 +22,35 @@ priv const FIRST_EXTRA_SHIP: u64 = 5000
 priv const FOE_LIMIT: u64 = 40
 priv const SKY_SPEED: i64 = 6
 
+/// How long after a kill the next one still adds to the chain.
+pub const COMBO_STEPS: u64 = 135
+/// Kills in a chain that pay the most.
+pub const COMBO_FULL: u64 = 10
+/// A boss's armor, in hundredths of its strength.
+priv const ARMOR_SHARE: i64 = 30
+/// Steps a squadron has left to hold its place when it fires together.
+pub const VOLLEY_AT: u64 = 30
+/// The furthest ahead of the ship a led shot is aimed, in cells.
+priv const MAX_LEAD: i64 = 6
+/// How fast the ground goes by under a planet's sky, and with it the turrets that stand on it.
+pub const TERRAIN_SPEED: i64 = CELL / 6
+/// Steps a striker, cruiser or turret glows before it fires.
+pub const WINDUP: u64 = 24
+/// The age, counted from each reload, at which it does.
+priv const FIRES_AT: u64 = 40
+/// What a crystal rock pays on top of a plain one.
+priv const ORE_POINTS: u64 = 75
+/// What a part shot off a boss pays, and how much of the boss's strength goes with its plasma pod, in hundredths.
+priv const PART_POINTS: u64 = 250
+priv const PLASMA_SHOCK: i64 = 15
+
 @derive(Copy, Eq)
 pub enum DropKind { Gun, Shield, Bomb }
+
+/// What a foe does when its squadron fires: the leader aims ahead of the ship, the outer wings
+/// shoot straight down either side, and the rest hold their fire.
+@derive(Copy, Eq)
+pub enum Squad { Solo, Leader, Wing, Escort }
 
 /// Positions are the top left corner of the sprite.
 @derive(Copy)
@@ -34,10 +61,28 @@ pub struct Foe {
     wave: u64 = 0,
     /// Always leaves a pickup. It flashes now and then.
     loot: bool = false,
+    /// A rock with ore in it: tougher, worth more, and always leaves a pickup.
+    crystal: bool = false,
     /// A gunner stops at `hold` for `stay` steps before it moves on.
     hold: i64 = 0, stay: u64 = 0,
     /// A dart that dives straight down where it was marked, instead of chasing the ship.
     straight: bool = false,
+    /// The way in along an arc: steps left of `entry_full`, the place it ends, and how far below
+    /// the straight line there the arc dips. `cruise` is the fall speed it takes up when it leaves.
+    entry_steps: u64 = 0, entry_full: u64 = 0, aim_x: i64 = 0, aim_y: i64 = 0, curve: i64 = 0, cruise: i64 = 0,
+    /// Its part in a squadron's volley.
+    squad: Squad = .Solo,
+    /// A boss's armor takes hits in full and lets a quarter through, and a live shield pod halves
+    /// what reaches the hull. `chip` counts the eighths that don't yet make up a whole point.
+    armor: i64 = 0, armor_full: i64 = 0, chip: i64 = 0,
+}
+
+/// A gun or pod on a boss that can be shot off. A broken one stays in the list, not `alive`, so the
+/// wreck can be drawn. The offset, from the boss's top left corner, and the size are in cells.
+@derive(Copy)
+pub struct BossPart {
+    kind: PartKind, ox: i64, oy: i64, width: i64 = 4, height: i64 = 3,
+    hp: i64, full: i64, hurt: u64 = 0, alive: bool = true,
 }
 
 @derive(Copy)
@@ -83,6 +128,8 @@ pub struct World {
     lean: i64 = 0,
     run_x: u64 = 0,
     run_y: u64 = 0,
+    /// The ship's sideways speed, smoothed over the last few steps, for foes that aim ahead of it.
+    ship_dx: i64 = 0,
     safe: u64 = SAFE_STEPS,
     lives: u64 = 3,
     shield: u64 = 1,
@@ -90,6 +137,16 @@ pub struct World {
     gun: u64 = 1,
     fired: u64 = 0,
     score: u64 = 0,
+    /// Kills in the running chain, the steps left to add to it, and the longest chain so far.
+    combo: u64 = 0,
+    combo_left: u64 = 0,
+    max_combo: u64 = 0,
+    /// Totals for the run: bosses, boss armor, waves wiped out whole, and sectors without a hit.
+    bosses_beaten: u64 = 0,
+    armors_broken: u64 = 0,
+    sweeps: u64 = 0,
+    parts_broken: u64 = 0,
+    clean_sectors: u64 = 0,
     /// The score that earns the next ship. It doubles each time.
     next_ship: u64 = FIRST_EXTRA_SHIP,
     sector: u64 = 1,
@@ -117,6 +174,8 @@ pub struct World {
     boss_phase: u64 = 0,
     charge: u64 = 0,
     volley: u64 = 0,
+    /// What is mounted on the boss, whole or broken.
+    parts: Vec<BossPart> = [],
     /// The column of the safe lane through a curtain, and how long it stays marked.
     lane: i64 = 0,
     lane_left: u64 = 0,
@@ -131,10 +190,63 @@ pub struct World {
 }
 
 pub fn FoeKind.points(kind: FoeKind) -> u64 {
-    match kind { .Scout => 10, .Pebble => 5, .Weaver => 25, .Rock => 30, .Dart => 40, .Gunner => 60, .Boss => 1000 }
+    match kind { .Scout => 10, .Pebble => 5, .Weaver => 25, .Rock => 30, .Dart => 40, .Gunner => 60, .Boss => 1000
+        .Striker => 45, .Cruiser => 120, .Turret => 75 }
 }
 
-pub fn Foe.sprite(f: Foe) -> Vec<str> { f.kind.sprite(f.age / 10 % f.kind.frames(), f.design) }
+/// What each kill pays, times its points, when it is the `kills`th of a chain.
+pub fn combo_multiplier(kills: u64) -> u64 {
+    if kills >= COMBO_FULL { 4 } else if kills >= 6 { 3 } else if kills >= 3 { 2 } else { 1 }
+}
+
+/// What the running chain pays now, from 1 to 4.
+pub fn World.multiplier(w: World) -> u64 { combo_multiplier(w.combo) }
+
+pub fn Foe.sprite(f: Foe) -> Vec<str> {
+    let frame = f.age / 10 % f.kind.frames()
+    if f.crystal { crystal_sprite(frame) } else { f.kind.sprite(frame, f.design) }
+}
+
+pub fn Foe.paint(f: Foe) -> Paint { if f.crystal { CRYSTAL_PAINT } else { f.kind.paint(f.design) } }
+
+/// Runs ore through a rock, which makes it half as tough again.
+pub fn Foe.crystallize(mut f: Foe) {
+    f.crystal = true
+    f.hp = f.hp * 3 / 2
+    f.full = f.hp
+}
+
+/// Where a part is: its top left corner, like a foe's `x` and `y`.
+pub fn BossPart.place(p: BossPart, boss: Foe) -> (i64, i64) { (boss.x + p.ox * CELL, boss.y + p.oy * CELL) }
+
+priv fn BossPart.middle(p: BossPart, boss: Foe) -> (i64, i64) {
+    let (x, y) = p.place(boss)
+    (x + p.width * CELL / 2, y + p.height * CELL / 2)
+}
+
+pub fn PartKind.name(kind: PartKind) -> str {
+    match kind { .LeftTurret => "LEFT TURRET", .RightTurret => "RIGHT TURRET", .ShieldPod => "SHIELD POD", .PlasmaPod => "PLASMA POD" }
+}
+
+pub fn PartKind.is_pod(kind: PartKind) -> bool { kind == .ShieldPod || kind == .PlasmaPod }
+
+/// Where the boss is in `foes`.
+pub fn World.boss_index(w: World) -> Option<u64> {
+    for i in 0..w.foes.len() { if w.foes[i].kind == .Boss && w.foes[i].hp > 0 { return .Some(i) } }
+    .None
+}
+
+/// Parts still working on the boss.
+pub fn World.live_parts(w: World) -> u64 {
+    let n: u64 = 0
+    for p in w.parts { if p.alive { n += 1 } }
+    n
+}
+
+priv fn World.has_part(w: World, kind: PartKind) -> bool {
+    for p in w.parts { if p.alive && p.kind == kind { return true } }
+    false
+}
 
 /// The cell a position falls in, rounding down on both sides of zero.
 pub fn cell_of(at: i64) -> i64 { if at >= 0 { at / CELL } else { (at + 1) / CELL - 1 } }
@@ -200,6 +312,8 @@ pub fn World.advance(mut w: World, steer: Steer) {
     w.age_effects()
     w.notice_left = less(w.notice_left)
     w.safe = less(w.safe)
+    w.combo_left = less(w.combo_left)
+    if w.combo_left == 0 { w.combo = 0 }
     if !w.is_over() {
         w.move_ship(steer)
         w.fire()
@@ -249,6 +363,7 @@ priv fn World.age_effects(mut w: World) {
         p.y -= CELL / 10
     }
     w.prizes.retain { p => p.age < 45 }
+    for p in mut w.parts { p.hurt = less(p.hurt) }
 }
 
 priv fn World.move_ship(mut w: World, steer: Steer) {
@@ -265,6 +380,7 @@ priv fn World.move_ship(mut w: World, steer: Steer) {
         w.ship_y += steer.y * (if w.run_y <= RUN_UP { CELL / 4 } else { CELL / 2 })
     }
     w.keep_ship_inside()
+    w.ship_dx = (w.ship_dx * 7 + w.ship_x - from) / 8
     w.lean = if w.ship_x < from { -1 } else if w.ship_x > from { 1 } else { 0 }
 }
 
@@ -303,16 +419,44 @@ priv fn Foe.covers(f: Foe, x: i64, y: i64) -> bool {
     is_solid(f.sprite(), col, row)
 }
 
+/// What the boss's live parts mean for a shot at a cell. The parts stand on top of the hull, so a
+/// shot below one, on its way up to it, passes over the hull.
+@derive(Copy)
+priv enum Cover { Open, Below, Part(u64) }
+
+priv fn World.cover(w: World, x: i64, y: i64) -> Cover {
+    if w.parts.is_empty() { return .Open }
+    let .Some(at) = w.boss_index() else { return .Open }
+    let boss = w.foes[at]
+    let found: Cover = .Open
+    for i in 0..w.parts.len() {
+        let p = w.parts[i]
+        let col = x - cell_of(boss.x) - p.ox
+        let row = y - cell_of(boss.y) - p.oy
+        if !p.alive || col < 0 || col >= p.width || row < 0 { continue }
+        if row < p.height { return .Part(i) }
+        found = .Below
+    }
+    found
+}
+
 priv fn World.hit_foes(mut w: World) {
     for i in 0..w.shots.len() {
         let shot = w.shots[i]
+        let (x, y) = (cell_of(shot.x), cell_of(shot.y))
+        let above_hull = false
+        match w.cover(x, y) {
+            .Part(at) => {
+                w.spend(i)
+                w.damage_part(at, 1)
+            }
+            .Below => above_hull = true
+            .Open => {}
+        }
         for j in 0..w.foes.len() {
-            if w.foes[j].hp > 0 && w.shots[i].live && w.foes[j].covers(cell_of(shot.x), cell_of(shot.y)) {
-                w.shots[i].live = false
-                for _ in 0..2 {
-                    let dx = w.jitter(30)
-                    w.sparks.push(Spark { x: shot.x, y: shot.y, dx, dy: 24, char: 'x', life: 9 })
-                }
+            if w.foes[j].hp <= 0 || !w.shots[i].live || (above_hull && w.foes[j].kind == .Boss) { continue }
+            if w.foes[j].covers(x, y) {
+                w.spend(i)
                 w.damage(j, 1)
             }
         }
@@ -321,13 +465,35 @@ priv fn World.hit_foes(mut w: World) {
     w.clear_dead()
 }
 
-priv fn World.clear_dead(mut w: World) { w.foes.retain { f => f.hp > 0 } }
+/// Uses up a shot that hit something, with a few sparks.
+priv fn World.spend(mut w: World, at: u64) {
+    let shot = w.shots[at]
+    w.shots[at].live = false
+    for _ in 0..2 {
+        let dx = w.jitter(30)
+        w.sparks.push(Spark { x: shot.x, y: shot.y, dx, dy: 24, char: 'x', life: 9 })
+    }
+}
+
+pub fn World.clear_dead(mut w: World) { w.foes.retain { f => f.hp > 0 } }
 
 /// Hurts a foe. The dead stay in the list, with no `hp`, until `clear_dead`.
-priv fn World.damage(mut w: World, at: u64, amount: i64) {
+pub fn World.damage(mut w: World, at: u64, amount: i64) {
     if w.foes[at].hp <= 0 { return }
-    w.foes[at].hp -= amount
     w.foes[at].hurt = 4
+    let soaked = std.num.min(w.foes[at].armor, amount)
+    // In eighths: armor lets two of each eight through, and a shield pod stops half of it all.
+    let shielded = w.foes[at].kind == .Boss && w.has_part(.ShieldPod)
+    let chip = w.foes[at].chip + (soaked * 2 + (amount - soaked) * 8) / (if shielded { 2 } else { 1 })
+    w.foes[at].armor -= soaked
+    w.foes[at].hp -= chip / 8
+    w.foes[at].chip = chip % 8
+    if soaked > 0 && w.foes[at].armor == 0 { w.shatter_armor(w.foes[at]) }
+    w.settle_hit(at)
+}
+
+/// Plays a hit on a foe, and finishes it off if that was its last strength.
+priv fn World.settle_hit(mut w: World, at: u64) {
     let foe = w.foes[at]
     let (span, _) = foe.kind.size()
     let center = foe.x + span * CELL / 2
@@ -335,15 +501,74 @@ priv fn World.damage(mut w: World, at: u64, amount: i64) {
         w.cue(if foe.kind == .Boss { .BossHit } else { .Hit }, center)
         return
     }
+    w.combo += 1
+    w.combo_left = COMBO_STEPS
+    w.max_combo = std.num.max(w.max_combo, w.combo)
+    w.destroy(foe, w.multiplier())
+}
+
+/// Hurts a part of the boss. The last hit breaks it off.
+pub fn World.damage_part(mut w: World, at: u64, amount: i64) {
+    let .Some(boss) = w.boss_index() else { return }
+    if at >= w.parts.len() || !w.parts[at].alive { return }
+    w.parts[at].hurt = 4
+    w.parts[at].hp = std.num.max(w.parts[at].hp - amount, 0)
+    if w.parts[at].hp > 0 {
+        let (x, _) = w.parts[at].middle(w.foes[boss])
+        w.cue(.BossHit, x)
+        return
+    }
+    w.parts[at].alive = false
+    w.break_part(boss, w.parts[at])
+}
+
+/// A part goes up in a blast of its own, and the boss is worse off for it: a shield pod takes all
+/// the armor with it, and a plasma pod some of the hull.
+priv fn World.break_part(mut w: World, at: u64, part: BossPart) {
+    let (x, y) = part.middle(w.foes[at])
+    w.parts_broken += 1
+    w.cue(.Breakup, x)
+    w.shake = std.num.max(w.shake, 12)
+    w.blasts.push(Blast { x, y, size: 8, life: 42 })
+    w.blasts.push(Blast { kind: .Wave, x, y, size: 18, life: 32 })
+    for i in 0..30u64 {
+        let dx = w.jitter(40)
+        let dy = w.jitter(30)
+        let life = 18 + w.fx.below(22)
+        w.sparks.push(Spark { x, y, dx, dy, char: if i % 3 == 0 { '#' } else { '*' }, life })
+    }
+    let points = PART_POINTS * w.multiplier()
+    w.prizes.push(Prize { x: x - CELL, y, points })
+    w.earn(points)
+    if part.kind.is_pod() {
+        w.drops.push(Drop { kind: w.needed(), x: std.num.clamp(x - CELL, 0, (w.width - 3) * CELL), y })
+    }
+    let stripped = part.kind == .ShieldPod && w.foes[at].armor > 0
+    if stripped {
+        w.foes[at].armor = 0
+        w.shatter_armor(w.foes[at])
+    }
+    w.say("${part.kind.name()} ${if part.kind.is_pod() { "DOWN" } else { "DESTROYED" }}!", 90)
+    if stripped { w.later = "ARMOR SHATTERED!" }
+    if part.kind == .PlasmaPod {
+        w.foes[at].hurt = 4
+        w.foes[at].hp -= w.foes[at].full * PLASMA_SHOCK / 100
+        w.settle_hit(at)
+    }
+}
+
+/// Blows up a foe that has no strength left, and pays `times` its points.
+priv fn World.destroy(mut w: World, foe: Foe, times: u64) {
+    let (width, _) = foe.kind.size()
+    let center = foe.x + width * CELL / 2
     w.cue(match foe.kind {
         .Boss => .Breakup
-        .Rock | .Gunner => .Large
-        .Scout | .Weaver => .Medium
+        .Rock | .Gunner | .Cruiser | .Turret => .Large
+        .Scout | .Weaver | .Striker => .Medium
         .Dart | .Pebble => .Small
     }, center)
     w.explode(foe)
-    let points = foe.kind.points() * w.sector
-    let (width, _) = foe.kind.size()
+    let points = (foe.kind.points() + if foe.crystal { ORE_POINTS } else { 0 }) * w.sector * times
     w.prizes.push(Prize { x: foe.x + (width / 2 - 1) * CELL, y: foe.y, points })
     w.earn(points)
     match foe.kind {
@@ -351,6 +576,26 @@ priv fn World.damage(mut w: World, at: u64, amount: i64) {
         .Rock => { if w.warp == 0 { w.shatter(foe) }; w.maybe_drop(foe) }
         _ => w.maybe_drop(foe)
     }
+}
+
+/// The last of a boss's armor flies off, and from here on every hit counts in full.
+priv fn World.shatter_armor(mut w: World, foe: Foe) {
+    let (width, height) = foe.kind.size()
+    let x = foe.x + width * CELL / 2
+    let y = foe.y + height * CELL / 2
+    w.armors_broken += 1
+    w.cue(.Breakup, x)
+    w.say("ARMOR SHATTERED!", 90)
+    w.shake = std.num.max(w.shake, 18)
+    for i in 0..48u64 {
+        let side = w.jitter(width / 2) * CELL
+        let up = w.jitter(height / 2) * CELL
+        let dx = side / 24 + w.jitter(20)
+        let dy = up / 12 + w.jitter(16)
+        let life = 20 + w.fx.below(24)
+        w.sparks.push(Spark { x: x + side, y: y + up, dx, dy, char: if i % 3 == 0 { '#' } else { '*' }, life })
+    }
+    w.blasts.push(Blast { kind: .Wave, x, y, size: 34, life: 36 })
 }
 
 /// Throws every piece of the sprite outwards. A boss goes up in a chain of blasts.
@@ -415,15 +660,21 @@ priv fn World.win_sector(mut w: World) {
     w.warp = 150
     w.foe_shots.clear()
     // The boss's escorts go down with it, and drop what they carried.
+    // Nobody shot them, so they add nothing to the chain.
     for i in 0..w.foes.len() {
-        if w.foes[i].hp > 0 && w.foes[i].kind != .Boss { w.damage(i, w.foes[i].hp) }
+        if w.foes[i].hp > 0 && w.foes[i].kind != .Boss {
+            w.foes[i].hp = 0
+            w.destroy(w.foes[i], 1)
+        }
     }
+    w.bosses_beaten += 1
     w.sector += 1
     w.later = ""
     let flawless = w.hits == 0
     w.lay_out()
     w.say(sector_name(w.sector), 150)
     if flawless {
+        w.clean_sectors += 1
         let points = 500 * (w.sector - 1)
         w.prizes.push(Prize { x: (w.width / 2 - 2) * CELL, y: (w.height / 2) * CELL, points })
         w.earn(points)
@@ -432,11 +683,11 @@ priv fn World.win_sector(mut w: World) {
 }
 
 priv fn World.maybe_drop(mut w: World, foe: Foe) {
-    if foe.loot {
+    if foe.loot || foe.crystal {
         w.drops.push(Drop { kind: w.needed(), x: std.num.clamp(foe.x + CELL, 0, (w.width - 3) * CELL), y: foe.y })
         return
     }
-    let chance: i64 = match foe.kind { .Gunner => 40, .Pebble => 3, _ => 10 }
+    let chance: i64 = match foe.kind { .Cruiser => 50, .Gunner => 40, .Pebble => 3, _ => 10 }
     if w.roll(100) >= chance { return }
     let pick = w.roll(10)
     let kind: DropKind = if pick < 5 { .Gun } else if pick < 8 { .Shield } else { .Bomb }
@@ -451,7 +702,7 @@ priv fn World.move_foes(mut w: World) {
         f.hurt = less(f.hurt)
         let (width, _) = f.kind.size()
         let edge = right - width * CELL
-        match f.kind {
+        if f.entry_steps > 0 { f.enter() } else { match f.kind {
             .Weaver => {
                 // Eight cells either way, one cell every three frames.
                 let t = (f.age % 96).to_i64()
@@ -468,7 +719,11 @@ priv fn World.move_foes(mut w: World) {
                 if f.y < 0 { f.y += CELL / 8 } else if w.charge == 0 { f.x += f.dx }
                 if f.x <= 0 { f.dx = f.dx.abs() }
                 if f.x >= edge { f.dx = -f.dx.abs() }
-                if f.hp * 2 < f.full && f.age % 5 == 0 { w.smoke(f) }
+                // Once the game is over the air has to clear, because the next one waits for it.
+                if !w.is_over() {
+                    if f.hp * 2 < f.full && f.age % 5 == 0 { w.smoke(f) }
+                    if f.age % 7 == 0 { w.smoke_wrecks(f) }
+                }
             }
             .Rock | .Pebble => {
                 f.x += f.dx
@@ -476,8 +731,16 @@ priv fn World.move_foes(mut w: World) {
                 if f.x <= 0 { f.dx = f.dx.abs() }
                 if f.x >= edge { f.dx = -f.dx.abs() }
             }
-            .Scout | .Gunner => if f.stay > 0 && f.y >= f.hold { f.stay -= 1 } else { f.y += f.dy }
-        }
+            .Scout | .Gunner => f.hover()
+            .Striker | .Cruiser => {
+                // From side to side, all the way in, around and out.
+                f.hover()
+                f.x += f.dx
+                if f.x <= 0 { f.dx = f.dx.abs() }
+                if f.x >= edge { f.dx = -f.dx.abs() }
+            }
+            .Turret => f.y += f.dy
+        } }
         if f.loot && f.age % 24 == 0 { f.hurt = 2 }
         f.x = std.num.clamp(f.x, 0, edge)
         w.foes[i] = f
@@ -490,12 +753,97 @@ priv fn World.move_foes(mut w: World) {
     w.foes.retain { f => f.y < bottom }
 }
 
+/// Comes down to `hold`, waits there for `stay` steps, and goes on at the speed it came.
+priv fn Foe.hover(mut f: Foe) {
+    if f.stay == 0 || f.y < f.hold {
+        f.y += f.dy
+        return
+    }
+    // Still while it waits, so a display that draws between steps sees it stand still.
+    if f.dy != 0 {
+        f.cruise = f.dy
+        f.dy = 0
+    }
+    f.stay -= 1
+    if f.stay == 0 { f.dy = f.cruise }
+}
+
+/// How far along its bend an arc is after `t` of `full` steps: 0 at both ends, `depth` halfway.
+pub fn bend(t: u64, full: u64, depth: i64) -> i64 {
+    if full == 0 || t >= full { return 0 }
+    depth * 4 * t.to_i64() * (full - t).to_i64() / (full * full).to_i64()
+}
+
+/// Sends a foe in along an arc from where it is to `(x, y)`, where it stays for `stay` steps.
+pub fn Foe.sweep(mut f: Foe, x: i64, y: i64, curve: i64, steps: u64, stay: u64) {
+    f.entry_steps = steps
+    f.entry_full = steps
+    f.aim_x = x
+    f.aim_y = y
+    f.curve = curve
+    f.hold = y
+    f.stay = stay
+    f.cruise = f.dy
+}
+
+/// One step along the arc. The last one lands exactly on its place.
+priv fn Foe.enter(mut f: Foe) {
+    let t = f.entry_full - f.entry_steps
+    let left = f.entry_steps.to_i64()
+    let line = f.y - bend(t, f.entry_full, f.curve)
+    // The speeds are what it really moved, so a display can draw it between two steps.
+    f.dx = (f.aim_x - f.x) / left
+    f.dy = line + (f.aim_y - line) / left + bend(t + 1, f.entry_full, f.curve) - f.y
+    f.x += f.dx
+    f.y += f.dy
+    f.entry_steps -= 1
+    if f.entry_steps > 0 { return }
+    f.home = f.aim_x
+    f.dx = 0
+    f.dy = if f.stay > 0 { 0 } else { f.cruise }
+    // The middle of a weaver's swing, so it doesn't jump.
+    if f.kind == .Weaver { f.age = 24; f.dy = f.cruise }
+}
+
 /// Fire pouring out of a damaged boss.
 priv fn World.smoke(mut w: World, f: Foe) {
     let x = f.x + (3 + w.fx.below(19).to_i64()) * CELL
     let y = f.y + (1 + w.fx.below(4).to_i64()) * CELL
     let dx = w.jitter(12)
     w.sparks.push(Spark { x, y, dx, dy: -20, char: '%', life: 24 })
+}
+
+/// Smoke and sparks from the parts shot off a boss.
+priv fn World.smoke_wrecks(mut w: World, f: Foe) {
+    for i in 0..w.parts.len() {
+        if w.parts[i].alive { continue }
+        let (x, y) = w.parts[i].middle(f)
+        let side = w.jitter(CELL)
+        let dx = w.jitter(10)
+        w.sparks.push(Spark { x: x + side, y, dx, dy: -14, char: if w.fx.below(3) == 0 { '*' } else { '%' }, life: 26 })
+    }
+}
+
+/// Steps between the shots of a kind that glows before it fires, or 0.
+priv fn FoeKind.reload(kind: FoeKind, sector: u64) -> u64 {
+    match kind {
+        .Gunner => gunner_reload(sector)
+        .Striker => 100 - std.num.min(sector * 4, 36)
+        .Cruiser => 150 - std.num.min(sector * 5, 50)
+        .Turret => 90 - std.num.min(sector * 3, 27)
+        _ => 0
+    }
+}
+
+/// How far a foe has got in gathering its next shot: 0 when it isn't, up to `WINDUP` as it fires.
+pub fn Foe.windup(f: Foe, sector: u64) -> u64 {
+    let every = f.kind.reload(sector)
+    if every == 0 || f.entry_steps > 0 { return 0 }
+    if f.squad != .Solo {
+        return if f.squad != .Escort && f.stay >= VOLLEY_AT && f.stay < VOLLEY_AT + WINDUP { VOLLEY_AT + WINDUP - f.stay } else { 0 }
+    }
+    let at = f.age % every
+    if at <= FIRES_AT && at + WINDUP > FIRES_AT { at + WINDUP - FIRES_AT } else { 0 }
 }
 
 pub fn World.foe_shot_speed(w: World) -> i64 {
@@ -510,13 +858,54 @@ pub fn World.aim(mut w: World, x: i64, y: i64, lean: i64) {
     w.foe_shots.push(Shot { x, y, dx: dx + lean, dy: speed })
 }
 
+/// Aims from `(x, y)` at where the ship is heading. It is one shot, led by at most `MAX_LEAD`
+/// cells and no more slanted than any other, so stopping or turning back always beats it.
+pub fn World.aim_ahead(mut w: World, x: i64, y: i64) {
+    let speed = w.foe_shot_speed()
+    let drop = std.num.max(w.ship_y - y, 4 * CELL)
+    let lead = std.num.clamp(w.ship_dx * drop / speed, -MAX_LEAD * CELL, MAX_LEAD * CELL)
+    let goal = std.num.clamp(w.ship_x + 2 * CELL + lead, 2 * CELL, (w.width - 3) * CELL)
+    w.foe_shots.push(Shot { x, y, dx: std.num.clamp((goal - x) * speed / drop, -40, 40), dy: speed })
+}
+
 priv fn World.foe_fire(mut w: World, f: Foe) {
     let before = w.foe_shots.len()
-    if f.y < 0 || f.y > w.ship_y { return }
+    if f.y < 0 || f.y > w.ship_y || f.entry_steps > 0 { return }
+    if (f.squad == .Leader || f.squad == .Wing) && f.stay == VOLLEY_AT + 12 {
+        // A glint before the volley.
+        w.blasts.push(Blast { kind: .Wave, x: f.x + 2 * CELL, y: f.y + 2 * CELL, size: 3, life: 12 })
+    }
     match f.kind {
-        .Gunner => if f.age % gunner_reload(w.sector) == 40 { w.aim(f.x + 3 * CELL, f.y + 3 * CELL, 0) }
+        .Gunner => if f.age % gunner_reload(w.sector) == 40 {
+            if w.sector >= 2 { w.aim_ahead(f.x + 3 * CELL, f.y + 3 * CELL) } else { w.aim(f.x + 3 * CELL, f.y + 3 * CELL, 0) }
+        }
+        .Scout => if f.stay == VOLLEY_AT {
+            match f.squad {
+                .Leader => w.aim_ahead(f.x + 2 * CELL, f.y + 2 * CELL)
+                .Wing => w.foe_shots.push(Shot { x: f.x + 2 * CELL, y: f.y + 2 * CELL, dx: 0, dy: w.foe_shot_speed() })
+                .Solo | .Escort => {}
+            }
+        }
         .Weaver => if w.sector >= 2 && f.age % 150 == 50 { w.aim(f.x + 2 * CELL, f.y + 2 * CELL, 0) }
         .Boss => w.boss_fire(f)
+        .Striker => if f.windup(w.sector) == WINDUP {
+            // One from each blade, spreading either side of the ship.
+            w.aim(f.x, f.y + 3 * CELL, -8)
+            w.aim(f.x + 5 * CELL, f.y + 3 * CELL, 8)
+        }
+        .Cruiser => {
+            // A broadside: three aimed shots along the hull, one after another.
+            let at = f.age % f.kind.reload(w.sector)
+            if at >= FIRES_AT && at <= FIRES_AT + 16 && (at - FIRES_AT) % 8 == 0 {
+                w.aim(f.x + (1 + (at - FIRES_AT).to_i64() / 8 * 3) * CELL, f.y + 4 * CELL, 0)
+            }
+        }
+        // It holds its fire when the ship is too close to dodge.
+        .Turret => if f.y + 6 * CELL < w.ship_y {
+            let ready = f.windup(w.sector)
+            if ready == 1 { w.blasts.push(Blast { kind: .Wave, x: f.x + 3 * CELL, y: f.y + 2 * CELL, size: 4, life: WINDUP }) }
+            if ready == WINDUP { w.aim(f.x + 2 * CELL, f.y + 3 * CELL, 0) }
+        }
         _ => {}
     }
     if w.foe_shots.len() > before { w.cue(.Enemy, w.foe_shots[before].x) }
@@ -599,6 +988,8 @@ priv fn World.ring(mut w: World, size: i64, life: u64) {
 priv fn World.hurt_ship(mut w: World) {
     w.safe = SAFE_STEPS
     w.hits += 1
+    w.combo = 0
+    w.combo_left = 0
     if w.shield > 0 {
         w.shield -= 1
         w.ship_cue(.Shield)
@@ -628,7 +1019,7 @@ priv fn World.hurt_ship(mut w: World) {
     if w.lives > 0 { w.say("SHIP LOST", 90) }
 }
 
-/// Clears the sky: destroys every shot and small foe, and hurts a boss.
+/// Clears the sky: destroys every shot and small foe, and hurts a boss and all its parts.
 pub fn World.bomb(mut w: World) -> bool {
     if w.bombs == 0 || w.is_over() { return false }
     w.bombs -= 1
@@ -636,6 +1027,8 @@ pub fn World.bomb(mut w: World) -> bool {
     w.flash = 14
     w.ring(64, 44)
     w.foe_shots.clear()
+    // The parts go first, so a boss that loses its shield pod takes the full force.
+    for i in 0..w.parts.len() { if i < w.parts.len() { w.damage_part(i, 18) } }
     // Rocks add pebbles to the list as they break, and those survive.
     for i in 0..w.foes.len() { w.damage(i, 18) }
     w.clear_dead()
@@ -644,6 +1037,15 @@ pub fn World.bomb(mut w: World) -> bool {
 
 /// Enough to last through three phases, even with a full gun.
 pub fn boss_hp(sector: u64) -> i64 { 130 + std.num.min(sector, 8).to_i64() * 40 }
+
+/// The armor a sector's boss wears over that.
+pub fn boss_armor(sector: u64) -> i64 { boss_hp(sector) * ARMOR_SHARE / 100 }
+
+/// The strength of a part, which no single bomb can break.
+pub fn part_hp(kind: PartKind, sector: u64) -> i64 {
+    let level = std.num.min(sector, 8).to_i64()
+    if kind.is_pod() { 20 + level * 5 } else { 16 + level * 4 }
+}
 
 /// Frames a foe takes to fall one row, quickest first. Each divides `CELL`.
 priv const TEMPO: [i64; 10] = [2, 3, 4, 5, 6, 8, 10, 12, 15, 20]
@@ -670,8 +1072,17 @@ pub fn World.spawn(mut w: World, kind: FoeKind, x: i64, y: i64) {
         .Pebble => (w.roll(41) - 20, w.fall(5, false), 1i64),
         .Gunner => (0i64, w.fall(7, false), 3 + level),
         .Boss => (CELL / (if level >= 6 { 3 } else if level >= 3 { 4 } else { 5 }), 0i64, boss_hp(w.sector)),
+        // Strikers and cruisers set off towards the far side.
+        .Striker => (if x > w.width / 2 { -CELL / 3 } else { CELL / 3 }, w.fall(4, true), 2 + level / 3),
+        .Cruiser => (if x > w.width / 2 { -CELL / 12 } else { CELL / 12 }, w.fall(7, false), 7 + level * 2),
+        .Turret => (0i64, TERRAIN_SPEED, 4 + level / 2),
+    }
+    let (hold, stay) = match kind {
+        .Striker => ((2 + w.height / 8) * CELL, 200u64),
+        .Cruiser => ((1 + w.height / 7) * CELL, 260u64),
+        _ => (0i64, 0u64),
     }
     let left = std.num.clamp(x, 0, w.width - width) * CELL
-    let design = (w.sector - 1) % BOSS_DESIGNS
-    w.foes.push(Foe { kind, x: left, y: (y - height) * CELL, dx, dy, home: left, hp, full: hp, design })
+    let design = sector_kind(w.sector)
+    w.foes.push(Foe { kind, x: left, y: (y - height) * CELL, dx, dy, home: left, hp, full: hp, design, hold, stay })
 }

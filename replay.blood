@@ -1,0 +1,335 @@
+/// Recorded runs, and a pilot that flies by itself.
+///
+/// A run depends only on its seed, the size of its sky and what the player did, so that is all a
+/// replay holds. Playing it back through the same rules gives the same world, to the last bit. A
+/// change to the rules makes old replays play out differently: bump `VERSION` with it.
+namespace starfall
+
+priv const VERSION: str = "SFR2"
+/// A day of play, more than any run lasts.
+priv const MAX_STEPS: u64 = 24 * 3600 * STEPS_PER_SECOND
+/// The largest sky a replay may ask for.
+priv const MAX_SIDE: i64 = 2000
+/// The largest mouse position a replay may hold, far outside any sky.
+priv const MAX_AT: i64 = 100_000_000
+/// Leaves room for the numbers `World.new` adds to a seed.
+priv const MAX_SEED: u64 = std.u64.MAX - 10_000_000
+
+@derive(Copy, Eq)
+pub enum ReplayAction { Keys(i64, i64), Mouse(i64, i64), Bomb, Resize(i64, i64) }
+
+/// Something the player did `wait` steps after the event before it, or after the start. Steering
+/// stays as it is until the next `Keys` or `Mouse`.
+@derive(Copy, Eq)
+pub struct ReplayEvent { wait: u64, action: ReplayAction }
+
+@derive(Eq)
+pub struct Replay { seed: u64 = 0, width: i64 = MIN_WIDTH, height: i64 = MIN_HEIGHT, steps: u64 = 0, events: Vec<ReplayEvent> = [] }
+
+/// `Replay` as text: a line with the version, seed, width, height and steps, then the events. An
+/// event is its wait, left out when 0, and a letter: `k` keys, `m` mouse, counted from its last
+/// position, `b` bomb or `r` resize. `12k-1,0 b 3m120,-60` steers left, bombs, then follows the mouse.
+pub fn Replay.encode(r: Replay) -> str {
+    let out = "$VERSION ${r.seed} ${r.width} ${r.height} ${r.steps}\n"
+    let (mouse_x, mouse_y) = (0i64, 0i64)
+    for i in 0..r.events.len() {
+        let e = r.events[i]
+        if i > 0 { out.push(" ") }
+        if e.wait > 0 { out.push_u64(e.wait) }
+        match e.action {
+            .Keys(x, y) => out.push("k$x,$y")
+            .Mouse(x, y) => {
+                out.push("m${x - mouse_x},${y - mouse_y}")
+                mouse_x = x
+                mouse_y = y
+            }
+            .Bomb => out.push("b")
+            .Resize(x, y) => out.push("r$x,$y")
+        }
+    }
+    out.push("\n")
+    out
+}
+
+priv fn fits_sky(width: i64, height: i64) -> bool {
+    width >= MIN_WIDTH && height >= MIN_HEIGHT && width <= MAX_SIDE && height <= MAX_SIDE
+}
+
+priv fn within(n: i64, most: i64) -> bool { n >= -most && n <= most }
+
+/// Reads a replay, or `.None` when the text isn't one that can be played safely.
+pub fn Replay.decode(text: str) -> Option<Replay> {
+    try { read_replay(text)? } catch { _ => .None }
+}
+
+priv fn read_replay(text: str) -> Option<Replay> fails { std.Malformed, std.Overflow } {
+    let lines = text.trim().lines()
+    if lines.is_empty() { return .None }
+    let head = lines[0].trim().split(" ")
+    if head.len() != 5 || head[0] != VERSION { return .None }
+    let r = Replay {
+        seed: std.num.parse_u64(head[1])?, width: std.num.parse_i64(head[2])?,
+        height: std.num.parse_i64(head[3])?, steps: std.num.parse_u64(head[4])?,
+    }
+    if !fits_sky(r.width, r.height) || r.steps > MAX_STEPS || r.seed > MAX_SEED { return .None }
+    let at: u64 = 0
+    let (mouse_x, mouse_y) = (0i64, 0i64)
+    for i in 1..lines.len() {
+        for word in lines[i].trim().split(" ") {
+            if word.is_empty() { continue }
+            let digits: u64 = 0
+            while digits < word.len() && word.byte(digits) >= '0' && word.byte(digits) <= '9' { digits += 1 }
+            if digits == word.len() || !word.is_char_boundary(digits + 1) { return .None }
+            let wait: u64 = if digits > 0 { std.num.parse_u64(word[0..digits])? } else { 0 }
+            if wait > r.steps - at { return .None }
+            at += wait
+            let letter = word.byte(digits)
+            let rest = word[digits + 1..word.len()].clone()
+            if letter == 'b' {
+                if !rest.is_empty() { return .None }
+                r.events.push(ReplayEvent { wait, action: .Bomb })
+                continue
+            }
+            let pair = rest.split(",")
+            if pair.len() != 2 { return .None }
+            let x = std.num.parse_i64(pair[0])?
+            let y = std.num.parse_i64(pair[1])?
+            if !within(x, 2 * MAX_AT) || !within(y, 2 * MAX_AT) { return .None }
+            let action: ReplayAction = if letter == 'k' {
+                if !within(x, 1) || !within(y, 1) { return .None }
+                .Keys(x, y)
+            } else if letter == 'm' {
+                mouse_x += x
+                mouse_y += y
+                if !within(mouse_x, MAX_AT) || !within(mouse_y, MAX_AT) { return .None }
+                .Mouse(mouse_x, mouse_y)
+            } else if letter == 'r' {
+                if !fits_sky(x, y) { return .None }
+                .Resize(x, y)
+            } else {
+                return .None
+            }
+            r.events.push(ReplayEvent { wait, action })
+        }
+    }
+    .Some(r)
+}
+
+/// Writes down a run as it is played. Tell it about everything just before the world hears it.
+pub struct Recorder {
+    replay: Replay = Replay {}, last: ReplayAction = .Keys(0, 0), waited: u64 = 0,
+    /// The size of the sky now.
+    width: i64 = MIN_WIDTH, height: i64 = MIN_HEIGHT,
+}
+
+/// Starts on a new world, before its first step.
+pub fn Recorder.new(w: World) -> Recorder {
+    Recorder { replay: Replay { seed: w.seed, width: w.width, height: w.height }, width: w.width, height: w.height }
+}
+
+/// Whether `w` could be the world this recording is about.
+pub fn Recorder.follows(r: Recorder, w: World) -> bool {
+    r.replay.seed == w.seed && r.replay.steps == w.step && r.width == w.width && r.height == w.height
+}
+
+priv fn Recorder.note(mut r: Recorder, action: ReplayAction) {
+    r.replay.events.push(ReplayEvent { wait: r.waited, action })
+    r.waited = 0
+}
+
+/// Goes before each `World.advance(steer)`.
+pub fn Recorder.step(mut r: Recorder, steer: Steer) {
+    // A target overrides the keys, so they would change nothing.
+    let action: ReplayAction = if steer.target is .Some(to) { .Mouse(to.0, to.1) } else { .Keys(steer.x, steer.y) }
+    if action != r.last {
+        r.last = action
+        r.note(action)
+    }
+    r.waited += 1
+    r.replay.steps += 1
+}
+
+/// Goes before `World.bomb()`.
+pub fn Recorder.bomb(mut r: Recorder) { r.note(.Bomb) }
+
+/// Goes before `World.resize(width, height)`.
+pub fn Recorder.resize(mut r: Recorder, width: i64, height: i64) {
+    r.note(.Resize(width, height))
+    r.width = width
+    r.height = height
+}
+
+/// Where a replay has got to.
+@derive(Copy)
+pub struct Playback { step: u64 = 0, next: u64 = 0, waited: u64 = 0, steer: Steer = Steer {} }
+
+/// The world a replay starts from.
+pub fn Replay.start(r: Replay) -> World { World.new(r.width, r.height, r.seed) }
+
+/// Plays one step of `r` into `w`. Returns `false`, having done nothing but the last bombs and
+/// resizes, once it is over.
+pub fn Playback.advance(mut p: Playback, r: Replay, mut w: World) -> bool {
+    while p.next < r.events.len() && r.events[p.next].wait == p.waited {
+        match r.events[p.next].action {
+            .Keys(x, y) => p.steer = Steer { x, y }
+            .Mouse(x, y) => p.steer = Steer { target: .Some((x, y)) }
+            .Bomb => { let _ = w.bomb() }
+            .Resize(width, height) => w.resize(width, height)
+        }
+        p.next += 1
+        p.waited = 0
+    }
+    if p.step >= r.steps { return false }
+    p.step += 1
+    p.waited += 1
+    w.advance(p.steer)
+    true
+}
+
+/// Plays all of it at once and returns how the world ended up.
+pub fn Replay.play(r: Replay) -> World {
+    let w = r.start()
+    let p = Playback {}
+    while p.advance(r, mut w) { w.sounds.clear() }
+    w
+}
+
+/// How far ahead the pilot looks for shots and for foes, in steps.
+priv const LOOK_SHOTS: i64 = 72
+priv const LOOK_FOES: i64 = 34
+/// What a hit costs the pilot, against one point for each cell it has to fly.
+priv const HIT: i64 = 10_000
+
+/// Something on its way down to the ship's rows: it is there from step `from` to `to`, and `x` cells
+/// `[x, x + width)` of it are solid. It moves sideways as `foe` or at `dx` a step.
+@derive(Copy)
+priv struct Threat { from: i64, to: i64, x: i64, width: i64, dx: i64, foe: Option<Foe> = .None, weight: i64 }
+
+/// Where the left of a foe will be in `t` steps, when the ship's left is then at `ship`.
+priv fn Foe.x_after(f: Foe, t: i64, ship: i64) -> i64 {
+    if f.entry_steps > 0 { return f.x + (f.aim_x - f.x) * std.num.min(t, f.entry_steps.to_i64()) / f.entry_steps.to_i64() }
+    match f.kind {
+        .Weaver => {
+            let at = (f.age.to_i64() + t) % 96
+            f.home + ((if at < 48 { at } else { 96 - at }) - 24) * CELL / 3
+        }
+        .Dart => if f.straight { f.x } else { f.x + std.num.clamp(ship + CELL - f.x, -CELL / 4 * t, CELL / 4 * t) }
+        .Rock | .Pebble | .Boss | .Striker | .Cruiser => f.x + f.dx * t
+        .Scout | .Gunner | .Turret => f.x
+    }
+}
+
+/// The steps from now until something falling at `speed` with its top at `y` and `tall` high meets the
+/// ship's rows, and until it has passed them.
+priv fn meeting(ship_y: i64, y: i64, tall: i64, speed: i64) -> Option<(i64, i64)> {
+    let above = ship_y - y - tall
+    let below = ship_y + SHIP_HEIGHT * CELL - y
+    if below <= 0 { return .None }
+    if speed <= 0 { return if above <= 0 { .Some((0, LOOK_FOES)) } else { .None } }
+    .Some((std.num.max(above, 0) / speed, below / speed + 1))
+}
+
+priv fn threats(w: World) -> Vec<Threat> {
+    let found: Vec<Threat> = []
+    for s in w.foe_shots {
+        // A row of slack above, for a shot part way into its cell.
+        if meeting(w.ship_y, s.y, CELL, s.dy) is .Some(when) {
+            if when.0 <= LOOK_SHOTS { found.push(Threat { from: when.0, to: when.1, x: s.x, width: CELL, dx: s.dx, weight: HIT }) }
+        }
+    }
+    for f in w.foes {
+        let (width, height) = f.kind.size()
+        let speed = if f.stay > 0 && f.y >= f.hold { 0 } else { f.dy }
+        if meeting(w.ship_y, f.y, height * CELL, speed) is .Some(when) {
+            if when.0 <= LOOK_FOES { found.push(Threat { from: when.0, to: when.1, x: f.x, width: width * CELL, dx: 0, foe: .Some(f), weight: HIT }) }
+        }
+    }
+    found
+}
+
+/// What it costs to fly to `goal`, the left of the ship, one cell a step.
+priv fn danger(from: i64, goal: i64, dangers: Vec<Threat>) -> i64 {
+    let cost: i64 = 0
+    for d in dangers {
+        // Shots only hurt the middle of the ship, foes any part of it.
+        let (left, right) = if d.foe is .Some(_) { (0i64, SHIP_WIDTH * CELL) } else { (2 * CELL, 3 * CELL) }
+        let worst: i64 = 0
+        // Its way through the ship's rows, a few steps at a time.
+        let t = d.from
+        while t <= d.to {
+            let ship = from + std.num.clamp(goal - from, -CELL * t, CELL * t)
+            let x = if d.foe is .Some(f) { f.x_after(t, ship) } else { d.x + d.dx * t }
+            let gap = std.num.max(ship + left - (x + d.width), x - (ship + right))
+            // Sooner is worse: a later one may still be dodged, or shot.
+            let price = if gap < CELL / 2 { d.weight - t * 60 } else if gap < 2 * CELL { 40 - t / 4 } else { 0 }
+            worst = std.num.max(worst, price)
+            t += 3
+        }
+        cost += worst
+    }
+    cost
+}
+
+/// The left of the ship where the pilot would like to be, were nothing in its way.
+priv fn wish(w: World) -> i64 {
+    if w.lane_left > 0 { return (w.lane - 2) * CELL }
+    // A pickup that is nearly down, and near enough to reach in time.
+    let near: i64 = std.i64.MAX
+    let goal: Option<i64> = .None
+    for d in w.drops {
+        let left = (w.ship_y - d.y) / (CELL / 8)
+        let gap = (d.x - CELL - w.ship_x).abs()
+        if left < -20 || left > 130 || gap / CELL > std.num.max(left, 0) + 20 || left >= near { continue }
+        near = left
+        goal = .Some(d.x - CELL)
+    }
+    if goal is .Some(x) { return x }
+    // The foe that is lowest and closest, with those that carry something first.
+    let best: i64 = std.i64.MIN
+    let middle = (w.width - SHIP_WIDTH) * CELL / 2
+    let aim = middle
+    for f in w.foes {
+        let (width, height) = f.kind.size()
+        let rows = (w.ship_y - f.y) / CELL - height
+        if rows < 3 || f.y < -2 * CELL { continue }
+        // The gun's shots climb a cell a step, and the foe comes down to meet them.
+        let left = f.x_after(rows * CELL / (CELL + std.num.max(f.dy, 0)), w.ship_x)
+        let x = left + (width - SHIP_WIDTH) * CELL / 2
+        // On a boss, the nearest part that can still be shot off, then the hull.
+        if f.kind == .Boss {
+            let nearest: i64 = std.i64.MAX
+            for p in w.parts {
+                let under = left + (p.ox * 2 + p.width - SHIP_WIDTH) * CELL / 2
+                if !p.alive || (under - w.ship_x).abs() >= nearest { continue }
+                nearest = (under - w.ship_x).abs()
+                x = under
+            }
+        }
+        let worth = -rows - (x - w.ship_x).abs() / CELL * 2 + (if f.loot { 30 } else { 0 })
+        if worth > best { best = worth; aim = x }
+    }
+    aim
+}
+
+/// Flies the ship for one step: out of the way of shots and foes first, then to the marked lane, the
+/// pickups and under something to shoot. It depends on nothing but `w`, and it never drops bombs.
+pub fn autopilot(w: World) -> Steer {
+    let edge = (w.width - SHIP_WIDTH) * CELL
+    let from = w.ship_x
+    let goal = std.num.clamp(wish(w), 0, edge)
+    let dangers = threats(w)
+    let best = goal
+    let least = danger(from, goal, dangers)
+    if least > 0 {
+        // Holding still, then places further and further away to both sides.
+        for i in 0..41i64 {
+            let to = std.num.clamp(from + (if i % 2 == 0 { i / 2 } else { -(i + 1) / 2 }) * 2 * CELL, 0, edge)
+            let cost = danger(from, to, dangers) + (to - from).abs() / CELL + (to - goal).abs() / CELL
+            if cost < least { least = cost; best = to }
+        }
+    }
+    let x = from + std.num.clamp(best - from, -CELL, CELL)
+    // A little above the floor, where there is the most time to see things coming.
+    let y = (w.height - SHIP_HEIGHT - 2) * CELL
+    Steer { target: .Some((x + SHIP_WIDTH * CELL / 2, y + SHIP_HEIGHT * CELL / 2)) }
+}

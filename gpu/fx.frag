@@ -1,8 +1,8 @@
-#version 330 core
+#version 450 core
 in vec2 uv;
-flat in vec4 paint,fx;
-uniform float time;
-uniform sampler2D grain;
+flat in vec4 paint, fx;
+layout(binding = 0) uniform sampler2D grain;
+layout(location = 2) uniform float time;
 out vec4 color;
 void main() {
     float d=length(uv), age=fx.z, v=0.,hot=0.;

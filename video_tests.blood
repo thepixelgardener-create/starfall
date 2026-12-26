@@ -40,9 +40,33 @@ test "mouse steering is in world units, bombs and retries stay single events" {
 test "render command records match the C and shader inputs" {
     assert std.mem.size_of<Instance>() == 48
     assert std.mem.size_of<Particle>() == 48
-    assert std.mem.size_of<VideoFrame>() == 104
+    assert std.mem.size_of<VideoFrame>() == 124
     assert std.mem.size_of<Marker>() == 16
     assert std.mem.size_of<NativeInput>() == 16
+}
+
+test "boss parts and new enemy archetypes emit distinct GPU meshes" {
+    let w = World.new(116, 30, 77)
+    w.sector = 6
+    w.call_boss()
+    w.spawn(.Striker, 10, 4)
+    w.spawn(.Cruiser, 30, 4)
+    w.spawn(.Turret, 50, 4)
+    let f = Flight {}
+    f.battle(w, 0.0, 1.0)
+    let saw_turret_pod = false
+    let saw_shield_pod = false
+    let saw_striker = false
+    let saw_cruiser = false
+    let saw_aa = false
+    for o in f.objects {
+        if o.mesh == 17.0 { saw_turret_pod = true }
+        if o.mesh == 18.0 { saw_shield_pod = true }
+        if o.mesh == 13.0 { saw_striker = true }
+        if o.mesh == 14.0 { saw_cruiser = true }
+        if o.mesh == 15.0 { saw_aa = true }
+    }
+    assert saw_turret_pod && saw_shield_pod && saw_striker && saw_cruiser && saw_aa
 }
 
 test "a warning and the curtain gap use the exact combat coordinates" {

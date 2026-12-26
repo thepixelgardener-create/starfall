@@ -422,6 +422,98 @@ pub fn patch_lead_title() -> audio.AnalogPatch {
     }
 }
 
+/// Kestrel Canyon – warm strings behind a driven, sustained lead with a late bend.
+pub fn patch_pad_canyon() -> audio.AnalogPatch {
+    let p = patch_pad_cs80()
+    p.osc2_pw = 0.32
+    p.lpf_cutoff_hz = 780.0
+    p.amp_attack_ms = 56.0
+    p.mod_attack_ms = 110.0
+    p.amp_release_ms = 420.0
+    p.lfo2_pwm = 0.21
+    p
+}
+
+pub fn patch_lead_canyon() -> audio.AnalogPatch {
+    let p = patch_lead_outrun()
+    p.osc2_pw = 0.24
+    p.osc2_detune = -10.0
+    p.sub_shape = .Sine
+    p.lpf_drive = 2.10
+    p.lpf_cutoff_hz = 1420.0
+    p.lpf_res = 0.24
+    p.amp_sustain = 0.84
+    p.lfo1_delay_ms = 320.0
+    p.lfo1_pitch_cents = 19.0
+    p.glide_ms = 36.0
+    p.gain = 0.40
+    p
+}
+
+/// Cryo Drift – a slow string swell and a pure octave above the pulse wave.
+pub fn patch_pad_aurora() -> audio.AnalogPatch {
+    let p = patch_pad_juno()
+    p.osc2_shape = .Sine
+    p.osc2_semi = 12.0
+    p.osc2_detune = 4.0
+    p.amp_attack_ms = 260.0
+    p.mod_attack_ms = 680.0
+    p.lpf_cutoff_hz = 1760.0
+    p.lfo1_rate_hz = 0.31
+    p.pan_spread = 0.80
+    p.gain = 0.38
+    p
+}
+
+pub fn patch_lead_aurora() -> audio.AnalogPatch {
+    let p = patch_lead_title()
+    p.osc1_shape = .Sine
+    p.osc1_level = 0.84
+    p.osc2_shape = .Saw
+    p.osc2_level = 0.34
+    p.osc2_semi = 12.0
+    p.noise_level = 0.006
+    p.lpf_drive = 1.12
+    p.amp_attack_ms = 12.0
+    p.amp_decay_ms = 540.0
+    p.amp_sustain = 0.48
+    p.amp_release_ms = 560.0
+    p.lfo1_pitch_cents = 5.0
+    p.glide_ms = 12.0
+    p
+}
+
+/// Abyssal Core – a sweeping saw choir and short, downward-pitched pulse strikes.
+pub fn patch_pad_singularity() -> audio.AnalogPatch {
+    let p = patch_pad_boss()
+    p.osc2_semi = 12.0
+    p.osc2_detune = -15.0
+    p.lpf_cutoff_hz = 640.0
+    p.mod_attack_ms = 940.0
+    p.lpf_env_oct = 3.20
+    p.amp_attack_ms = 105.0
+    p.lfo1_rate_hz = 2.08
+    p.lfo1_cutoff_oct = 0.58
+    p
+}
+
+pub fn patch_lead_singularity() -> audio.AnalogPatch {
+    let p = patch_lead_boss()
+    p.osc1_shape = .Pulse
+    p.osc1_pw = 0.28
+    p.osc2_detune = -12.0
+    p.lpf_cutoff_hz = 1120.0
+    p.lpf_res = 0.47
+    p.mod_pitch_st = 0.36
+    p.mod_decay_ms = 85.0
+    p.mod_sustain = 0.0
+    p.amp_release_ms = 105.0
+    p.lfo2_pwm = 0.15
+    p.glide_ms = 9.0
+    p.gain = 0.39
+    p
+}
+
 // =============================================================================
 // 80s Synthwave Drum Machine (Zero-Alloc, Choked Kick/Hats, Gated Snare, Toms)
 // =============================================================================
@@ -435,6 +527,7 @@ pub enum DrumKind {
 priv struct DrumHit {
     active: bool = false
     kind: DrumKind = .Kick
+    delay: u32 = 0u32
     choke_group: u8 = 0u8
     choking: bool = false
     choke_gain: f32 = 1.0
@@ -483,7 +576,7 @@ pub fn SynthDrums.reset(mut d: SynthDrums) {
 }
 
 @budget(max_heap_allocs: 0)
-pub fn SynthDrums.trigger(mut d: SynthDrums, kind: DrumKind, vel: f32, pan: f32, pitch_scale: f32, bright: f32) {
+pub fn SynthDrums.trigger(mut d: SynthDrums, kind: DrumKind, vel: f32, pan: f32, pitch_scale: f32, bright: f32, delay: u32 = 0u32) {
     let choke: u8 = match kind {
         .Kick => 1u8
         .ClosedHat | .OpenHat => 2u8
@@ -513,7 +606,7 @@ pub fn SynthDrums.trigger(mut d: SynthDrums, kind: DrumKind, vel: f32, pan: f32,
     let (pl, pr) = audio.equal_power_pan(audio.clamp_f32(pan, -0.9, 0.9))
 
     let h = DrumHit {
-        active: true, kind, choke_group: choke, vel: v, pan_l: pl, pan_r: pr,
+        active: true, kind, delay, choke_group: choke, vel: v, pan_l: pl, pan_r: pr,
         rng_l: s_l, rng_r: s_r,
     }
     match kind {
@@ -522,8 +615,8 @@ pub fn SynthDrums.trigger(mut d: SynthDrums, kind: DrumKind, vel: f32, pan: f32,
             h.freq = 228.0 * p_sc
             h.freq_end = 48.0 * p_sc
             h.pitch_decay = audio.fast_exp(-1.0 / (0.015 * audio.SR_F32))
-            h.amp_decay = audio.fast_exp(-1.0 / (0.095 * audio.SR_F32))
-            h.snap_decay = audio.fast_exp(-1.0 / (0.0042 * audio.SR_F32))
+            h.amp_decay = audio.fast_exp(-1.0 / (0.088 * audio.SR_F32))
+            h.snap_decay = audio.fast_exp(-1.0 / (0.0036 * audio.SR_F32))
             h.flt_l = audio.CytomicSvf.new(2800.0 + 1300.0 * br, 1.05)
             h.rev_send = 0.0
             h.max_frames = 18000u32
@@ -536,7 +629,7 @@ pub fn SynthDrums.trigger(mut d: SynthDrums, kind: DrumKind, vel: f32, pan: f32,
             h.pitch_decay = audio.fast_exp(-1.0 / (0.013 * audio.SR_F32))
             h.amp_decay = audio.fast_exp(-1.0 / (0.064 * audio.SR_F32))
             h.snap_decay = audio.fast_exp(-1.0 / (0.022 * audio.SR_F32))
-            h.gate_frames = (0.145 * audio.SR_F32).to_u32()
+            h.gate_frames = ((0.145 - 0.045 * br) * audio.SR_F32).to_u32()
             h.gate_rel = audio.fast_exp(-1.0 / (0.025 * audio.SR_F32))
             h.flt_l = audio.CytomicSvf.new(2050.0 + 1500.0 * br, 0.68)
             h.flt_r = audio.CytomicSvf.new(2550.0 + 1600.0 * br, 0.68)
@@ -645,6 +738,7 @@ pub fn SynthDrums.step(mut d: SynthDrums) -> (f32, f32, f32, f32) {
     let rr: f32 = 0.0
     for i in 0..SYNTH_DRUM_VOICES {
         if !d.voices[i].active { continue }
+        if d.voices[i].delay > 0u32 { d.voices[i].delay -= 1u32; continue }
         let v = d.voices[i]
         v.age += 1u32
         if v.age >= v.max_frames {
@@ -688,9 +782,9 @@ pub fn SynthDrums.step(mut d: SynthDrums) -> (f32, f32, f32, f32) {
                 // 2. Crisp snare wire crack
                 let nl = audio.rng_bipolar(mut v.rng_l)
                 let nr = audio.rng_bipolar(mut v.rng_r)
-                let crack = v.flt2.step(audio.SvfMode.BandPass, 0.5 * (nl + nr)) * v.snap_env * 1.15
+                let crack = v.flt2.step(audio.SvfMode.BandPass, 0.5 * (nl + nr)) * v.snap_env * 1.33
                 v.snap_env = audio.denorm_guard(v.snap_env * v.snap_decay)
-                // 3. Wide stereo 80s gated-reverb tail (stays open ~145 ms, then gates tightly!)
+                // 3. Wide stereo 80s gated-reverb tail (stays open 100–145 ms, then gates tightly!)
                 if v.age > v.gate_frames {
                     v.gate_env = audio.denorm_guard(v.gate_env * v.gate_rel)
                 }
@@ -769,7 +863,8 @@ pub fn SynthDrums.step(mut d: SynthDrums) -> (f32, f32, f32, f32) {
                 sr = (fr * 0.74 - sh * 0.85) * e
             }
         }
-        let g = v.vel * v.choke_gain
+        let tail = std.num.min(1.0, (v.max_frames - v.age).to_f32() / 240.0)
+        let g = v.vel * v.choke_gain * tail
         let ol = sl * v.pan_l * g
         let or_s = sr * v.pan_r * g
         dl += ol
@@ -920,7 +1015,8 @@ pub fn ArpSynth.step(mut a: ArpSynth) -> (f32, f32) {
         } else {
             0.0
         }
-        let out = (flt + bell) * env * v.gain
+        let tail = std.num.min(1.0, (v.max_frames - v.age).to_f32() / 240.0)
+        let out = (flt + bell) * env * v.gain * tail
         l += out * v.pan_l
         r += out * v.pan_r
         a.voices[i] = v
@@ -932,8 +1028,103 @@ pub fn ArpSynth.step(mut a: ArpSynth) -> (f32, f32) {
 // Sculpted Stereo SFX Engine + Short Stereo SFX Space (Zero-Alloc)
 // =============================================================================
 
+// Keep the big voices separate from the arcade pool. A bomb can kill a boss
+// and clear the sector on the same tick, so their tails must overlap.
+@derive(Copy)
+priv struct Debris {
+    metal: audio.ModalVoice = audio.ModalVoice.new()
+    delay: u64 = 0
+    left: u64 = 0
+}
+
+pub struct Cinema {
+    drum: audio.CinemaDrum = audio.CinemaDrum.new()
+    horn: audio.BraamHorn = audio.BraamHorn.new()
+    rise: audio.TensionRiser = audio.TensionRiser.new()
+    shards: [Debris; 4] = [Debris {}; 4]
+    quantum: u64 = 0
+    landing: u64 = 0
+    seed: u64 = 0
+    active: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Cinema.strike(mut c: Cinema, cue: Cue, pan: f32, seed: u64) {
+    let delay: u64 = 0
+    let ring: f32 = 0.0
+    match cue {
+        .Bomb => {
+            c.drum.trigger(37.0, 0.91, 590.0, 0.96, 0.45, 0.38, seed, audio.SubPhaseLock {})
+            delay = 148
+            ring = 554.37
+        }
+        .Breakup => {
+            c.horn.trigger(41.20, 0.22, 49800, 805.0, 0.78, 6.0, 0.5)
+            delay = 990
+            ring = 246.94
+        }
+        .Warning => {
+            c.horn.trigger(41.20, 0.16, 50300, 930.0, 0.62, 1.0, 0.4)
+            c.rise.trigger(51840, 0.13, 0.45, seed)
+            delay = 710
+            ring = 311.13
+        }
+        .Sector => {
+            // Strike on the first frame after the six-sixteenth warp.
+            c.landing = 12 * PULSE
+            c.seed = seed
+            c.rise.trigger(c.landing, 0.16, 0.72, seed)
+            delay = 796
+            ring = 659.26
+        }
+        _ => return
+    }
+    c.active = true
+    // Reserve the ringing voice now. Drop excess debris instead of cutting a tail.
+    for j in 0..4u64 {
+        if c.shards[j].left > 0 { continue }
+        c.shards[j].metal.trigger(.Metal, ring, 0.76, pan, 0.06, 0.77, seed)
+        c.shards[j].delay = delay * 48
+        c.shards[j].left = 24000 // 500 ms covers Metal T60 and release padding.
+        break
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn Cinema.step(mut c: Cinema) -> (f32, f32, f32, f32) {
+    if !c.active { return (0.0, 0.0, 0.0, 0.0) }
+    if c.quantum == 0 {
+        c.horn.update_quantum()
+        c.rise.update_quantum()
+    }
+    c.quantum = (c.quantum + 1) % 64
+    let (hl, hr, hw_l, hw_r) = c.horn.step()
+    let (rl, rr) = c.rise.step()
+    let (dl, dr, dw_l, dw_r) = if c.drum.drained { (0.0f32, 0.0f32, 0.0f32, 0.0f32) } else { c.drum.step(false) }
+    if c.landing > 0 {
+        c.landing -= 1
+        if c.landing == 0 {
+            c.drum.trigger(55.0, 0.72, 380.0, 0.81, 0.32, 0.46, c.seed, audio.SubPhaseLock {})
+        }
+    }
+    c.active = c.horn.active || c.rise.active || !c.drum.drained || c.landing > 0
+    let ml: f32 = 0.0
+    let mr: f32 = 0.0
+    for j in 0..4u64 {
+        if c.shards[j].left == 0 { continue }
+        c.active = true
+        if c.shards[j].delay > 0 { c.shards[j].delay -= 1; continue }
+        let (l, r) = c.shards[j].metal.step(false)
+        c.shards[j].left -= 1
+        ml += l * 0.19
+        mr += r * 0.19
+    }
+    (hl + rl + dl * 0.34 + ml, hr + rr + dr * 0.34 + mr,
+        hw_l + dw_l * 0.34 + ml * 0.6, hw_r + dw_r * 0.34 + mr * 0.6)
+}
+
 @derive(Copy, Eq)
-pub enum SfxWave { Sine, Tri, Saw, Pulse, Noise }
+pub enum SfxWave { Sine, Tri, Saw, Pulse, Noise, Bar }
 
 @derive(Copy, Eq)
 pub enum SfxFilter { Bypass, LowPass, BandPass, HighPass }
@@ -956,7 +1147,9 @@ pub struct SfxVoice {
     fm_ratio: f32 = 2.0
     fm_index: f32 = 0.0
     noise_mix: f32 = 0.0
-    crackle: f32 = 0.0
+    bar_mid: f32 = 0.0, bar_high: f32 = 0.0
+    last_l: f32 = 0.0, last_r: f32 = 0.0
+    travel_l: f32 = 0.0, travel_r: f32 = 0.0
     drive: f32 = 1.0
     fc_start: f32 = 2400.0
     fc_end: f32 = 600.0
@@ -976,6 +1169,9 @@ pub struct SfxVoice {
 pub const SFX_VOICES_MAX: u64 = 40
 
 pub struct SfxSynth {
+    cinema: Cinema = Cinema {}
+    used: u64 = 0
+    steal_l: f32 = 0.0, steal_r: f32 = 0.0
     voices: Vec<SfxVoice>
     seed: u64 = 0x57AF_5F01u64
 }
@@ -992,6 +1188,11 @@ pub fn SfxSynth.spawn(mut s: SfxSynth, v_in: SfxVoice) {
         if !s.voices[i].active { slot = i; break }
         if s.voices[i].age >= best_age { best_age = s.voices[i].age; slot = i }
     }
+    if s.voices[slot].active {
+        s.steal_l += s.voices[slot].last_l
+        s.steal_r += s.voices[slot].last_r
+    }
+    s.used = std.num.max(s.used, slot + 1)
     let v = v_in
     v.active = true
     s.seed = audio.hash_event_seed(s.seed, slot.to_u32(), v.length)
@@ -1023,7 +1224,9 @@ pub fn SfxSynth.layer(
     drive: f32,
     rev_send: f32,
     is_riser: bool = false,
+    travel: f32 = 0.0,
 ) {
+    let (el, er) = audio.equal_power_pan(audio.clamp_f32(pan + travel, -0.92, 0.92))
     let (pl, pr) = audio.equal_power_pan(audio.clamp_f32(pan, -0.92, 0.92))
     let len = std.num.max(64u32, (dur_ms * 0.001 * audio.SR_F32).to_u32())
     let att = std.num.max(24u32, (att_ms * 0.001 * audio.SR_F32).to_u32())
@@ -1038,20 +1241,35 @@ pub fn SfxSynth.layer(
         fm_ratio, fm_index, noise_mix: audio.clamp_f32(noise_mix, 0.0, 1.0),
         drive: audio.clamp_f32(drive, 0.5, 4.0),
         fc_start, fc_end, q, exp_decay: audio.fast_exp(-1.0 / (e_tau * audio.SR_F32)),
-        env: 1.0, is_riser, pan_l: pl, pan_r: pr, gain, rev_send,
+        env: 1.0, is_riser, pan_l: pl, pan_r: pr, travel_l: el - pl, travel_r: er - pr, gain, rev_send,
     })
+}
+
+/// Dead Ink-inspired struck bar. Upper modes fade at 3, 4 and 6 times
+/// the fundamental's rate. A separate 5 ms bandpass tick gives the mallet contact.
+@budget(max_heap_allocs: 0)
+pub fn SfxSynth.chime(mut s: SfxSynth, f: f32, gain: f32, pan: f32, ms: f32, delay: f32) {
+    s.layer(.Bar, .Bypass, f, f, 20.0, 4000.0, 4000.0, 1.0,
+        gain, pan, ms, 0.9, delay, 1.0, 0.0, 0.0, 1.0, 0.33)
+    s.layer(.Noise, .BandPass, f, f, 5.0, 3300.0, 1650.0, 1.1,
+        gain * 0.62, pan, 5.0, 0.5, delay, 1.0, 0.0, 1.0, 1.0, 0.08)
 }
 
 /// Steps all SFX voices: returns `(dry_l, dry_r, space_l, space_r)`.
 @budget(max_heap_allocs: 0)
 pub fn SfxSynth.step(mut s: SfxSynth) -> (f32, f32, f32, f32) {
-    let dl: f32 = 0.0
-    let dr: f32 = 0.0
-    let sl: f32 = 0.0
-    let sr: f32 = 0.0
-    for i in 0..SFX_VOICES_MAX {
+    let (dl, dr, sl, sr) = s.cinema.step()
+    // Continue a stolen voice from its last sample with a short decay.
+    s.steal_l = audio.denorm_guard(s.steal_l * 0.976)
+    s.steal_r = audio.denorm_guard(s.steal_r * 0.976)
+    dl += s.steal_l
+    dr += s.steal_r
+    let end = s.used
+    s.used = 0
+    for i in 0..end {
         if !s.voices[i].active { continue }
         let v = s.voices[i]
+        s.used = i + 1
         if v.delay > 0u32 {
             v.delay -= 1u32
             s.voices[i] = v
@@ -1094,6 +1312,16 @@ pub fn SfxSynth.step(mut s: SfxSynth) -> (f32, f32, f32, f32) {
                     audio.fast_sin01(t)
                 }
             }
+            .Bar => {
+                // Inharmonic modes need independent phase even when the fundamental wraps.
+                v.fm_phase = audio.wrap01(v.fm_phase + dt * 2.76)
+                v.bar_mid = audio.wrap01(v.bar_mid + dt * 3.97)
+                v.bar_high = audio.wrap01(v.bar_high + dt * 5.4)
+                let e2 = v.env * v.env
+                audio.fast_sin01(t) + e2 * (0.23 * audio.fast_sin01(v.fm_phase)
+                    + v.env * 0.14 * audio.fast_sin01(v.bar_mid)
+                    + e2 * v.env * 0.06 * audio.fast_sin01(v.bar_high))
+            }
             .Tri => {
                 if t < 0.25 { 4.0 * t } else if t < 0.75 { 2.0 - 4.0 * t } else { 4.0 * t - 4.0 }
             }
@@ -1130,8 +1358,11 @@ pub fn SfxSynth.step(mut s: SfxSynth) -> (f32, f32, f32, f32) {
             e
         }
         let x = driven * env * v.gain
-        let ol = x * v.pan_l
-        let or_s = x * v.pan_r
+        // Pitch and apparent position settle together as a passing source recedes.
+        let ol = x * (v.pan_l + v.travel_l * (1.0 - v.pitch_env))
+        let or_s = x * (v.pan_r + v.travel_r * (1.0 - v.pitch_env))
+        v.last_l = ol
+        v.last_r = or_s
         dl += ol
         dr += or_s
         if v.rev_send > 0.0 {

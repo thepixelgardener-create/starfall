@@ -1,13 +1,29 @@
-#version 330 core
-uniform sampler2D hdr, cells, letters, halo;
-uniform vec2 grid;
-uniform vec4 box;
-uniform float style, flash, dimmer, damage;
+#version 450 core
+layout(binding = 0) uniform sampler2D hdr;
+layout(binding = 1) uniform sampler2D cells;
+layout(binding = 2) uniform sampler2D letters;
+layout(binding = 3) uniform sampler2D halo;
+layout(binding = 4) uniform sampler2D warp_grid;
+
+layout(location = 0) uniform vec2 grid;
+layout(location = 1) uniform vec4 box;
+layout(location = 2) uniform vec4 params; // style, flash, dimmer, damage
+
 in vec2 uv;
 out vec4 color;
+
 void main() {
+    float style=params.x, flash=params.y, dimmer=params.z, damage=params.w;
     vec2 p=vec2(uv.x,1.-uv.y);
-    vec3 scene=texture(hdr,p).rgb;
+    // Subtle radial chromatic aberration on heavy hull damage or bomb blasts.
+    float ab=max(flash*.0045,max(0.,damage)*.0055);
+    vec3 scene;
+    if(ab>.0004){
+        vec2 dir=(p-.5)*ab;
+        scene=vec3(texture(hdr,p+dir).r,texture(hdr,p).g,texture(hdr,p-dir).b);
+    } else {
+        scene=texture(hdr,p).rgb;
+    }
     vec3 glow=texture(halo,p).rgb;
     vec3 base=sqrt(scene/(.96+.49*scene));
     vec3 rgb=base;

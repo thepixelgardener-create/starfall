@@ -96,21 +96,16 @@ priv fn Mixer.sfx_blast(mut m: Mixer, sub_hi: f32, sub_lo: f32, gain: f32, pan: 
         gain * 0.54, pr, dur_ms * 1.25, 7.0, delay_ms + 11.0, 1.0, 0.0, 1.0, 1.35, 0.28)
 }
 
-/// Stereo resonant warp/tension riser followed by a deep arrival thump.
-priv fn Mixer.sfx_riser(mut m: Mixer, dur_ms: f32) {
-    m.sfx.layer(.Noise, .BandPass, 180.0, 1800.0, dur_ms, 260.0, 4600.0, 2.4,
-        0.16, -0.62, dur_ms, 10.0, 0.0, 1.0, 0.0, 1.0, 1.2, 0.35, true)
-    m.sfx.layer(.Noise, .BandPass, 185.0, 1840.0, dur_ms, 290.0, 4900.0, 2.4,
-        0.16, 0.62, dur_ms, 10.0, 0.0, 1.0, 0.0, 1.0, 1.2, 0.35, true)
-    m.sfx.layer(.Saw, .LowPass, 92.0, 368.0, dur_ms, 340.0, 2800.0, 1.6,
-        0.09, 0.0, dur_ms, 15.0, 0.0, 1.0, 0.0, 0.0, 1.25, 0.30, true)
-}
-
 pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
     let p = e.pan
     let v1 = audio.rng_bipolar(mut m.random)
     let v2 = audio.rng_bipolar(mut m.random)
     let pitch = 1.0 + v1 * 0.042
+    // Events carry position only. Model a seeded pass toward centre, with
+    // a faster bend and greater travel for a faster approach (Bitey-inspired).
+    let velocity = 1.0 + v2 * 0.16
+    let toward: f32 = if p.abs() < 0.12 { if v1 < 0.0 { -1.0 } else { 1.0 } }
+        else if p < 0.0 { 1.0 } else { -1.0 }
 
     match e.cue {
         // Restrained, warm, tactile plasma pulse — fires ~7-8.5x/sec so ZERO harsh 3 kHz spike!
@@ -128,15 +123,15 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
         }
         // Distinct alien bolt: sleek downward bandpass FM laser zip
         .Enemy => {
-            m.sfx.layer(.Sine, .BandPass, 960.0 * pitch, 305.0 * pitch, 34.0, 1850.0, 560.0, 1.85,
-                0.095, p, 92.0, 2.0, 0.0, 2.41, 0.42, 0.06, 1.2, 0.18)
+            m.sfx.layer(.Sine, .BandPass, 960.0 * pitch * velocity, 305.0 * pitch, 34.0 / velocity, 1850.0, 560.0, 1.85,
+                0.105, p, 105.0, 1.5, 0.0, 2.41, 0.36, 0.06, 1.2, 0.18, false, toward * 0.38 * velocity)
         }
         // Satisfying hull armor hit confirm: tight punch + crisp metallic ping
         .Hit => {
             m.sfx.layer(.Sine, .LowPass, 185.0 * pitch, 72.0 * pitch, 18.0, 900.0, 240.0, 0.85,
                 0.155, p, 64.0, 1.0, 0.0, 2.0, 0.15, 0.08, 1.35, 0.14)
-            m.sfx.layer(.Sine, .BandPass, 1720.0 * pitch, 1180.0 * pitch, 24.0, 2400.0, 1200.0, 2.2,
-                0.095, p, 56.0, 0.8, 0.0, 2.76, 0.65, 0.22, 1.25, 0.22)
+            m.sfx.layer(.Sine, .BandPass, 1720.0 * pitch, 1180.0 * pitch, 24.0 / velocity, 2400.0, 1200.0, 2.2,
+                0.095, p, 56.0, 0.8, 0.0, 2.76, 0.52, 0.16, 1.25, 0.22, false, toward * 0.22 * velocity)
         }
         // Heavy dreadnought armor clang: weighty low thud + resonant steel FM ring
         .BossHit => {
@@ -157,12 +152,13 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
         }
         // Epic 6-stage cascading stereo boss breakup chain
         .Breakup => {
+            m.sfx.cinema.strike(.Breakup, p * 0.5 - 0.36, m.random)
             for i in 0..6u64 {
                 let f_i = i.to_f32()
                 let stage_pan = audio.clamp_f32(p * 0.45 + (if i % 2 == 0 { -0.44 } else { 0.44 }), -0.82, 0.82)
                 let delay = f_i * (95.0 + f_i * 18.0)
                 let dur = 360.0 + f_i * 75.0
-                m.sfx_blast(125.0 - f_i * 10.0, 36.0 - f_i * 1.8, 0.24 + f_i * 0.022, stage_pan, dur, delay, 0.34)
+                m.sfx_blast(125.0 - f_i * 10.0, 36.0 - f_i * 1.8, 0.21 + f_i * 0.018, stage_pan, dur, delay, 0.34)
             }
             // Final core collapse resonance shimmer
             m.sfx.layer(.Saw, .LowPass, 165.0, 41.2, 420.0, 1800.0, 180.0, 2.2,
@@ -170,11 +166,12 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
         }
         // Smart Bomb / EMP Nova: razor shockwave -> colossal sub drop -> sweeping stereo plasma bloom
         .Bomb => {
+            m.sfx.cinema.strike(.Bomb, p * 0.4 + 0.34, m.random)
             // 1. High-energy EMP snap
             m.sfx.layer(.Pulse, .BandPass, 1680.0, 120.0, 55.0, 4800.0, 380.0, 2.3,
                 0.22, p * 0.4, 210.0, 1.0, 0.0, 1.0, 0.0, 0.15, 1.6, 0.35)
             // 2. Colossal sub-bass shockwave
-            m.sfx_blast(76.0, 24.5, 0.38, p * 0.35, 860.0, 12.0, 0.55)
+            m.sfx_blast(76.0, 24.5, 0.30, p * 0.35, 860.0, 12.0, 0.55)
             // 3. Luminous stereo harmonic EMP tail
             m.sfx.layer(.Sine, .LowPass, 220.0, 110.0, 340.0, 1400.0, 260.0, 1.5,
                 0.13, -0.58, 720.0, 18.0, 28.0, 3.01, 0.55, 0.0, 1.2, 0.45)
@@ -185,6 +182,7 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
         .Shield => {
             m.sfx.layer(.Sine, .LowPass, 150.0, 62.0, 32.0, 600.0, 180.0, 1.0,
                 0.16, p, 140.0, 1.5, 0.0, 2.0, 0.12, 0.0, 1.3, 0.18)
+            m.sfx.chime(659.26 * pitch, 0.14, p, 385.0, 0.0)
             let freqs: [f32; 3] = [329.6, 493.9, 740.0]
             for k in 0..3u64 {
                 let sp = audio.clamp_f32(p + (k.to_f32() - 1.0) * 0.28, -0.82, 0.82)
@@ -200,17 +198,18 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
         }
         // Boss incoming alert: 3 electric ominous analog horn pulses + stereo tension riser
         .Warning => {
-            m.sfx_riser(1080.0)
+            m.sfx.cinema.strike(.Warning, -0.32 * toward, m.random)
             for i in 0..3u64 {
                 let d = i.to_f32() * 350.0
-                let kp: f32 = if i % 2 == 0 { -0.26 } else { 0.26 }
-                // Ominous E2 sub pulse + E3 -> Eb3 dark brass klaxon
-                m.sfx.layer(.Sine, .LowPass, 82.4, 77.8, 180.0, 320.0, 140.0, 0.9,
-                    0.16, 0.0, 290.0, 12.0, d, 1.0, 0.0, 0.0, 1.4, 0.16)
-                m.sfx.layer(.Saw, .LowPass, 164.8, 155.6, 180.0, 2500.0, 520.0, 2.4,
-                    0.19, kp, 290.0, 14.0, d, 1.0, 0.0, 0.0, 1.65, 0.36)
-                m.sfx.layer(.Pulse, .LowPass, 329.6, 311.1, 180.0, 2900.0, 680.0, 2.0,
-                    0.12, -kp, 270.0, 12.0, d, 1.0, 0.0, 0.0, 1.4, 0.36)
+                let kp = (if i % 2 == 0 { -0.36 } else { 0.36 }) * toward
+                let bend = 1.0 + 0.014 * v1 + 0.008 * i.to_f32()
+                // Dropping sub pulse beneath a moving E3 to Eb3 klaxon
+                m.sfx.layer(.Sine, .LowPass, 108.0 * bend, 53.0, 90.0, 320.0, 140.0, 0.9,
+                    0.125, 0.0, 290.0, 12.0, d, 1.0, 0.0, 0.0, 1.4, 0.16)
+                m.sfx.layer(.Saw, .LowPass, 164.8 * bend, 155.6, 130.0 / velocity, 2500.0, 520.0, 2.4,
+                    0.19, kp, 290.0, 14.0, d, 1.0, 0.0, 0.0, 1.65, 0.36, false, -kp * 1.5)
+                m.sfx.layer(.Pulse, .LowPass, 329.6 * bend, 311.1, 130.0 / velocity, 2900.0, 680.0, 2.0,
+                    0.12, -kp, 270.0, 12.0, d, 1.0, 0.0, 0.0, 1.4, 0.36, false, kp * 1.5)
             }
         }
         // Weapon upgrade: punchy energetic rising analog power-pluck (A4-C#5-E5-A5)
@@ -220,10 +219,7 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
                 let f = hz(notes[k])
                 let d = k.to_f32() * 52.0
                 let sp = audio.clamp_f32(p + (k.to_f32() - 1.5) * 0.16, -0.82, 0.82)
-                m.sfx.layer(.Saw, .LowPass, f, f, 40.0, 3600.0 + k.to_f32() * 700.0, 640.0, 1.8,
-                    0.13, sp, 180.0 + k.to_f32() * 45.0, 2.0, d, 1.0, 0.0, 0.0, 1.3, 0.28)
-                m.sfx.layer(.Sine, .Bypass, f * 2.0, f * 2.0, 40.0, 4000.0, 4000.0, 1.0,
-                    0.045, -sp * 0.5, 130.0, 1.5, d, 3.0, 0.22, 0.0, 1.0, 0.30)
+                m.sfx.chime(f, 0.155, sp, 175.0 + k.to_f32() * 38.0, d)
             }
         }
         // Shield recharge: luminous protective crystalline shimmer (E5-B5-F#6-B6)
@@ -233,10 +229,9 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
                 let f = hz(notes[k])
                 let d = k.to_f32() * 64.0
                 let sp = audio.clamp_f32(p + (if k % 2 == 0 { -0.32 } else { 0.32 }), -0.85, 0.85)
-                m.sfx.layer(.Sine, .Bypass, f, f, 60.0, 5000.0, 5000.0, 1.0,
-                    0.115, sp, 320.0, 6.0, d, 2.005, 0.34, 0.0, 1.0, 0.42)
-                m.sfx.layer(.Sine, .Bypass, f * 1.005, f * 1.005, 60.0, 5000.0, 5000.0, 1.0,
-                    0.075, -sp, 340.0, 8.0, d + 4.0, 3.0, 0.18, 0.0, 1.0, 0.42)
+                m.sfx.chime(f, 0.13 - k.to_f32() * 0.012, sp, 340.0, d)
+                m.sfx.layer(.Sine, .Bypass, f * 0.503, f * 0.50, 90.0, 5000.0, 5000.0, 1.0,
+                    0.062, -sp, 410.0, 8.0, d + 4.0, 3.0, 0.09, 0.0, 1.0, 0.42)
             }
         }
         // Bomb armed: weighty deep resonant ordnance lock-in (A3 -> E4 -> A4 + mechanical latch)
@@ -247,8 +242,9 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
             for k in 0..3u64 {
                 let f = hz(notes[k])
                 let d = k.to_f32() * 78.0
+                m.sfx.chime(f, 0.119, p, 280.0, d)
                 m.sfx.layer(.Pulse, .LowPass, f, f, 50.0, 2400.0 + k.to_f32() * 600.0, 320.0, 2.1,
-                    0.145, p * 0.7, 240.0 + k.to_f32() * 60.0, 3.0, d, 1.0, 0.0, 0.0, 1.45, 0.28)
+                    0.076, p * 0.7, 240.0 + k.to_f32() * 60.0, 3.0, d, 1.0, 0.0, 0.0, 1.45, 0.28)
             }
         }
         // Extra life (1UP): radiant joyous sparkling arcade synthwave arpeggio
@@ -258,15 +254,16 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
                 let f = hz(notes[k])
                 let d = k.to_f32() * 68.0
                 let sp = (k.to_f32() - 2.5) * 0.26
-                m.sfx.layer(.Saw, .LowPass, f, f, 50.0, 5200.0, 960.0, 1.4,
-                    0.135, sp, 280.0 + k.to_f32() * 40.0, 2.5, d, 1.0, 0.0, 0.0, 1.15, 0.40)
-                m.sfx.layer(.Sine, .Bypass, f * 2.0, f * 2.0, 50.0, 5000.0, 5000.0, 1.0,
-                    0.078, -sp, 260.0, 2.0, d, 2.004, 0.30, 0.0, 1.0, 0.44)
+                m.sfx.chime(f, 0.146, sp, 250.0 + k.to_f32() * 46.0, d)
+                m.sfx.layer(.Saw, .LowPass, f, f, 50.0, 4200.0, 960.0, 1.4,
+                    0.073, -sp, 240.0, 2.5, d, 1.0, 0.0, 0.0, 1.15, 0.40)
             }
         }
         // Sector clear: exhilarating hyperspace warp whoosh + triumphant synthwave fanfare
         .Sector => {
-            m.sfx_riser(720.0)
+            m.sfx.cinema.strike(.Sector, 0.42, m.random)
+            m.sfx.layer(.Saw, .LowPass, 110.0, 440.0, 720.0, 340.0, 2800.0, 1.6,
+                0.095, 0.0, 720.0, 15.0, 0.0, 1.0, 0.0, 0.0, 1.25, 0.30, true)
             m.sfx_blast(88.0, 34.0, 0.22, 0.0, 440.0, 720.0, 0.40)
             let notes: [i64; 6] = [69, 76, 81, 83, 85, 88]
             for k in 0..6u64 {
@@ -340,18 +337,20 @@ priv fn pcm(x: f32) -> u16 {
 pub fn Mixer.render(mut m: Mixer, state: ScoreState, events: [SoundEvent], mut bytes: std.bytes.Bytes, frames: u64 = 800, suspended: bool = false) requires frames <= 800 {
     bytes.clear()
     if state.mode != .Silent { for e in events { m.trigger(e) } }
-    let music_target: f32 = if state.mode != .All { 0.0 } else if state.paused { 0.16 } else { 1.0 }
+    let music_target: f32 = if state.mode != .All || state.paused || suspended { 0.0 } else { 1.0 }
     let fx_target: f32 = if state.mode == .Silent { 0.0 } else { 1.0 }
     let music_target = music_target * state.music_volume.to_f32() * 0.1
     let fx_target = fx_target * state.effects_volume.to_f32() * 0.1
     let done: u64 = 0
     while done < frames {
-        if m.remaining == 0 {
+        let playing = music_target > 0.0 || m.music_gain > 0.0
+        if playing && m.remaining == 0 {
             m.beat(state)
             m.pulse = (m.pulse + 1) % 256
             m.remaining = PULSE * 2
         }
-        let count = std.num.min(m.remaining, frames - done)
+        let count = if playing { std.num.min(m.remaining, frames - done) } else { frames - done }
+        let played: u64 = 0
         for i in 0..count {
             m.heartbeat += (if suspended { -m.heartbeat } else { 1.0 - m.heartbeat }) * 0.00046
             if suspended && m.heartbeat < 1.0e-5 { m.heartbeat = 0.0 }
@@ -361,11 +360,12 @@ pub fn Mixer.render(mut m: Mixer, state: ScoreState, events: [SoundEvent], mut b
             m.fx_gain += (fx_target - m.fx_gain) * 0.028
             if fx_target == 0.0 && m.fx_gain < 1.0e-5 { m.fx_gain = 0.0 }
 
-            // Once the music fades out, keep the low-cost sequencer and
-            // effects ticking, and let the polyphonic synth and reverb sleep.
+            // Freeze the sequencer along with the instruments after fade-out.
+            // Effects, including any delayed impacts, keep their own clock.
             let mus_l: f32 = 0.0
             let mus_r: f32 = 0.0
             if m.music_gain > 0.0 {
+                played += 1
                 // 1. Control-rate updates & synth engine stepping
                 if (m.remaining - i) % 64 == 0 { m.bass.update_quantum() }
                 let (bl, br) = m.bass.step()
@@ -384,8 +384,8 @@ pub fn Mixer.render(mut m: Mixer, state: ScoreState, events: [SoundEvent], mut b
                 // 3. Smooth kick-triggered sidechain ducking (deep on Bass+Pad, gentle on Arp+Lead+Wet)
                 let (low_l, low_r) = m.sc_low.step(bl * 0.76 + pl * 0.94, br * 0.76 + pr * 0.94)
                 let (hi_l, hi_r) = m.sc_high.step(
-                    ll * 1.18 + al * 1.12 + xl * 0.44 + wl * 0.36,
-                    lr * 1.18 + ar * 1.12 + xr * 0.44 + wr * 0.36,
+                    ll * 1.22 + al * 1.24 + xl * 0.44 + wl * 0.36,
+                    lr * 1.22 + ar * 1.24 + xr * 0.44 + wr * 0.36,
                 )
 
                 // 4. Studio music bus: subtle M/S width -> Mono-bass <115 Hz -> SSL Glue -> 2x Tape -> DC block
@@ -416,6 +416,6 @@ pub fn Mixer.render(mut m: Mixer, state: ScoreState, events: [SoundEvent], mut b
             bytes.push_u16_le(pcm(out_r))
         }
         done += count
-        m.remaining -= count
+        m.remaining -= played
     }
 }

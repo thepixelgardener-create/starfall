@@ -8,12 +8,164 @@ static unsigned frames;
 Display screen;
 bool diagnostic;
 
+// Hot-plugged SDL3 gamepads + haptic feedback (pattern borrowed from Bones, MIT).
+enum { MAX_PADS = 4, QUEUE_CAP = 32 };
+static SDL_Gamepad *pads[MAX_PADS];
+static SDL_JoystickID pad_ids[MAX_PADS];
+static int active_pad = -1;
+static bool pad_dir[4]; // a, d, w, s
+static bool pad_rt;
+static Input queue[QUEUE_CAP];
+static int q_head, q_tail;
+static float prev_flash, prev_damage;
+
+static void queue_push(int key, int down) {
+    int next = (q_tail + 1) % QUEUE_CAP;
+    if (next == q_head)
+        return;
+    queue[q_tail] = (Input){.key = key, .down = down};
+    q_tail = next;
+}
+
+static void pad_open(SDL_JoystickID id) {
+    for (int i = 0; i < MAX_PADS; i++)
+        if (pads[i] && pad_ids[i] == id)
+            return;
+    SDL_Gamepad *g = SDL_OpenGamepad(id);
+    if (!g)
+        return;
+    for (int i = 0; i < MAX_PADS; i++) {
+        if (!pads[i]) {
+            pads[i] = g;
+            pad_ids[i] = id;
+            if (active_pad < 0)
+                active_pad = i;
+            return;
+        }
+    }
+    SDL_CloseGamepad(g);
+}
+
+static void pad_close_id(SDL_JoystickID id) {
+    for (int i = 0; i < MAX_PADS; i++) {
+        if (pads[i] && pad_ids[i] == id) {
+            SDL_RumbleGamepad(pads[i], 0, 0, 0);
+            SDL_CloseGamepad(pads[i]);
+            pads[i] = NULL;
+            pad_ids[i] = 0;
+            if (active_pad == i) {
+                active_pad = -1;
+                for (int k = 0; k < MAX_PADS; k++)
+                    if (pads[k]) {
+                        active_pad = k;
+                        break;
+                    }
+                static const int keys[4] = {'a', 'd', 'w', 's'};
+                for (int d = 0; d < 4; d++) {
+                    if (pad_dir[d]) {
+                        pad_dir[d] = false;
+                        queue_push(keys[d], 0);
+                    }
+                }
+                pad_rt = false;
+            }
+            return;
+        }
+    }
+}
+
+static void pad_close_all(void) {
+    for (int i = 0; i < MAX_PADS; i++) {
+        if (pads[i]) {
+            SDL_RumbleGamepad(pads[i], 0, 0, 0);
+            SDL_CloseGamepad(pads[i]);
+            pads[i] = NULL;
+            pad_ids[i] = 0;
+        }
+    }
+    active_pad = -1;
+    memset(pad_dir, 0, sizeof pad_dir);
+    pad_rt = false;
+}
+
+void pad_stop_rumble(void) {
+    for (int i = 0; i < MAX_PADS; i++)
+        if (pads[i])
+            SDL_RumbleGamepad(pads[i], 0, 0, 0);
+}
+
+static void pad_rumble(Uint16 low, Uint16 high, Uint32 ms) {
+    if (diagnostic)
+        return;
+    if (active_pad >= 0 && pads[active_pad]) {
+        SDL_RumbleGamepad(pads[active_pad], low, high, ms);
+        return;
+    }
+    for (int i = 0; i < MAX_PADS; i++)
+        if (pads[i])
+            SDL_RumbleGamepad(pads[i], low, high, ms);
+}
+
+void pad_update_rumble(const FrameData *s) {
+    if (diagnostic)
+        return;
+    if (s->phase != 1) {
+        if (prev_flash > 0.f || fabsf(prev_damage) > 0.01f)
+            pad_stop_rumble();
+        prev_flash = 0.f;
+        prev_damage = 0.f;
+        return;
+    }
+    if (s->flash > prev_flash + 0.35f)
+        pad_rumble(0xE000, 0xB000, 260);
+    else if (s->damage > 0.85f && prev_damage <= 0.85f)
+        pad_rumble(0xFFFF, 0x9000, 220);
+    else if (s->damage < -0.85f && prev_damage >= -0.85f)
+        pad_rumble(0x5000, 0xD000, 130);
+    prev_flash = s->flash;
+    prev_damage = s->damage;
+}
+
+static void pad_sync_axes(SDL_Gamepad *g) {
+    if (!g)
+        return;
+    float lx = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX) / 32767.f;
+    float ly = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY) / 32767.f;
+    float mag = hypotf(lx, ly);
+    if (mag < 0.22f) {
+        lx = 0.f;
+        ly = 0.f;
+    }
+    bool want[4] = {
+        lx < -0.22f || SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_DPAD_LEFT),
+        lx > 0.22f || SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_DPAD_RIGHT),
+        ly < -0.22f || SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_DPAD_UP),
+        ly > 0.22f || SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_DPAD_DOWN),
+    };
+    static const int keys[4] = {'a', 'd', 'w', 's'};
+    for (int d = 0; d < 4; d++) {
+        if (want[d] != pad_dir[d]) {
+            pad_dir[d] = want[d];
+            queue_push(keys[d], want[d] ? 1 : 0);
+        }
+    }
+    float rt = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.f;
+    bool fired = pad_rt ? (rt > 0.30f) : (rt > 0.45f);
+    if (fired != pad_rt) {
+        pad_rt = fired;
+        queue_push(' ', fired ? 1 : 0);
+    }
+}
+
 void sf_close(void) {
+    pad_close_all();
     if (context) {
         renderer_close();
         SDL_GL_DestroyContext(context);
+        context = NULL;
     }
     SDL_DestroyWindow(window);
+    window = NULL;
     SDL_Quit();
 }
 
@@ -40,6 +192,18 @@ int sf_width(void) {
     return SDL_clamp((int)lroundf(60 * screen.w / (screen.h - header_height())), 54, 150);
 }
 
+void sf_set_display(int style, int density) {
+    screen.style = SDL_clamp(style, 0, 2);
+    screen.density = SDL_clamp(density, -3, 4);
+}
+
+void sf_get_display(int *style, int *density) {
+    if (style)
+        *style = screen.style;
+    if (density)
+        *density = screen.density;
+}
+
 static void pacing(void) {
     const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
     float hz = mode && mode->refresh_rate > 0 ? mode->refresh_rate : 60.f;
@@ -49,11 +213,15 @@ static void pacing(void) {
 
 int sf_open(int mode) {
     diagnostic = mode == 2;
-    SDL_SetAppMetadata("Starfall", "0.2.0", "org.starfall.Arcade");
-    if (!SDL_Init(SDL_INIT_VIDEO))
-        goto fail;
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    q_head = q_tail = 0;
+    prev_flash = prev_damage = 0.f;
+    SDL_SetAppMetadata("Starfall", "0.3.0", "org.starfall.Arcade");
+    if (!SDL_Init(diagnostic ? SDL_INIT_VIDEO : (SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))) {
+        if (diagnostic || !SDL_Init(SDL_INIT_VIDEO))
+            goto fail;
+    }
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
@@ -108,6 +276,11 @@ static void pointer(Input *i, float x, float y) {
 
 // Return one event at a time so a release never overwrites a press.
 int sf_poll(Input *i) {
+    if (q_head != q_tail) {
+        *i = queue[q_head];
+        q_head = (q_head + 1) % QUEUE_CAP;
+        return 1;
+    }
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         *i = (Input){0};
@@ -121,8 +294,83 @@ int sf_poll(Input *i) {
             pacing();
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
+            pad_stop_rumble();
             i->key = -1;
             return 1;
+        case SDL_EVENT_GAMEPAD_ADDED:
+            pad_open(e.gdevice.which);
+            break;
+        case SDL_EVENT_GAMEPAD_REMOVED:
+            pad_close_id(e.gdevice.which);
+            break;
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+            for (int k = 0; k < MAX_PADS; k++) {
+                if (pads[k] && pad_ids[k] == e.gaxis.which) {
+                    active_pad = k;
+                    pad_sync_axes(pads[k]);
+                    break;
+                }
+            }
+            if (q_head != q_tail) {
+                *i = queue[q_head];
+                q_head = (q_head + 1) % QUEUE_CAP;
+                return 1;
+            }
+            break;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+            bool down = e.gbutton.down;
+            for (int k = 0; k < MAX_PADS; k++) {
+                if (pads[k] && pad_ids[k] == e.gbutton.which) {
+                    active_pad = k;
+                    break;
+                }
+            }
+            switch (e.gbutton.button) {
+            case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+            case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+            case SDL_GAMEPAD_BUTTON_DPAD_UP:
+            case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+                if (active_pad >= 0)
+                    pad_sync_axes(pads[active_pad]);
+                if (q_head != q_tail) {
+                    *i = queue[q_head];
+                    q_head = (q_head + 1) % QUEUE_CAP;
+                    return 1;
+                }
+                break;
+            case SDL_GAMEPAD_BUTTON_SOUTH:
+            case SDL_GAMEPAD_BUTTON_EAST:
+            case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
+                i->key = ' ';
+                i->down = down;
+                return 1;
+            case SDL_GAMEPAD_BUTTON_START:
+                i->key = 27;
+                i->down = down;
+                return 1;
+            case SDL_GAMEPAD_BUTTON_WEST:
+                i->key = 'm';
+                i->down = down;
+                return 1;
+            case SDL_GAMEPAD_BUTTON_NORTH:
+                if (down)
+                    screen.style = (screen.style + 1) % 3;
+                break;
+            case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
+                if (down) {
+                    screen.density = (screen.density >= 4) ? -3 : screen.density + 1;
+                    if (screen.style == 1)
+                        screen.style = 0;
+                }
+                break;
+            case SDL_GAMEPAD_BUTTON_BACK:
+                if (down)
+                    screen.density = 0;
+                break;
+            }
+            break;
+        }
         case SDL_EVENT_MOUSE_MOTION:
             if (e.motion.xrel == 0 && e.motion.yrel == 0)
                 break;

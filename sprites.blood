@@ -3,9 +3,17 @@
 namespace starfall
 
 @derive(Copy, Eq)
-pub enum FoeKind { Scout, Weaver, Dart, Gunner, Rock, Pebble, Boss }
+pub enum FoeKind { Scout, Weaver, Dart, Gunner, Rock, Pebble, Boss, Striker, Cruiser, Turret }
 
-pub const BOSS_DESIGNS: u64 = 3
+/// What can be shot off a boss.
+@derive(Copy, Eq)
+pub enum PartKind { LeftTurret, RightTurret, ShieldPod, PlasmaPod }
+
+/// One design for each sector. The last three share a hull and differ in colour, arms and fire.
+pub const BOSS_DESIGNS: u64 = 6
+
+/// Which of the four boss hulls, `Models.bosses`, a design flies.
+pub fn boss_hull(design: u64) -> u64 { std.num.min(design, 3) }
 
 /// `(width, height)` in cells.
 pub fn FoeKind.size(kind: FoeKind) -> (i64, i64) {
@@ -15,6 +23,8 @@ pub fn FoeKind.size(kind: FoeKind) -> (i64, i64) {
         .Gunner => (7, 3)
         .Rock => (7, 4)
         .Boss => (25, 7)
+        .Striker | .Turret => (6, 3)
+        .Cruiser => (9, 4)
     }
 }
 
@@ -38,6 +48,39 @@ pub fn FoeKind.sprite(kind: FoeKind, frame: u64, design: u64) -> Vec<str> {
         }
         .Pebble => if frame == 0 { ["/#\\", "\\%/"] } else { ["/%\\", "\\#/"] }
         .Boss => boss_sprite(design)
+        .Striker => ["/\\==/\\", "|#@@#|", "V \\/ V"]
+        .Cruiser => ["/=\\___/=\\", "[#|:O:|#]", "[#|###|#]", " V  v  V "]
+        .Turret => ["/-==-\\", "[(OO)]", "'-VV-'"]
+    }
+}
+
+/// A rock with ore in it. It has the outline of a plain one.
+pub fn crystal_sprite(frame: u64) -> Vec<str> {
+    if frame == 0 {
+        [" .-=-. ", "/:^#.o\\", "\\.o#^:/", " '-=-' "]
+    } else if frame == 1 {
+        [" .--=. ", "/.^:#o\\", "\\o#:^./", " '=--' "]
+    } else {
+        [" .=--. ", "/#.^:o\\", "\\o:^.#/", " '--=' "]
+    }
+}
+
+/// A boss's hardpoint, or the wreck of one.
+pub fn PartKind.sprite(kind: PartKind, alive: bool) -> Vec<str> {
+    if !alive { return ["_.x_", "x%;.", "'.%'"] }
+    match kind {
+        .LeftTurret | .RightTurret => ["/##\\", "[@@]", "V  V"]
+        .ShieldPod => ["/==\\", "(@@)", "\\==/"]
+        .PlasmaPod => ["/^^\\", "{@@}", "\\VV/"]
+    }
+}
+
+pub fn PartKind.paint(kind: PartKind, alive: bool) -> Paint {
+    if !alive { return Paint { edge: 0x5A4A48, hull: 0x443838, light: 0xB0502C, core: 0xB0502C, gun: 0x5A4A48 } }
+    match kind {
+        .LeftTurret | .RightTurret => Paint { edge: 0xC85850, hull: 0x8A3C3C, light: 0xFF9A70, core: 0xFFD45A, gun: 0xFF7244 }
+        .ShieldPod => Paint { edge: 0x98B8D8, hull: 0x3A6A94, light: 0x4CE8FF, core: 0xC8FAFF, gun: 0x4CE8FF }
+        .PlasmaPod => Paint { edge: 0xC890E8, hull: 0x6A3A94, light: 0xE060FF, core: 0xFFC8FF, gun: 0xFF60E0 }
     }
 }
 
@@ -61,6 +104,16 @@ priv fn boss_sprite(design: u64) -> Vec<str> {
             "     // \\\\_:::_// \\\\     ",
             "     v   v \\V/ v   v     ",
             "            v            ",
+        ]
+    } else if design >= 3 {
+        [
+            "     .__/=[===]=\\__.     ",
+            " ___/###=[#####]=###\\___ ",
+            "/####\\##=|(-@-)|=##/####\\",
+            "<=[#]=|####\\=/####|=[#]=>",
+            "\\_\\##|\\_####O####_/|##/_/",
+            "   \\V/  \\##\\V/##/  \\V/   ",
+            "          'V|V'          ",
         ]
     } else {
         [
@@ -121,8 +174,19 @@ pub fn FoeKind.paint(kind: FoeKind, design: u64) -> Paint {
             Paint { edge: 0xB84A6A, hull: 0x7E3450, light: 0xFF8FA8, core: 0xFFF08A, gun: 0xFF5050 }
         } else if design == 1 {
             Paint { edge: 0x6FBF4A, hull: 0x3F7A3A, light: 0xB6F07A, core: 0xFF6BD0, gun: 0xE8FF60 }
-        } else {
+        } else if design == 2 {
             Paint { edge: 0x4FA6C8, hull: 0x2F6484, light: 0x9FE4F8, core: 0xFF5050, gun: 0xFFB84D }
+        } else if design == 3 {
+            Paint { edge: 0xE6A448, hull: 0x7A6A54, light: 0xFFD890, core: 0xFF4866, gun: 0x52D8FF }
+        } else if design == 4 {
+            Paint { edge: 0x8CD8F8, hull: 0x4A7AA8, light: 0xE0F8FF, core: 0x62F0FF, gun: 0xB0C8FF }
+        } else {
+            Paint { edge: 0xE03C48, hull: 0x7A2030, light: 0xFFC050, core: 0xFFE880, gun: 0xFF6A30 }
         }
+        .Striker => Paint { edge: 0x4890D8, hull: 0x3468A0, light: 0x72F4FF, core: 0xC8FFFF, gun: 0x64F8FF }
+        .Cruiser => Paint { edge: 0x8090AC, hull: 0x56627C, light: 0xD64258, core: 0xFF8A5A, gun: 0xFF9442 }
+        .Turret => Paint { edge: 0x8F98A8, hull: 0x5E6676, light: 0xE68832, core: 0xFFE066, gun: 0xFF4252 }
     }
 }
+
+pub const CRYSTAL_PAINT: Paint = Paint { edge: 0x5C6880, hull: 0x495062, light: 0x7C8AA4, core: 0x56F2FF, gun: 0xFFD966 }

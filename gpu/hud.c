@@ -68,22 +68,25 @@ static const unsigned char font[128][7] = {['A'] = {14, 17, 17, 31, 17, 17, 17},
                                            ['o'] = {0, 0, 0, 14, 17, 17, 14},
                                            ['v'] = {0, 0, 17, 17, 17, 10, 4},
                                            ['x'] = {0, 0, 17, 10, 4, 10, 17}};
-void build_letters(void) {
+void build_letters(GLuint texture) {
     static uint8_t bits[9][128 * 6];
     for (int i = 0; i < 128; i++)
         for (int y = 0; y < 7; y++)
             for (int x = 0; x < 5; x++)
                 bits[y + 1][i * 6 + x] = (font[i][y] & (16 >> x)) ? 255 : 0;
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, 128 * 6, 9, 0, GL_RED, GL_UNSIGNED_BYTE, bits);
+    glTextureStorage2D(texture, 1, GL_R8, 128 * 6, 9);
+    glTextureSubImage2D(texture, 0, 0, 0, 128 * 6, 9, GL_RED, GL_UNSIGNED_BYTE, bits);
 }
 
+enum { HUD_CAPACITY = 65536 };
 typedef struct {
     float x, y;
     uint8_t r, g, b, a;
 } Point;
-static Point points[65536];
+static Point points[HUD_CAPACITY];
 static unsigned used;
 static GLuint vao, vbo, ink;
+static Point *vbo_map;
 static float W, H;
 enum {
     WHITE = 0xF5FAFF,
@@ -94,23 +97,32 @@ enum {
     DARK = 0x090E23
 };
 void hud_open(void) {
-    ink = program("#version 330 core\n"
-                  "layout(location=0) in vec2 xy;layout(location=1) in vec4 rgba;uniform vec2 screen;"
-                  "out vec4 c;void main(){c=rgba;gl_Position=vec4((xy/screen*2.-1.)*vec2(1,-1),0,1);}",
-                  "#version 330 core\nin vec4 c;out vec4 color;void main(){color=c;}");
-    glGenVertexArrays(1, &vao);
-    glBindVertexArray(vao);
-    glGenBuffers(1, &vbo);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glEnableVertexAttribArray(0);
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Point), NULL);
-    glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Point), (void *)8);
+    ink = program("#version 450 core\n"
+                  "layout(location=0) in vec2 xy;layout(location=1) in vec4 rgba;"
+                  "layout(location=0) uniform vec2 screen_size;"
+                  "out vec4 c;void main(){c=rgba;gl_Position=vec4((xy/screen_size*2.-1.)*vec2(1,-1),0,1);}",
+                  "#version 450 core\nin vec4 c;out vec4 color;void main(){color=c;}");
+    GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+    size_t ring_bytes = (size_t)RING_SLOTS * HUD_CAPACITY * sizeof(Point);
+    glCreateBuffers(1, &vbo);
+    glNamedBufferStorage(vbo, (GLsizeiptr)ring_bytes, NULL, flags);
+    vbo_map = (Point *)glMapNamedBufferRange(vbo, 0, (GLsizeiptr)ring_bytes, flags);
+
+    glCreateVertexArrays(1, &vao);
+    glVertexArrayVertexBuffer(vao, 0, vbo, 0, sizeof(Point));
+    glEnableVertexArrayAttrib(vao, 0);
+    glVertexArrayAttribFormat(vao, 0, 2, GL_FLOAT, GL_FALSE, 0);
+    glVertexArrayAttribBinding(vao, 0, 0);
+    glEnableVertexArrayAttrib(vao, 1);
+    glVertexArrayAttribFormat(vao, 1, 4, GL_UNSIGNED_BYTE, GL_TRUE, 8);
+    glVertexArrayAttribBinding(vao, 1, 0);
 }
 void hud_close(void) {
     glDeleteProgram(ink);
     glDeleteVertexArrays(1, &vao);
     glDeleteBuffers(1, &vbo);
+    ink = vao = vbo = 0;
+    vbo_map = NULL;
 }
 
 static void vertex(float x, float y, int c, int a) { points[used++] = (Point){x, y, c >> 16, c >> 8, c, a}; }
@@ -226,25 +238,61 @@ static void launch(float x, float y, float u, const char *label, float t) {
     }
 }
 
+static void mixer_bar(float x, float y, float u, const char *name, const char *keys, int level, int color,
+                      bool active) {
+    text(x, y, u, name, active ? WHITE : DIM);
+    text(x + 36 * u, y, u, keys, CYAN);
+    float bx = x + 64 * u;
+    int clamped = SDL_clamp(level, 0, 10);
+    for (int i = 0; i < 10; i++) {
+        int col = i < clamped ? (active ? color : 0x4D6484) : 0x1D2B46;
+        strip(bx + 1.5f * u, y, bx, y + 7 * u, 6.2f * u, 6.2f * u, col, col, 255);
+        bx += 8.2f * u;
+    }
+    char pct[16];
+    snprintf(pct, sizeof pct, "%3d%%", clamped * 10);
+    text(bx + 4 * u, y, u, pct, active ? WHITE : DIM);
+}
+
 static void title(const FrameData *s) {
     float base = fminf(W / 1280, H / 720);
-    float x = W * .102f, y = H * .415f - 122 * base;
-    float u = 2.8f * base;
-    wordmark(x, y, base * 5.16f);
-    launch(x - 10 * base, y + 304 * base, u, "LAUNCH", s->time);
-    if (s->best > 0) {
-        char best[48];
-        snprintf(best, sizeof best, "BEST  %07d", s->best);
-        text(x, y - 48 * base, 2.4f * base, best, AMBER);
+    float x = W * .092f, y = H * .345f - 110 * base;
+    float u = 2.6f * base;
+    wordmark(x, y, base * 4.85f);
+    text(x + 2 * base, y + 252 * base, 1.55f * base, "6 SECTORS  //  DESTRUCTIBLE BOSSES  //  OPENGL 4.5", CYAN);
+    launch(x - 10 * base, y + 286 * base, u, "LAUNCH", s->time);
+    if (s->best > 0 || s->medals > 0) {
+        char best[72];
+        if (s->medals > 0)
+            snprintf(best, sizeof best, "BEST  %07d     MEDALS  %d/6", s->best, s->medals);
+        else
+            snprintf(best, sizeof best, "BEST  %07d", s->best);
+        text(x, y - 42 * base, 2.0f * base, best, AMBER);
     }
-    const char *names[] = {"MOVE", "BOMB", "SOUND", "VIEW", "QUIT"};
-    const char *keys[] = {"WASD", "SPACE", "M", "V", "Q"};
-    float key = fmaxf(1, 2 * base);
+    // Separate Music & SFX volume panel directly on the Title menu.
+    float py = y + 362 * base;
+    float pw = 420 * base, ph = 86 * base;
+    rect(x - 12 * base, py, pw, ph, 0x050A1C, 215);
+    rect(x - 12 * base, py, pw, 2, 0x458CFF, 190);
+    rect(x - 12 * base, py, 3, ph, CYAN, 220);
+    float mu = 1.65f * base;
+    const char *modes[] = {"ALL AUDIO", "SFX ONLY", "MUTED"};
+    const char *views[] = {"SHADED ASCII", "CLEAN 3D", "DENSE ASCII"};
+    char status[96];
+    snprintf(status, sizeof status, "AUDIO: %s [M]    VIEW: %s [V]", modes[SDL_clamp(s->sound, 0, 2)],
+             views[SDL_clamp(screen.style, 0, 2)]);
+    text(x + 4 * base, py + 11 * base, 1.32f * base, status, DIM);
+    mixer_bar(x + 4 * base, py + 34 * base, mu, "MUSIC", "1/2", s->music, CYAN, s->sound == 0);
+    mixer_bar(x + 4 * base, py + 58 * base, mu, "SFX", "3/4", s->effects, AMBER, s->sound < 2);
+
+    const char *names[] = {"MOVE / STICK", "BOMB", "MIX", "VIEW", "QUIT"};
+    const char *keys[] = {"WASD", "SPACE", "1-4", "V", "Q"};
+    float key = fmaxf(1, 1.9f * base);
     float label = key;
     float pos = x - 14 * base;
-    float line = H - 62 * base;
-    rect(0, line - 29 * base, W, H - line + 29 * base, 0x030615, 188);
-    rect(0, line - 29 * base, W, 1, 0x78BAFF, 76);
+    float line = H - 56 * base;
+    rect(0, line - 26 * base, W, H - line + 26 * base, 0x030615, 198);
+    rect(0, line - 26 * base, W, 1, 0x78BAFF, 84);
     for (int i = 0; i < 5; i++) {
         float w = span(keys[i], key) + 6 * key;
         if (i == 4)
@@ -254,7 +302,7 @@ static void title(const FrameData *s) {
         text(pos + 3 * key, line, key, keys[i], CYAN);
         pos += w + 5 * key;
         text(pos, line, label, names[i], WHITE);
-        pos += span(names[i], label) + (W < 600 ? 7 : 19) * key;
+        pos += span(names[i], label) + (W < 600 ? 7 : 16) * key;
     }
 }
 
@@ -289,12 +337,31 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
         text(10 * u, 10 * u, u, "SCORE", CYAN);
         snprintf(buf, sizeof buf, "%07d", s->score);
         text(46 * u, 7 * u, 1.8f * u, buf, WHITE);
+        if (s->combo > 1) {
+            char chain[24];
+            snprintf(chain, sizeof chain, "X%d", s->combo);
+            float cx = 128 * u;
+            rect(cx, 6 * u, 24 * u, 12 * u, 0x20183A, 235);
+            rect(cx, 6 * u, 24 * u, u, s->combo >= 4 ? PINK : AMBER, 255);
+            center(cx + 12 * u, 9 * u, 1.05f * u, chain, s->combo >= 4 ? PINK : AMBER);
+        }
         snprintf(buf, sizeof buf, "%02d  %s", s->sector, sector);
-        right(mid - 5 * u, 7 * u, fminf(1.0f, 117.f / (strlen(buf) * 6)) * u, buf, CYAN);
+        right(mid - 5 * u, 7 * u, fminf(1.0f, 117.f / fmaxf(1.f, (float)strlen(buf) * 6.f)) * u, buf, CYAN);
         rect(mid, 7 * u, u, 7 * u, 0x54628D, 255);
-        text(mid + 6 * u, 7 * u, u, wave, s->boss ? PINK : WHITE);
-        rect(mid - 84 * u, 18 * u, 168 * u, 2 * u, 0x263653, 255);
-        rect(mid - 84 * u, 18 * u, 168 * u * SDL_clamp(s->progress, 0, 1), 2 * u, s->boss ? PINK : CYAN, 255);
+        char wlabel[80];
+        if (s->boss && s->boss_parts > 0)
+            snprintf(wlabel, sizeof wlabel, "%s  [%d PODS]", wave, s->boss_parts);
+        else
+            snprintf(wlabel, sizeof wlabel, "%s", wave);
+        float wu = fminf(1.0f, 145.f / fmaxf(1.f, (float)strlen(wlabel) * 6.f)) * u;
+        text(mid + 6 * u, 7 * u, wu, wlabel, s->boss ? PINK : WHITE);
+        rect(mid - 84 * u, 18 * u, 168 * u, 2.2f * u, 0x263653, 255);
+        rect(mid - 84 * u, 18 * u, 168 * u * SDL_clamp(s->progress, 0, 1), 2.2f * u, s->boss ? PINK : CYAN, 255);
+        if (s->boss && s->boss_armor > 0) {
+            float af = SDL_clamp(s->boss_armor / 1000.f, 0.f, 1.f);
+            rect(mid - 84 * u, 21.5f * u, 168 * u, 1.6f * u, 0x201812, 235);
+            rect(mid - 84 * u, 21.5f * u, 168 * u * af, 1.6f * u, AMBER, 255);
+        }
         gauge(W - 176 * u, 6 * u, u, "HULL", s->lives, 5, PINK);
         gauge(W - 133 * u, 6 * u, u, "SHLD", s->shield, 3, CYAN);
         gauge(W - 90 * u, 6 * u, u, "GUN", s->gun, 4, 0x8EFF99);
@@ -331,20 +398,36 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
     if (s->phase >= 2) {
         bool pause = s->phase == 2;
         float t = fminf(H / 720, W / 1000);
-        center(W * .5f, H * .285f, 7.3f * t, pause ? "PAUSED" : "GAME OVER", WHITE);
+        float cw = 640 * t, ch = pause ? 440 * t : 330 * t;
+        float cx = W * .5f - cw * .5f, cy = H * .5f - ch * .5f;
+        rect(cx, cy, cw, ch, 0x050A1E, 232);
+        rect(cx, cy, cw, 3, pause ? CYAN : PINK, 240);
+        rect(cx, cy + ch - 2, cw, 2, 0x2F5288, 210);
+        rect(cx, cy, 2, ch, 0x2F5288, 210);
+        rect(cx + cw - 2, cy, 2, ch, 0x2F5288, 210);
+        center(W * .5f, cy + 32 * t, 6.2f * t, pause ? "PAUSED" : "GAME OVER", WHITE);
         if (pause) {
-            center(W * .5f, H * .403f, t * 2, "WASD / MOUSE   MOVE      SPACE   BOMB", CYAN);
-            center(W * .5f, H * .46f, t * 2, "V   VIEW     +/-   GLYPHS     F   FULLSCREEN", DIM);
-            snprintf(buf, sizeof buf, "1/2   MUSIC %3d%%       3/4   FX %3d%%", s->music * 10,
-                     s->effects * 10);
-            center(W * .5f, H * .517f, t * 2, buf, AMBER);
+            const char *modes[] = {"ALL AUDIO", "SFX ONLY", "MUTED"};
+            const char *views[] = {"SHADED ASCII", "CLEAN 3D", "DENSE ASCII"};
+            float mx = cx + 130 * t;
+            float mu = 2.15f * t;
+            mixer_bar(mx, cy + 122 * t, mu, "MUSIC", "1/2", s->music, CYAN, s->sound == 0);
+            mixer_bar(mx, cy + 158 * t, mu, "SFX", "3/4", s->effects, AMBER, s->sound < 2);
+            snprintf(buf, sizeof buf, "MODE [M]: %s      VIEW [V]: %s",
+                     modes[SDL_clamp(s->sound, 0, 2)], views[SDL_clamp(screen.style, 0, 2)]);
+            center(W * .5f, cy + 206 * t, t * 1.75f, buf, DIM);
+            snprintf(buf, sizeof buf, "GLYPHS [-/+]: %+d      FULLSCREEN [F]      FPS [F3]", screen.density);
+            center(W * .5f, cy + 238 * t, t * 1.65f, buf, DIM);
+            center(W * .5f, cy + 272 * t, t * 1.65f, "MOVE: WASD / MOUSE / STICK    BOMB: SPACE / A / RT", CYAN);
         } else {
             snprintf(buf, sizeof buf, "SCORE  %07d     BEST  %07d", s->score, s->best);
-            center(W * .5f, H * .46f, t * 2.7f, buf, AMBER);
+            center(W * .5f, cy + 122 * t, t * 2.4f, buf, AMBER);
+            snprintf(buf, sizeof buf, "SECTOR %02d  %s     MEDALS  %d/6", s->sector, sector, s->medals);
+            center(W * .5f, cy + 164 * t, t * 1.75f, buf, CYAN);
         }
         if (pause || s->ready)
-            launch(W * .5f - 135 * t, H * .60f, t * 2.65f, pause ? "RESUME" : "RETRY", s->time);
-        center(W * .5f, H * .765f, t * 2, "M   SOUND       Q   QUIT", DIM);
+            launch(W * .5f - 135 * t, cy + ch - 116 * t, t * 2.45f, pause ? "RESUME" : "RETRY", s->time);
+        center(W * .5f, cy + ch - 34 * t, t * 1.7f, "M  AUDIO MODE       Q  QUIT", DIM);
     }
 }
 
@@ -387,7 +470,7 @@ static void markers(const FrameData *s, const Marker *list, size_t n) {
     }
 }
 
-void draw_hud(const FrameData *s, const char *sector, const char *wave, const char *notice,
+void draw_hud(int ring_slot, const FrameData *s, const char *sector, const char *wave, const char *notice,
               const Instance *objects, size_t count, const Marker *marks, size_t total) {
     W = screen.w;
     H = screen.h;
@@ -399,11 +482,13 @@ void draw_hud(const FrameData *s, const char *sector, const char *wave, const ch
     else
         hud(s, sector, wave, notice, objects, count);
     float u = fminf(W / 640, H / 360);
-    if (s->mix && s->phase != 2) {
-        char levels[64];
-        snprintf(levels, sizeof levels, "MUSIC %d%%   FX %d%%", s->music * 10, s->effects * 10);
-        rect(W - 139 * u, H - 73 * u, 133 * u, 20 * u, DARK, 230);
-        right(W - 12 * u, H - 67 * u, u, levels, CYAN);
+    if (s->mix && s->phase == 1) {
+        float mw = 198 * u, mh = 34 * u;
+        float mx = W - mw - 8 * u, my = H - mh - 46 * u;
+        rect(mx, my, mw, mh, 0x050A1E, 232);
+        rect(mx, my, mw, 1, CYAN, 190);
+        mixer_bar(mx + 6 * u, my + 6 * u, u * .92f, "MUSIC", "1/2", s->music, CYAN, s->sound == 0);
+        mixer_bar(mx + 6 * u, my + 20 * u, u * .92f, "SFX", "3/4", s->effects, AMBER, s->sound < 2);
     }
     if (s->sound_notice) {
         const char *modes[] = {"SOUND ON", "EFFECTS ONLY", "MUTED"};
@@ -412,17 +497,19 @@ void draw_hud(const FrameData *s, const char *sector, const char *wave, const ch
     }
     if (screen.info) {
         char stats[80];
-        snprintf(stats, sizeof stats, "%.0f FPS   %d X %d", screen.fps, screen.w, screen.h);
+        snprintf(stats, sizeof stats, "%.0f FPS   %d X %d   GL4.5", screen.fps, screen.w, screen.h);
         rect(0, H - 15 * u, span(stats, u) + 8 * u, 15 * u, DARK, 245);
         text(u * 4, H - 11 * u, u, stats, AMBER);
     }
+    if (!used || !vbo_map)
+        return;
+    size_t base = (size_t)ring_slot * HUD_CAPACITY;
+    stream_copy(vbo_map + base, points, (size_t)used * sizeof(Point));
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glUseProgram(ink);
-    glUniform2f(glGetUniformLocation(ink, "screen"), W, H);
+    glUniform2f(0, W, H);
     glBindVertexArray(vao);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, used * sizeof(Point), points, GL_STREAM_DRAW);
-    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)used);
+    glDrawArrays(GL_TRIANGLES, (GLint)base, (GLsizei)used);
     glDisable(GL_BLEND);
 }

@@ -8,11 +8,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum { RING_SLOTS = 3 };
+
 // The game passes only render data, in units of one ship cell across.
 // A vertical cell is two units high. All scene coordinates grow downwards.
 typedef struct {
     int width, height, phase, sector, score, best, lives, shield, gun, bombs;
     int sound, sound_notice, notice, boss, step, ready, music, effects, mix;
+    int combo, boss_armor, boss_parts, medals, best_sector;
     float time, progress, warp, flash, shake, pan, damage;
 } FrameData;
 typedef struct {
@@ -28,7 +31,7 @@ typedef struct {
 typedef struct {
     int key, down, x, y;
 } Input;
-static_assert(sizeof(FrameData) == 104 && sizeof(Instance) == 48 && sizeof(Particle) == 48 &&
+static_assert(sizeof(FrameData) == 124 && sizeof(Instance) == 48 && sizeof(Particle) == 48 &&
                   sizeof(Input) == 16 && sizeof(Marker) == 16,
               "Blood video ABI mismatch");
 typedef struct {
@@ -41,7 +44,7 @@ extern Display screen;
 extern bool diagnostic;
 bool renderer_open(void);
 void renderer_close(void);
-void draw_hud(const FrameData *s, const char *sector, const char *wave, const char *notice,
+void draw_hud(int ring_slot, const FrameData *s, const char *sector, const char *wave, const char *notice,
               const Instance *objects, size_t count, const Marker *marks, size_t total);
 // Score, sector and gauges get a second line in narrow windows.
 static inline bool compact_hud(void) { return screen.w < 840 && screen.h * 3 > screen.w; }
@@ -49,9 +52,15 @@ static inline float header_height(void) {
     return compact_hud() ? fminf(screen.h * .15f, screen.w * .123f)
                          : fminf(screen.h * .115f, screen.w * .046f);
 }
-void build_letters(void);
+void build_letters(GLuint texture);
 void viewport_fit(int width, int height);
 void present(void);
 GLuint program(const char *vert, const char *frag);
+GLuint compute_program(const char *src);
+void stream_copy(void *dst, const void *src, size_t bytes);
 void hud_open(void);
 void hud_close(void);
+void pad_update_rumble(const FrameData *s);
+void pad_stop_rumble(void);
+void sf_set_display(int style, int density);
+void sf_get_display(int *style, int *density);

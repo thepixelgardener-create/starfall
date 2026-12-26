@@ -1,0 +1,43 @@
+#version 450 core
+// OpenGL 4.5 compute pass: one thread per ASCII cell, matching the 2x4 coverage table.
+layout(local_size_x = 16, local_size_y = 8) in;
+
+layout(binding = 0) uniform sampler2D hdr;
+layout(binding = 1) uniform sampler2D strokes;
+layout(rgba8, binding = 0) writeonly uniform image2D out_cells;
+
+layout(location = 0) uniform ivec2 grid_size;
+
+void main(){
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= grid_size.x || gid.y >= grid_size.y)
+        return;
+    vec2 grid = vec2(grid_size);
+    vec2 uv = (vec2(gid) + 0.5) / grid;
+    vec3 sum = vec3(0.0), peak = vec3(0.0);
+    float samples[8];
+    float lo = 8.0, hi = 0.0;
+    for (int i = 0; i < 8; i++) {
+        vec2 delta = vec2((float(i % 2) - 0.5) * 0.5, (float(i / 2) - 1.5) * 0.25);
+        vec3 c = texture(hdr, uv + delta / grid).rgb;
+        float l = max(max(c.r, c.g), c.b);
+        lo = min(lo, l);
+        hi = max(hi, l);
+        samples[i] = l;
+        sum += c;
+        peak = max(peak, c);
+    }
+    int pattern = 0;
+    for (int j = 0; j < 8; j++) {
+        int v = int(clamp((samples[j] - lo) * 3.0 / max(0.009, hi - lo) + 0.5, 0.0, 3.0));
+        pattern |= v << (2 * j);
+    }
+    float glyph = texelFetch(strokes, ivec2(pattern & 255, pattern >> 8), 0).r;
+    if (hi - lo < max(0.006, hi * 0.36)) {
+        // Fixed spatial dithering keeps unchanged cells completely flicker-free across frames.
+        float dither = fract(52.982 * fract(dot(vec2(gid) + 0.5, vec2(0.06711, 0.00584))));
+        const int density[10] = int[](32, 46, 58, 59, 43, 120, 88, 79, 35, 64);
+        glyph = float(density[clamp(int(9.4 * sqrt(hi) + dither - 0.35), 0, 9)]) / 255.0;
+    }
+    imageStore(out_cells, gid, vec4(sqrt(clamp(sum * 0.083 + peak * 0.34, 0.0, 1.0)), glyph));
+}

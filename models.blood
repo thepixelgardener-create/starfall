@@ -1,51 +1,61 @@
-/// The ships, rocks and bosses of Starfall in the round. Each fills about the same space as its
-/// sprite in `sprites.blood`, which is still what shots and ships collide with.
+/// The ships, rocks, turrets, boss hardpoints and dreadnoughts of Starfall in the round.
+/// Each fills about the same space as its collision hull while giving sharp 3D silhouettes.
 namespace starfall
 
 /// Every model, built once.
 pub struct Models {
     ship: Model, scout: Model, weaver: Model, dart: Model, gunner: Model,
     rocks: Vec<Model>, bosses: Vec<Model>, crystal: Model, title: Model,
+    striker: Model, cruiser: Model, turret: Model,
+    boss_turret: Model, boss_shield: Model, crystal_rock: Model,
 }
 
 pub fn Models.new() -> Models {
     Models {
         ship: ship(), scout: scout(), weaver: weaver(), dart: dart(), gunner: gunner(),
-        rocks: [rock(1), rock(2), rock(3), rock(4)], bosses: [carrier(), hornet(), saucer()],
+        rocks: [rock(1), rock(2), rock(3), rock(4)],
+        bosses: [carrier(), hornet(), saucer(), titan()],
         crystal: crystal(), title: title(),
+        striker: striker(), cruiser: cruiser(), turret: turret(),
+        boss_turret: boss_turret(), boss_shield: boss_shield(), crystal_rock: crystal_rock(),
     }
 }
 
-/// The player: a slim fighter, nose up the screen.
+/// The player: a slim starfighter, nose up the screen, with crisp aero chines and glowing nacelles.
 priv fn ship() -> Model {
     let m = Model.new()
-    let hull = Skin { ink: 0xC9D8EE }
-    let trim = Skin { ink: 0x3E78E0 }
-    let dark = Skin { ink: 0x4C5670 }
-    m.hull(v3(0.0, 0.0, 0.0), [rib(-3.5, 0.04, 0.05, 0.05), rib(-2.2, 0.34, 0.3, 0.2), rib(-0.4, 0.62, 0.62, 0.35), rib(1.6, 0.66, 0.6, 0.35), rib(2.5, 0.4, 0.35, 0.25)], 8, hull)
-    // The cockpit.
-    m.hull(v3(0.0, -0.7, 0.42), [rib(-0.95, 0.03, 0.05, 0.0), rib(-0.2, 0.3, 0.34, 0.1), rib(0.75, 0.05, 0.1, 0.0)], 6, Skin { ink: 0x58E0FF, shine: 1.1 })
-    // Swept wings, a stripe on each, and cannons at the tips.
-    m.wings(v3(0.5, -0.5, 0.1), v3(2.35, 1.2, -0.2), v3(2.4, 2.1, -0.2), v3(0.5, 2.0, 0.1), 0.18, hull)
-    m.wings(v3(1.15, 0.35, 0.14), v3(1.6, 0.78, 0.07), v3(1.6, 1.95, 0.07), v3(1.15, 1.95, 0.14), 0.1, trim)
-    m.hulls(v3(2.38, 0.9, -0.2), [rib(-1.5, 0.05, 0.05, 0.05), rib(-0.6, 0.13, 0.13, 0.13), rib(1.3, 0.15, 0.15, 0.15)], 5, trim)
-    // Engines with hot nozzles, and tail fins.
-    m.hulls(v3(0.98, 1.5, 0.12), [rib(-1.1, 0.16, 0.2, 0.1), rib(0.0, 0.34, 0.34, 0.25), rib(1.2, 0.27, 0.27, 0.25)], 7, dark)
-    m.hulls(v3(0.98, 2.72, 0.12), [rib(0.0, 0.24, 0.24, 0.24), rib(0.22, 0.12, 0.12, 0.12)], 6, Skin { ink: 0x9FD8FF, shine: 3.0 })
-    m.wings(v3(0.42, 1.2, 0.5), v3(0.8, 2.0, 1.35), v3(0.85, 2.6, 1.3), v3(0.42, 2.3, 0.45), 0.12, trim)
+    let hull = Skin { ink: 0xD2E0F4 }
+    let trim = Skin { ink: 0x3A7AE8 }
+    let dark = Skin { ink: 0x45506A }
+    let glow = Skin { ink: 0x62E6FF, shine: 1.35 }
+    // Tapered needle fuselage with dorsal spine.
+    m.hull(v3(0.0, 0.0, 0.0), [rib(-3.65, 0.04, 0.05, 0.05), rib(-2.25, 0.35, 0.32, 0.2), rib(-0.4, 0.65, 0.64, 0.36), rib(1.6, 0.68, 0.62, 0.35), rib(2.55, 0.42, 0.36, 0.25)], 8, hull)
+    m.hull(v3(0.0, 0.55, 0.56), [rib(-1.2, 0.14, 0.22, 0.0), rib(0.3, 0.24, 0.3, 0.0), rib(1.75, 0.08, 0.14, 0.0)], 6, trim)
+    // Tinted glowing cockpit canopy.
+    m.hull(v3(0.0, -0.75, 0.45), [rib(-1.0, 0.03, 0.05, 0.0), rib(-0.2, 0.32, 0.36, 0.1), rib(0.78, 0.05, 0.1, 0.0)], 6, glow)
+    // Forward canards + main swept wings with blue trim stripes and twin tip cannons.
+    m.wings(v3(0.32, -2.15, 0.06), v3(1.12, -1.25, 0.02), v3(1.1, -0.82, 0.02), v3(0.42, -1.15, 0.06), 0.11, trim)
+    m.wings(v3(0.5, -0.55, 0.1), v3(2.42, 1.18, -0.2), v3(2.46, 2.12, -0.2), v3(0.5, 2.0, 0.1), 0.19, hull)
+    m.wings(v3(1.15, 0.35, 0.15), v3(1.64, 0.78, 0.08), v3(1.64, 1.98, 0.08), v3(1.15, 1.98, 0.15), 0.11, trim)
+    m.hulls(v3(2.42, 0.85, -0.2), [rib(-1.65, 0.05, 0.05, 0.05), rib(-0.6, 0.14, 0.14, 0.14), rib(1.3, 0.16, 0.16, 0.16)], 5, trim)
+    m.hulls(v3(2.42, -0.82, -0.2), [rib(-0.18, 0.07, 0.07, 0.07), rib(0.06, 0.09, 0.09, 0.09)], 5, Skin { ink: 0x80FFF4, shine: 2.6 })
+    // Twin engines with hot nozzles and twin canted tail fins.
+    m.hulls(v3(0.98, 1.5, 0.12), [rib(-1.15, 0.17, 0.22, 0.1), rib(0.0, 0.36, 0.36, 0.26), rib(1.22, 0.28, 0.28, 0.25)], 7, dark)
+    m.hulls(v3(0.98, 2.75, 0.12), [rib(0.0, 0.26, 0.26, 0.26), rib(0.24, 0.12, 0.12, 0.12)], 6, Skin { ink: 0x9FD8FF, shine: 3.1 })
+    m.wings(v3(0.42, 1.2, 0.5), v3(0.84, 2.02, 1.38), v3(0.88, 2.62, 1.32), v3(0.42, 2.3, 0.45), 0.12, trim)
     m
 }
 
 /// A bent-winged raider, nose down.
 priv fn scout() -> Model {
     let m = Model.new()
-    let hull = Skin { ink: 0xD0703A }
-    let dark = Skin { ink: 0x6E3A28 }
-    m.hull(v3(0.0, 0.0, 0.0), [rib(-1.6, 0.3, 0.3, 0.2), rib(-0.4, 0.75, 0.6, 0.35), rib(0.8, 0.5, 0.42, 0.3), rib(2.1, 0.04, 0.05, 0.05)], 7, hull)
-    m.wings(v3(0.5, -1.0, 0.1), v3(1.75, -1.5, 0.35), v3(1.75, -0.3, 0.35), v3(0.6, 0.6, 0.1), 0.2, dark)
-    m.wings(v3(1.7, -1.55, 0.38), v3(2.45, -0.5, 0.1), v3(2.3, 1.7, -0.1), v3(1.7, -0.2, 0.38), 0.2, hull)
-    m.hull(v3(0.0, 0.35, 0.4), [rib(-0.6, 0.06, 0.05, 0.0), rib(0.0, 0.3, 0.3, 0.0), rib(0.65, 0.05, 0.05, 0.0)], 6, Skin { ink: 0xFFD060, shine: 2.0 })
-    m.hull(v3(0.0, -1.75, 0.0), [rib(-0.2, 0.2, 0.2, 0.15), rib(0.1, 0.28, 0.28, 0.2)], 6, Skin { ink: 0xFF8A30, shine: 2.6 })
+    let hull = Skin { ink: 0xD4743C }
+    let dark = Skin { ink: 0x6A3828 }
+    m.hull(v3(0.0, 0.0, 0.0), [rib(-1.6, 0.32, 0.32, 0.2), rib(-0.4, 0.78, 0.62, 0.35), rib(0.8, 0.52, 0.44, 0.3), rib(2.15, 0.04, 0.05, 0.05)], 7, hull)
+    m.wings(v3(0.5, -1.0, 0.1), v3(1.78, -1.52, 0.36), v3(1.78, -0.3, 0.36), v3(0.6, 0.6, 0.1), 0.2, dark)
+    m.wings(v3(1.7, -1.55, 0.38), v3(2.48, -0.5, 0.1), v3(2.32, 1.75, -0.1), v3(1.7, -0.2, 0.38), 0.2, hull)
+    m.hull(v3(0.0, 0.35, 0.42), [rib(-0.62, 0.06, 0.05, 0.0), rib(0.0, 0.32, 0.32, 0.0), rib(0.68, 0.05, 0.05, 0.0)], 6, Skin { ink: 0xFFD060, shine: 2.1 })
+    m.hull(v3(0.0, -1.78, 0.0), [rib(-0.2, 0.2, 0.2, 0.15), rib(0.1, 0.28, 0.28, 0.2)], 6, Skin { ink: 0xFF8A30, shine: 2.6 })
     m
 }
 
@@ -56,12 +66,12 @@ priv fn spoke(s: f32, c: f32, along: f32, side: f32, z: f32) -> V3 { v3(c * alon
 priv fn weaver() -> Model {
     let m = Model.new()
     let arm = Skin { ink: 0x8A55D8 }
-    m.ball(v3(0.0, 0.0, 0.0), 0.95, Skin { ink: 0x5B3A92 })
-    m.ball(v3(0.0, 0.0, 0.62), 0.55, Skin { ink: 0xF08CFF, shine: 2.4 })
+    m.ball(v3(0.0, 0.0, 0.0), 0.96, Skin { ink: 0x5B3A92 })
+    m.ball(v3(0.0, 0.0, 0.64), 0.56, Skin { ink: 0xF08CFF, shine: 2.5 })
     for i in 0..4u64 {
         let (s, c) = std.f32.sin_cos(i.to_f32() * 1.5707964 + 0.6)
         m.plate(spoke(s, c, 0.7, -0.3, 0.2), spoke(s, c, 1.9, -0.15, 0.35), spoke(s, c, 1.9, 0.3, 0.35), spoke(s, c, 0.7, 0.3, 0.2), 0.3, arm)
-        m.plate(spoke(s, c, 1.75, 0.0, 0.36), spoke(s, c, 2.4, 0.5, 0.1), spoke(s, c, 1.95, 1.4, 0.0), spoke(s, c, 1.7, 0.4, 0.36), 0.25, Skin { ink: 0xC49BFF })
+        m.plate(spoke(s, c, 1.75, 0.0, 0.36), spoke(s, c, 2.45, 0.5, 0.1), spoke(s, c, 1.98, 1.45, 0.0), spoke(s, c, 1.7, 0.4, 0.36), 0.25, Skin { ink: 0xC49BFF })
     }
     m
 }
@@ -69,23 +79,78 @@ priv fn weaver() -> Model {
 /// A needle that dives at you.
 priv fn dart() -> Model {
     let m = Model.new()
-    m.hull(v3(0.0, 0.0, 0.0), [rib(-1.8, 0.28, 0.3, 0.2), rib(-0.6, 0.42, 0.42, 0.3), rib(2.2, 0.03, 0.03, 0.03)], 6, Skin { ink: 0xF2E27A })
-    m.wings(v3(0.3, -0.9, 0.1), v3(1.35, -2.0, 0.5), v3(1.3, -1.2, 0.4), v3(0.3, 0.5, 0.1), 0.15, Skin { ink: 0xB8942A })
-    m.hull(v3(0.0, -1.9, 0.0), [rib(-0.2, 0.15, 0.15, 0.15), rib(0.1, 0.26, 0.26, 0.2)], 6, Skin { ink: 0xFFC040, shine: 3.0 })
+    m.hull(v3(0.0, 0.0, 0.0), [rib(-1.85, 0.28, 0.3, 0.2), rib(-0.6, 0.44, 0.44, 0.3), rib(2.25, 0.03, 0.03, 0.03)], 6, Skin { ink: 0xF4E47C })
+    m.wings(v3(0.3, -0.9, 0.1), v3(1.38, -2.02, 0.52), v3(1.32, -1.2, 0.42), v3(0.3, 0.5, 0.1), 0.16, Skin { ink: 0xB8942A })
+    m.hull(v3(0.0, -1.92, 0.0), [rib(-0.2, 0.16, 0.16, 0.16), rib(0.1, 0.27, 0.27, 0.2)], 6, Skin { ink: 0xFFC040, shine: 3.0 })
     m
 }
 
 /// A heavy gun platform.
 priv fn gunner() -> Model {
     let m = Model.new()
-    let hull = Skin { ink: 0xA8404A }
+    let hull = Skin { ink: 0xB0424C }
     let dark = Skin { ink: 0x4E2A34 }
-    m.hull(v3(0.0, -0.3, 0.0), [rib(-2.2, 0.9, 0.5, 0.4), rib(-1.0, 1.7, 0.85, 0.5), rib(1.0, 1.6, 0.8, 0.5), rib(2.0, 0.7, 0.4, 0.3)], 8, hull)
-    m.wings(v3(1.4, -1.5, 0.3), v3(3.3, -1.0, 0.0), v3(3.3, 0.9, 0.0), v3(1.4, 1.0, 0.3), 0.4, dark)
+    m.hull(v3(0.0, -0.3, 0.0), [rib(-2.2, 0.9, 0.5, 0.4), rib(-1.0, 1.75, 0.88, 0.5), rib(1.0, 1.65, 0.82, 0.5), rib(2.0, 0.72, 0.42, 0.3)], 8, hull)
+    m.wings(v3(1.4, -1.5, 0.3), v3(3.35, -1.0, 0.0), v3(3.35, 0.9, 0.0), v3(1.4, 1.0, 0.3), 0.42, dark)
     // Two long guns.
-    m.hulls(v3(2.35, 0.4, 0.2), [rib(-1.5, 0.5, 0.5, 0.4), rib(0.6, 0.5, 0.5, 0.4), rib(0.9, 0.24, 0.24, 0.24), rib(2.6, 0.2, 0.2, 0.2)], 7, Skin { ink: 0xC05A5A })
-    m.spun(v3(0.0, -0.2, 0.7), [(0.0, 0.55), (0.55, 0.4), (0.85, 0.0)], 8, Skin { ink: 0xFFC44A, shine: 2.0 })
+    m.hulls(v3(2.35, 0.4, 0.2), [rib(-1.5, 0.52, 0.52, 0.42), rib(0.6, 0.52, 0.52, 0.42), rib(0.9, 0.25, 0.25, 0.25), rib(2.65, 0.2, 0.2, 0.2)], 7, Skin { ink: 0xC65D5D })
+    m.spun(v3(0.0, -0.2, 0.72), [(0.0, 0.58), (0.58, 0.42), (0.88, 0.0)], 8, Skin { ink: 0xFFC44A, shine: 2.1 })
     m.hulls(v3(1.0, -2.4, 0.0), [rib(-0.2, 0.25, 0.25, 0.2), rib(0.1, 0.4, 0.35, 0.3)], 6, Skin { ink: 0xFF6A30, shine: 2.4 })
+    m
+}
+
+/// New Enemy 1: Forward-swept twin-blade Striker interceptor (fast flanker, dual spread bolts).
+priv fn striker() -> Model {
+    let m = Model.new()
+    let hull = Skin { ink: 0x4890D8 }
+    let dark = Skin { ink: 0x203A5C }
+    let edge = Skin { ink: 0x72F4FF, shine: 1.5 }
+    m.hull(v3(0.0, 0.0, 0.0), [rib(-1.9, 0.42, 0.34, 0.24), rib(-0.5, 0.85, 0.62, 0.34), rib(1.0, 0.55, 0.42, 0.26), rib(2.35, 0.08, 0.06, 0.06)], 8, hull)
+    // Forward-swept scythe blades.
+    m.wings(v3(0.6, -1.1, 0.15), v3(2.45, -1.65, 0.3), v3(2.85, 1.85, -0.05), v3(0.75, 0.4, 0.15), 0.22, dark)
+    m.wings(v3(1.75, -0.95, 0.24), v3(2.55, -1.25, 0.26), v3(2.82, 1.92, -0.04), v3(2.1, 1.25, 0.08), 0.14, hull)
+    // Twin forward nose fangs and glowing plasma sensor slit.
+    m.hulls(v3(1.42, 1.35, 0.08), [rib(-0.9, 0.18, 0.18, 0.15), rib(1.3, 0.09, 0.09, 0.09)], 6, edge)
+    m.hull(v3(0.0, 0.45, 0.44), [rib(-0.7, 0.08, 0.06, 0.0), rib(0.0, 0.34, 0.3, 0.0), rib(0.85, 0.05, 0.04, 0.0)], 6, Skin { ink: 0x64F8FF, shine: 2.3 })
+    m.hulls(v3(0.68, -2.05, 0.08), [rib(-0.22, 0.22, 0.22, 0.18), rib(0.12, 0.3, 0.3, 0.22)], 6, Skin { ink: 0x48D0FF, shine: 2.8 })
+    m
+}
+
+/// New Enemy 2: Heavy armored twin-hull broadside Cruiser (high HP, dual-pod barrage).
+priv fn cruiser() -> Model {
+    let m = Model.new()
+    let hull = Skin { ink: 0x70809C }
+    let plate = Skin { ink: 0x3A455C }
+    let accent = Skin { ink: 0xD64258 }
+    // Twin armored catamaran hulls bridged by a command citadel.
+    m.hulls(v3(2.35, 0.0, 0.0), [rib(-3.1, 0.82, 0.6, 0.48), rib(-1.2, 1.28, 0.9, 0.65), rib(1.6, 1.15, 0.85, 0.6), rib(3.25, 0.35, 0.32, 0.28)], 8, hull)
+    m.wings(v3(0.0, -1.9, 0.55), v3(2.2, -1.7, 0.45), v3(2.2, 1.4, 0.45), v3(0.0, 1.6, 0.55), 0.72, plate)
+    m.hull(v3(0.0, -0.35, 0.88), [rib(-1.6, 0.95, 0.68, 0.0), rib(0.2, 1.15, 0.82, 0.0), rib(1.6, 0.55, 0.42, 0.0)], 8, accent)
+    // Glowing central reactor dome & 4 forward cannons.
+    m.ball(v3(0.0, 1.65, 0.55), 0.72, Skin { ink: 0xFF6A48, shine: 2.4 })
+    m.hulls(v3(2.35, 3.05, 0.22), [rib(-0.4, 0.28, 0.28, 0.28), rib(1.45, 0.18, 0.18, 0.18)], 6, accent)
+    m.hulls(v3(3.65, 0.9, 0.18), [rib(-1.2, 0.35, 0.35, 0.3), rib(1.6, 0.2, 0.2, 0.2)], 6, plate)
+    m.hulls(v3(2.35, -3.25, 0.05), [rib(-0.28, 0.45, 0.45, 0.4), rib(0.18, 0.62, 0.62, 0.5)], 7, Skin { ink: 0xFF9442, shine: 2.6 })
+    m
+}
+
+/// New Enemy 3: Planetary AA Turret / Orbital Defense Battery (Planet Level & fortress escorts).
+priv fn turret() -> Model {
+    let m = Model.new()
+    let bunker = Skin { ink: 0x5E6676 }
+    let armor = Skin { ink: 0x8F98A8 }
+    let hazard = Skin { ink: 0xE68832 }
+    // Octagonal beveled bunker base + armored buttresses.
+    m.spun(v3(0.0, 0.0, -0.2), [(2.7, -0.2), (2.5, 0.55), (1.75, 1.05), (0.0, 1.1)], 8, bunker)
+    for i in 0..4u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * 1.5707964 + 0.785398)
+        m.plate(spoke(s, c, 1.4, -0.55, 0.65), spoke(s, c, 2.95, -0.35, 0.25), spoke(s, c, 2.95, 0.35, 0.25), spoke(s, c, 1.4, 0.55, 0.65), 0.55, armor)
+    }
+    // Rotating turret cradle + twin heavy plasma barrels + glowing targeting eye.
+    m.spun(v3(0.0, 0.0, 0.95), [(1.4, 0.0), (1.2, 0.68), (0.65, 0.92), (0.0, 0.95)], 8, hazard)
+    m.hulls(v3(0.72, 1.65, 1.2), [rib(-1.2, 0.32, 0.32, 0.32), rib(1.65, 0.24, 0.24, 0.24)], 7, armor)
+    m.hulls(v3(0.72, 3.32, 1.2), [rib(0.0, 0.26, 0.26, 0.26), rib(0.28, 0.14, 0.14, 0.14)], 6, Skin { ink: 0xFF4252, shine: 2.8 })
+    m.ball(v3(0.0, 0.25, 1.72), 0.52, Skin { ink: 0xFFE066, shine: 2.6 })
     m
 }
 
@@ -114,84 +179,146 @@ priv fn rock(seed: u64) -> Model {
     m
 }
 
-/// Boss one: a slab-sided carrier with two gun pods.
+/// Rare Crystal-Veined Asteroid: dark basalt pierced by luminous cyan/gold ore spires.
+priv fn crystal_rock() -> Model {
+    let m = Model.new()
+    for band in 0..BANDS {
+        for turn in 0..TURNS {
+            let inks: [u32; 4] = [0x3B404E, 0x495062, 0x2F3542, 0x525B6E]
+            let ink = inks[std.rand.splitmix_word(99, band * 40 + turn) % 4]
+            m.quad(dent(9, band, turn), dent(9, band, turn + 1), dent(9, band + 1, turn + 1), dent(9, band + 1, turn), v3(0.0, 0.0, 0.0), Skin { ink })
+        }
+    }
+    // Protruding luminous crystal shards.
+    let gem = Skin { ink: 0x56F2FF, shine: 2.3 }
+    let gold = Skin { ink: 0xFFD966, shine: 2.1 }
+    m.hull(v3(1.8, -1.2, 1.3), [rib(-0.9, 0.45, 0.45, 0.45), rib(0.6, 0.55, 0.55, 0.55), rib(2.1, 0.05, 0.05, 0.05)], 5, gem)
+    m.hull(v3(-1.9, 0.9, 1.1), [rib(-0.8, 0.42, 0.42, 0.42), rib(0.5, 0.5, 0.5, 0.5), rib(1.9, 0.05, 0.05, 0.05)], 5, gem)
+    m.hull(v3(0.3, 1.5, 1.7), [rib(-0.7, 0.38, 0.38, 0.38), rib(0.4, 0.46, 0.46, 0.46), rib(1.65, 0.05, 0.05, 0.05)], 5, gold)
+    m
+}
+
+/// Boss one: a slab-sided carrier with armored wing decks.
 priv fn carrier() -> Model {
     let m = Model.new()
     let hull = Skin { ink: 0xA84468 }
     let dark = Skin { ink: 0x4A2438 }
     let pale = Skin { ink: 0xE08AA0 }
-    m.hull(v3(0.0, 0.0, 0.0), [rib(-6.6, 1.6, 1.0, 1.0), rib(-4.5, 3.0, 1.7, 1.2), rib(1.0, 3.4, 2.0, 1.3), rib(4.2, 2.0, 1.4, 1.0), rib(6.8, 0.3, 0.4, 0.4)], 10, hull)
+    m.hull(v3(0.0, 0.0, 0.0), [rib(-6.8, 1.7, 1.1, 1.0), rib(-4.5, 3.2, 1.85, 1.25), rib(1.0, 3.6, 2.15, 1.35), rib(4.4, 2.1, 1.5, 1.0), rib(7.0, 0.35, 0.45, 0.4)], 10, hull)
     // A bridge down the spine, with lit windows.
-    m.hull(v3(0.0, -1.5, 1.7), [rib(-3.6, 0.6, 0.4, 0.0), rib(-2.0, 1.1, 0.9, 0.0), rib(1.2, 1.0, 0.8, 0.0), rib(2.6, 0.3, 0.3, 0.0)], 7, pale)
-    for i in 0..5u64 { m.block(v3(0.0, -3.4 + i.to_f32() * 0.85, 2.62), v3(0.62, 0.16, 0.08), Skin { ink: 0xFFE9A0, shine: 1.8 }) }
+    m.hull(v3(0.0, -1.5, 1.8), [rib(-3.6, 0.65, 0.45, 0.0), rib(-2.0, 1.15, 0.95, 0.0), rib(1.2, 1.05, 0.85, 0.0), rib(2.6, 0.35, 0.32, 0.0)], 7, pale)
+    for i in 0..5u64 { m.block(v3(0.0, -3.4 + i.to_f32() * 0.85, 2.72), v3(0.65, 0.16, 0.08), Skin { ink: 0xFFE9A0, shine: 1.9 }) }
     // Wings in two layers.
-    m.wings(v3(2.4, -4.4, 0.6), v3(9.0, -2.6, 0.1), v3(9.0, 0.6, 0.1), v3(2.8, 2.6, 0.6), 0.9, dark)
-    m.wings(v3(2.6, -3.0, 1.05), v3(7.2, -1.7, 0.5), v3(7.0, 0.1, 0.5), v3(2.8, 1.6, 1.05), 0.5, hull)
-    m.hulls(v3(9.4, -0.6, 0.2), [rib(-3.8, 0.8, 0.7, 0.7), rib(-2.4, 1.6, 1.4, 1.0), rib(2.0, 1.6, 1.4, 1.0), rib(3.4, 0.7, 0.7, 0.6)], 8, hull)
-    m.wings(v3(10.6, -2.6, 0.3), v3(12.4, -0.6, 0.0), v3(12.4, 1.4, 0.0), v3(10.6, 1.4, 0.3), 0.5, pale)
-    // Guns: three to a pod, and the big one under the nose.
-    for x in [8.6f32, 9.4, 10.2] {
-        m.hulls(v3(x, 3.0, 0.4), [rib(-0.6, 0.3, 0.3, 0.3), rib(2.2, 0.22, 0.22, 0.22)], 6, dark)
-        m.hulls(v3(x, 5.2, 0.4), [rib(0.0, 0.24, 0.24, 0.24), rib(0.25, 0.1, 0.1, 0.1)], 6, Skin { ink: 0xFF5050, shine: 2.4 })
-    }
-    m.spun(v3(0.0, 3.2, 1.5), [(0.0, 1.0), (0.9, 0.7), (1.3, 0.0)], 10, Skin { ink: 0xFFE070, shine: 2.2 })
-    m.hulls(v3(1.7, -6.6, 0.3), [rib(-0.7, 0.5, 0.5, 0.5), rib(0.2, 0.8, 0.8, 0.8)], 7, Skin { ink: 0xFF7A50, shine: 2.4 })
+    m.wings(v3(2.4, -4.4, 0.6), v3(9.4, -2.6, 0.1), v3(9.4, 0.6, 0.1), v3(2.8, 2.6, 0.6), 0.92, dark)
+    m.wings(v3(2.6, -3.0, 1.1), v3(7.4, -1.7, 0.5), v3(7.2, 0.1, 0.5), v3(2.8, 1.6, 1.1), 0.52, hull)
+    m.hulls(v3(9.6, -0.6, 0.2), [rib(-3.8, 0.85, 0.72, 0.7), rib(-2.4, 1.65, 1.45, 1.0), rib(2.0, 1.65, 1.45, 1.0), rib(3.4, 0.72, 0.72, 0.6)], 8, hull)
+    m.wings(v3(10.8, -2.6, 0.3), v3(12.8, -0.6, 0.0), v3(12.8, 1.4, 0.0), v3(10.8, 1.4, 0.3), 0.52, pale)
+    // Core reactor nose gun.
+    m.spun(v3(0.0, 3.2, 1.6), [(0.0, 1.15), (0.98, 0.76), (1.42, 0.0)], 10, Skin { ink: 0xFFE070, shine: 2.3 })
+    m.hulls(v3(1.8, -6.8, 0.3), [rib(-0.7, 0.52, 0.52, 0.52), rib(0.2, 0.84, 0.84, 0.84)], 7, Skin { ink: 0xFF7A50, shine: 2.5 })
     m
 }
 
-/// Boss two: a great green insect.
+/// Boss two: a great green bio-mechanical insect.
 priv fn hornet() -> Model {
     let m = Model.new()
     let shell = Skin { ink: 0x4E9A3E }
     let dark = Skin { ink: 0x23482A }
     let pale = Skin { ink: 0xB4E070 }
-    m.hull(v3(0.0, -2.6, 0.0), [rib(-4.0, 0.7, 0.6, 0.5), rib(-2.6, 2.6, 1.8, 1.0), rib(0.0, 3.2, 2.3, 1.2), rib(2.4, 2.0, 1.5, 0.9)], 10, shell)
-    // Bands around its back.
+    m.hull(v3(0.0, -2.6, 0.0), [rib(-4.1, 0.75, 0.62, 0.5), rib(-2.6, 2.75, 1.9, 1.05), rib(0.0, 3.35, 2.4, 1.25), rib(2.4, 2.1, 1.55, 0.9)], 10, shell)
     for i in 0..3u64 {
         let y = -4.9 + i.to_f32() * 1.6
-        m.hull(v3(0.0, y, 0.1), [rib(-0.22, 2.7 + i.to_f32() * 0.32, 1.95 + i.to_f32() * 0.22, 0.8), rib(0.22, 2.8 + i.to_f32() * 0.32, 2.0 + i.to_f32() * 0.22, 0.8)], 10, pale)
+        m.hull(v3(0.0, y, 0.12), [rib(-0.22, 2.8 + i.to_f32() * 0.32, 2.0 + i.to_f32() * 0.22, 0.8), rib(0.22, 2.9 + i.to_f32() * 0.32, 2.05 + i.to_f32() * 0.22, 0.8)], 10, pale)
     }
-    m.hull(v3(0.0, 2.4, 0.2), [rib(-2.0, 1.6, 1.2, 0.8), rib(0.0, 2.3, 1.6, 1.0), rib(2.0, 1.4, 1.0, 0.8), rib(3.6, 0.2, 0.3, 0.3)], 9, shell)
-    // Eyes, and a mouth that shoots.
-    m.ball(v3(2.0, 2.6, 1.1), 1.15, Skin { ink: 0xFF58C8, shine: 1.9 })
-    m.ball(v3(-2.0, 2.6, 1.1), 1.15, Skin { ink: 0xFF58C8, shine: 1.9 })
-    m.spun(v3(0.0, 4.6, 0.8), [(0.0, 0.7), (0.6, 0.45), (0.9, 0.0)], 8, Skin { ink: 0xF0FF70, shine: 2.2 })
-    // Wing cases, then claws reaching forwards.
-    m.wings(v3(2.6, -5.0, 1.0), v3(8.6, -5.6, 0.2), v3(10.4, -1.6, 0.0), v3(3.0, -0.6, 1.0), 0.35, dark)
-    m.wings(v3(3.2, -4.4, 1.15), v3(7.8, -4.8, 0.45), v3(9.2, -2.2, 0.3), v3(3.4, -1.4, 1.15), 0.2, pale)
-    m.wings(v3(2.6, 0.2, 0.6), v3(8.8, -0.4, 0.4), v3(9.2, 1.2, 0.4), v3(2.8, 2.0, 0.6), 0.6, shell)
-    m.wings(v3(8.2, -0.6, 0.5), v3(12.3, 1.4, 0.2), v3(10.4, 6.6, 0.0), v3(9.0, 2.0, 0.4), 0.6, shell)
-    m.wings(v3(8.4, 1.4, 0.4), v3(9.4, 2.0, 0.4), v3(7.4, 6.4, 0.0), v3(7.2, 5.6, 0.0), 0.5, pale)
-    m.wings(v3(0.7, 5.0, 0.5), v3(1.8, 4.6, 0.5), v3(1.5, 7.4, 0.0), v3(0.8, 7.2, 0.0), 0.4, pale)
+    m.hull(v3(0.0, 2.4, 0.22), [rib(-2.0, 1.65, 1.25, 0.8), rib(0.0, 2.4, 1.65, 1.0), rib(2.0, 1.45, 1.05, 0.8), rib(3.7, 0.2, 0.3, 0.3)], 9, shell)
+    m.ball(v3(2.05, 2.6, 1.15), 1.2, Skin { ink: 0xFF58C8, shine: 2.0 })
+    m.ball(v3(-2.05, 2.6, 1.15), 1.2, Skin { ink: 0xFF58C8, shine: 2.0 })
+    m.spun(v3(0.0, 4.7, 0.82), [(0.0, 0.75), (0.62, 0.48), (0.95, 0.0)], 8, Skin { ink: 0xF0FF70, shine: 2.3 })
+    m.wings(v3(2.6, -5.0, 1.0), v3(8.9, -5.6, 0.2), v3(10.8, -1.6, 0.0), v3(3.0, -0.6, 1.0), 0.36, dark)
+    m.wings(v3(3.2, -4.4, 1.15), v3(8.0, -4.8, 0.45), v3(9.5, -2.2, 0.3), v3(3.4, -1.4, 1.15), 0.22, pale)
+    m.wings(v3(2.6, 0.2, 0.6), v3(9.0, -0.4, 0.4), v3(9.4, 1.2, 0.4), v3(2.8, 2.0, 0.6), 0.62, shell)
+    m.wings(v3(8.4, -0.6, 0.5), v3(12.6, 1.4, 0.2), v3(10.6, 6.8, 0.0), v3(9.2, 2.0, 0.4), 0.62, shell)
+    m.wings(v3(8.4, 1.4, 0.4), v3(9.5, 2.0, 0.4), v3(7.5, 6.5, 0.0), v3(7.3, 5.7, 0.0), 0.52, pale)
+    m.wings(v3(0.7, 5.0, 0.5), v3(1.85, 4.6, 0.5), v3(1.55, 7.5, 0.0), v3(0.8, 7.3, 0.0), 0.42, pale)
     m
 }
 
-/// Boss three: a saucer with a burning eye.
+/// Boss three: an orbital saucer with a burning eye.
 priv fn saucer() -> Model {
     let m = Model.new()
     let hull = Skin { ink: 0x4E9CC0 }
     let dark = Skin { ink: 0x1F4258 }
-    m.spun(v3(0.0, 0.0, 0.0), [(2.6, 2.2), (4.2, 1.9), (6.4, 1.1)], 18, hull)
-    m.spun(v3(0.0, 0.0, 0.0), [(6.4, 1.1), (6.9, 0.7), (7.2, 0.2), (5.0, -0.9)], 18, dark)
-    m.spun(v3(0.0, 0.0, 0.0), [(1.7, 1.9), (2.6, 2.3)], 18, dark)
-    m.spun(v3(0.0, 0.0, 1.2), [(0.0, 1.7), (0.9, 1.45), (1.6, 0.9), (1.75, 0.0)], 12, Skin { ink: 0xFF4A3C, shine: 2.0 })
-    // Lamps around the rim.
+    m.spun(v3(0.0, 0.0, 0.0), [(2.7, 2.3), (4.4, 1.95), (6.6, 1.15)], 18, hull)
+    m.spun(v3(0.0, 0.0, 0.0), [(6.6, 1.15), (7.1, 0.72), (7.4, 0.2), (5.2, -0.9)], 18, dark)
+    m.spun(v3(0.0, 0.0, 0.0), [(1.75, 1.95), (2.7, 2.35)], 18, dark)
+    m.spun(v3(0.0, 0.0, 1.25), [(0.0, 1.8), (0.95, 1.5), (1.68, 0.92), (1.82, 0.0)], 12, Skin { ink: 0xFF4A3C, shine: 2.1 })
     for i in 0..12u64 {
         let (s, c) = std.f32.sin_cos(i.to_f32() * 0.5235988)
-        m.block(v3(c * 5.4, s * 5.4, 1.55), v3(0.34, 0.34, 0.14), Skin { ink: 0x9CF0FF, shine: 2.6 })
+        m.block(v3(c * 5.6, s * 5.6, 1.6), v3(0.36, 0.36, 0.14), Skin { ink: 0x9CF0FF, shine: 2.7 })
     }
-    // Side arms with cannons.
-    m.wings(v3(6.2, -2.0, 0.6), v3(10.2, -1.4, 0.3), v3(10.2, 1.2, 0.3), v3(6.2, 1.6, 0.6), 0.7, hull)
-    m.hulls(v3(11.0, 0.0, 0.2), [rib(-3.6, 0.5, 0.5, 0.5), rib(-2.0, 1.4, 1.2, 0.9), rib(2.6, 1.3, 1.1, 0.9), rib(3.6, 0.7, 0.6, 0.6)], 8, dark)
-    m.hulls(v3(6.0, 5.4, 0.3), [rib(-2.0, 0.7, 0.7, 0.6), rib(1.4, 0.6, 0.6, 0.6)], 7, hull)
-    m.hulls(v3(6.0, 7.0, 0.3), [rib(-0.2, 0.5, 0.5, 0.5), rib(0.2, 0.25, 0.25, 0.25)], 7, Skin { ink: 0xFFB84D, shine: 2.6 })
+    m.wings(v3(6.4, -2.0, 0.6), v3(10.6, -1.4, 0.3), v3(10.6, 1.2, 0.3), v3(6.4, 1.6, 0.6), 0.72, hull)
+    m.hulls(v3(11.4, 0.0, 0.2), [rib(-3.7, 0.55, 0.55, 0.5), rib(-2.0, 1.45, 1.25, 0.9), rib(2.6, 1.35, 1.15, 0.9), rib(3.7, 0.72, 0.62, 0.6)], 8, dark)
+    m
+}
+
+/// Boss four / flagship dreadnought (Sovereign / Glacier / Nexus): massive winged orbital battleship.
+priv fn titan() -> Model {
+    let m = Model.new()
+    let hull = Skin { ink: 0x7A8CA8 }
+    let dark = Skin { ink: 0x2A3248 }
+    let gold = Skin { ink: 0xE6A448 }
+    let core = Skin { ink: 0xFF4866, shine: 2.5 }
+    // Armored spinal dreadnought fuselage (14 units long).
+    m.hull(v3(0.0, 0.0, 0.0), [rib(-7.2, 2.2, 1.4, 1.1), rib(-4.6, 3.8, 2.2, 1.4), rib(0.8, 4.1, 2.4, 1.5), rib(4.8, 2.5, 1.6, 1.1), rib(7.6, 0.45, 0.5, 0.45)], 10, hull)
+    // Elevated command citadel + lit bridge windows.
+    m.hull(v3(0.0, -1.8, 2.05), [rib(-3.8, 0.85, 0.6, 0.0), rib(-1.6, 1.55, 1.15, 0.0), rib(1.6, 1.35, 1.0, 0.0), rib(3.4, 0.45, 0.4, 0.0)], 8, dark)
+    for i in 0..6u64 { m.block(v3(0.0, -3.5 + i.to_f32() * 0.82, 3.05), v3(0.85, 0.16, 0.1), Skin { ink: 0x76F4FF, shine: 2.3 }) }
+    // Huge sweeping armored battle-wings with gold trim plates.
+    m.wings(v3(3.0, -5.2, 0.7), v3(12.2, -2.4, 0.1), v3(13.2, 2.4, 0.0), v3(3.2, 3.4, 0.7), 1.05, dark)
+    m.wings(v3(3.4, -3.8, 1.25), v3(10.8, -1.4, 0.65), v3(11.4, 1.6, 0.55), v3(3.6, 2.4, 1.25), 0.55, hull)
+    m.wings(v3(5.0, -2.6, 1.55), v3(9.4, -0.8, 1.05), v3(9.6, 0.9, 1.0), v3(5.2, 1.2, 1.55), 0.28, gold)
+    // Heavy outer engine nacelles & prow siege reactor.
+    m.hulls(v3(11.8, -0.4, 0.35), [rib(-4.4, 0.9, 0.85, 0.75), rib(-2.2, 1.85, 1.55, 1.1), rib(2.2, 1.75, 1.5, 1.1), rib(4.2, 0.75, 0.75, 0.65)], 8, hull)
+    m.hulls(v3(11.8, -4.6, 0.35), [rib(-0.4, 0.75, 0.75, 0.7), rib(0.2, 1.1, 1.1, 0.9)], 7, Skin { ink: 0x52D8FF, shine: 2.8 })
+    m.hulls(v3(2.4, -7.2, 0.3), [rib(-0.5, 0.7, 0.7, 0.65), rib(0.2, 1.05, 1.05, 0.85)], 7, Skin { ink: 0x52D8FF, shine: 2.7 })
+    m.spun(v3(0.0, 4.2, 1.55), [(0.0, 1.45), (1.1, 1.05), (1.7, 0.0)], 12, core)
+    m
+}
+
+/// Destructible Boss Part 1 (mesh 17): Heavy Wing Cannon Turret Pod.
+priv fn boss_turret() -> Model {
+    let m = Model.new()
+    let housing = Skin { ink: 0xC85850 }
+    let steel = Skin { ink: 0x424B5C }
+    let muzzle = Skin { ink: 0xFF7244, shine: 2.8 }
+    m.spun(v3(0.0, 0.0, 0.0), [(2.1, -0.4), (2.0, 0.65), (1.35, 1.25), (0.0, 1.35)], 8, steel)
+    m.hull(v3(0.0, 0.15, 0.95), [rib(-1.55, 1.2, 0.85, 0.2), rib(0.1, 1.55, 1.05, 0.2), rib(1.55, 1.1, 0.75, 0.2)], 8, housing)
+    // Twin protruding heavy cannon barrels + glowing energy rings.
+    m.hulls(v3(0.78, 2.05, 0.85), [rib(-1.2, 0.36, 0.36, 0.36), rib(1.85, 0.26, 0.26, 0.26)], 7, steel)
+    m.hulls(v3(0.78, 3.92, 0.85), [rib(0.0, 0.3, 0.3, 0.3), rib(0.32, 0.14, 0.14, 0.14)], 6, muzzle)
+    m.ball(v3(0.0, 0.0, 1.75), 0.58, Skin { ink: 0xFFD45A, shine: 2.6 })
+    m
+}
+
+/// Destructible Boss Part 2 (mesh 18): Dorsal Shield / Plasma Generator Pod.
+priv fn boss_shield() -> Model {
+    let m = Model.new()
+    let collar = Skin { ink: 0x3A4A64 }
+    let core = Skin { ink: 0x4CE8FF, shine: 2.9 }
+    let fin = Skin { ink: 0x98B8D8 }
+    m.spun(v3(0.0, 0.0, 0.0), [(2.15, -0.3), (1.95, 0.55), (1.45, 0.95)], 10, collar)
+    m.ball(v3(0.0, 0.0, 1.05), 1.25, core)
+    for i in 0..4u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * 1.5707964 + 0.785398)
+        m.plate(spoke(s, c, 1.0, -0.22, 1.75), spoke(s, c, 2.2, -0.28, 0.4), spoke(s, c, 2.2, 0.28, 0.4), spoke(s, c, 1.0, 0.22, 1.75), 0.35, fin)
+    }
     m
 }
 
 /// What a pick-up looks like: a cut gem. It's drawn in white and tinted by its lamp.
 priv fn crystal() -> Model {
     let m = Model.new()
-    m.spun(v3(0.0, 0.0, 0.0), [(0.0, 1.9), (1.75, 0.35), (1.75, -0.35), (0.0, -1.9)], 6, Skin { ink: 0xFFFFFF, shine: 0.12 })
+    m.spun(v3(0.0, 0.0, 0.0), [(0.0, 1.9), (1.75, 0.35), (1.75, -0.35), (0.0, -1.9)], 6, Skin { ink: 0xFFFFFF, shine: 0.18 })
     m
 }
 

@@ -1,4 +1,7 @@
 #include "engine.h"
+#ifdef __x86_64__
+#include <immintrin.h>
+#endif
 
 // Shader sources travel in the executable. No working directory or asset path.
 static const char sky_source[] = {
@@ -16,34 +19,101 @@ static const char fx_vert[] = {
 static const char fx_frag[] = {
 #embed "fx.frag"
     , 0};
-static const char cells_source[] = {
-#embed "cells.frag"
+static const char cells_comp[] = {
+#embed "cells.comp"
     , 0};
-static const char blur_source[] = {
-#embed "blur.frag"
+static const char blur_comp[] = {
+#embed "blur.comp"
     , 0};
 static const char finish_source[] = {
 #embed "finish.frag"
     , 0};
-static const char quad[] = "#version 330 core\n"
+static const char quad[] = "#version 450 core\n"
                            "out vec2 uv; void main(){ uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);"
                            "gl_Position=vec4(uv*2.-1.,0.,1.); }";
 
 enum { SKY, MESH, FX, CELLS, BLUR, FINISH, PROGRAMS };
-enum { IMAGE, GLOW, HALO, GRID, TARGETS };
-enum { GRAIN = TARGETS, LETTERS, STROKES, TEXTURES };
-enum { MODELS = 13 };
-static GLuint prog[PROGRAMS], tex[TEXTURES], fbo[TARGETS], depth;
-static GLuint meshes[MODELS], shape[MODELS], particles, effects, empty;
-static GLsizei vertices[MODELS];
-static int sw, sh, cols, rows;
+enum { IMAGE, GLOW, HALO, GRID, GRAIN, LETTERS, STROKES, WARP, TEXTURES };
+enum { MODELS = 20 };
+enum { MAX_INSTANCES = 1024, MAX_PARTICLES = 8192, MAX_LAMPS = 64 };
+enum { WARP_W = 64, WARP_H = 36 };
+
+static GLuint prog[PROGRAMS], tex[TEXTURES], scene_fbo, depth, empty_vao;
+static GLuint mesh_vao, mesh_vbo;
+static GLint mesh_first[MODELS];
+static GLsizei mesh_count[MODELS];
+static float *mesh_stage[MODELS];
+static size_t mesh_stage_floats[MODELS];
+static bool meshes_baked;
+
+// OpenGL 4.5 persistent coherent triple-buffered rings (pattern borrowed from b2d, MIT).
+static GLuint inst_ssbo, fx_ssbo, lamp_ssbo;
+static Instance *inst_map;
+static Particle *fx_map;
+static float *lamp_map;
+static GLsync ring_fence[RING_SLOTS];
+static int ring_slot;
+
+static int sw, sh, bw, bh, cols, rows;
 static float view[4];
 
-static GLuint shader(GLenum kind, const char *src) {
+// Coupled spring-grid space warp (inspired by b2d's Swarm example, MIT).
+typedef struct {
+    float x, y, vx, vy;
+} WarpKnot;
+static WarpKnot warp_knots[WARP_W * WARP_H];
+static float warp_upload[WARP_W * WARP_H * 2];
+static int warp_last_step = -1;
+static int warp_last_phase = -1;
+static float warp_last_flash = 0.f;
+
+// Non-temporal AVX2 streaming copy into GPU-mapped ring memory (adapted from b2d/native/shim.c, MIT).
+#ifdef __x86_64__
+__attribute__((target("avx2"))) static void stream_avx2(char *dst, const char *src, size_t n) {
+    for (size_t i = 0; i < n; i += 64) {
+        _mm256_stream_si256((__m256i *)(dst + i), _mm256_loadu_si256((const __m256i *)(src + i)));
+        _mm256_stream_si256((__m256i *)(dst + i + 32), _mm256_loadu_si256((const __m256i *)(src + i + 32)));
+    }
+    _mm_sfence();
+}
+void stream_copy(void *dst, const void *src, size_t bytes) {
+    if (!bytes)
+        return;
+    static int has_avx2 = -1;
+    if (has_avx2 < 0)
+        has_avx2 = __builtin_cpu_supports("avx2") != 0;
+    if (!has_avx2 || bytes < 128) {
+        memcpy(dst, src, bytes);
+        return;
+    }
+    char *d = (char *)dst;
+    const char *s = (const char *)src;
+    uintptr_t mis = (uintptr_t)d & 31u;
+    if (mis) {
+        size_t head = 32u - mis;
+        memcpy(d, s, head);
+        d += head;
+        s += head;
+        bytes -= head;
+    }
+    size_t whole = bytes & ~(size_t)63;
+    if (whole)
+        stream_avx2(d, s, whole);
+    if (bytes > whole)
+        memcpy(d + whole, s + whole, bytes - whole);
+}
+#else
+void stream_copy(void *dst, const void *src, size_t bytes) {
+    if (bytes)
+        memcpy(dst, src, bytes);
+}
+#endif
+
+static GLuint compile_shader(GLenum kind, const char *src) {
     GLuint id = glCreateShader(kind);
     glShaderSource(id, 1, &src, NULL);
     glCompileShader(id);
-    GLint ok;
+    GLint ok = 0;
     glGetShaderiv(id, GL_COMPILE_STATUS, &ok);
     if (!ok) {
         char msg[2048];
@@ -54,17 +124,21 @@ static GLuint shader(GLenum kind, const char *src) {
     }
     return id;
 }
+
 GLuint program(const char *vert, const char *frag) {
-    GLuint v = shader(GL_VERTEX_SHADER, vert), f = shader(GL_FRAGMENT_SHADER, frag);
-    if (!v || !f)
+    GLuint v = compile_shader(GL_VERTEX_SHADER, vert), f = compile_shader(GL_FRAGMENT_SHADER, frag);
+    if (!v || !f) {
+        glDeleteShader(v);
+        glDeleteShader(f);
         return 0;
+    }
     GLuint id = glCreateProgram();
     glAttachShader(id, v);
     glAttachShader(id, f);
     glLinkProgram(id);
     glDeleteShader(v);
     glDeleteShader(f);
-    GLint ok;
+    GLint ok = 0;
     glGetProgramiv(id, GL_LINK_STATUS, &ok);
     if (!ok) {
         char msg[2048];
@@ -75,116 +149,300 @@ GLuint program(const char *vert, const char *frag) {
     }
     return id;
 }
-static void filter(GLint how, GLint wrap) {
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, how);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, how);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+
+GLuint compute_program(const char *src) {
+    GLuint c = compile_shader(GL_COMPUTE_SHADER, src);
+    if (!c)
+        return 0;
+    GLuint id = glCreateProgram();
+    glAttachShader(id, c);
+    glLinkProgram(id);
+    glDeleteShader(c);
+    GLint ok = 0;
+    glGetProgramiv(id, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char msg[2048];
+        glGetProgramInfoLog(id, sizeof msg, NULL, msg);
+        fprintf(stderr, "Compute shader link failed: %s\n", msg);
+        glDeleteProgram(id);
+        return 0;
+    }
+    return id;
 }
-static void sampler(int p, const char *name, int slot) {
-    glUseProgram(prog[p]);
-    glUniform1i(glGetUniformLocation(prog[p], name), slot);
+
+static void tex_filter(GLuint t, GLint how, GLint wrap) {
+    glTextureParameteri(t, GL_TEXTURE_MIN_FILTER, how);
+    glTextureParameteri(t, GL_TEXTURE_MAG_FILTER, how);
+    glTextureParameteri(t, GL_TEXTURE_WRAP_S, wrap);
+    glTextureParameteri(t, GL_TEXTURE_WRAP_T, wrap);
 }
-static void bind(int slot, int id) {
-    glActiveTexture(GL_TEXTURE0 + slot);
-    glBindTexture(GL_TEXTURE_2D, tex[id]);
+
+static void *ring_create(GLuint *buf, size_t bytes) {
+    GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+    glCreateBuffers(1, buf);
+    glNamedBufferStorage(*buf, (GLsizeiptr)bytes, NULL, flags);
+    return glMapNamedBufferRange(*buf, 0, (GLsizeiptr)bytes, flags);
 }
-static void attribute(int index, int count, int stride, int offset, int divisor) {
-    glEnableVertexAttribArray(index);
-    glVertexAttribPointer(index, count, GL_FLOAT, GL_FALSE, stride * sizeof(float),
-                          (void *)(uintptr_t)(offset * sizeof(float)));
-    glVertexAttribDivisor(index, divisor);
+
+static void warp_reset(void) {
+    memset(warp_knots, 0, sizeof warp_knots);
+    memset(warp_upload, 0, sizeof warp_upload);
+    if (tex[WARP])
+        glTextureSubImage2D(tex[WARP], 0, 0, 0, WARP_W, WARP_H, GL_RG, GL_FLOAT, warp_upload);
+}
+
+static void warp_push(float u, float v, float radius_u, float power) {
+    float cx = u * (WARP_W - 1);
+    float cy = v * (WARP_H - 1);
+    float rx = radius_u * WARP_W;
+    float ry = radius_u * WARP_H * (screen.w / fmaxf(1.f, (float)screen.h));
+    int x0 = SDL_max(0, (int)floorf(cx - rx));
+    int x1 = SDL_min(WARP_W - 1, (int)ceilf(cx + rx));
+    int y0 = SDL_max(0, (int)floorf(cy - ry));
+    int y1 = SDL_min(WARP_H - 1, (int)ceilf(cy + ry));
+    for (int j = y0; j <= y1; j++) {
+        for (int i = x0; i <= x1; i++) {
+            float dx = (i - cx) / fmaxf(0.001f, rx);
+            float dy = (j - cy) / fmaxf(0.001f, ry);
+            float d = hypotf(dx, dy) + 0.02f;
+            if (d < 1.f) {
+                float p = power * (1.f - d) / d;
+                WarpKnot *k = &warp_knots[j * WARP_W + i];
+                k->vx += dx * p;
+                k->vy += dy * p;
+            }
+        }
+    }
+}
+
+static void warp_step(const FrameData *s, const Particle *fx, size_t count) {
+    if (s->phase != 1) {
+        if (warp_last_phase == 1)
+            warp_reset();
+        warp_last_phase = s->phase;
+        warp_last_step = s->step;
+        warp_last_flash = 0.f;
+        return;
+    }
+    int dstep = (warp_last_phase == 1 && s->step >= warp_last_step) ? SDL_min(s->step - warp_last_step, 4) : 1;
+    if (warp_last_phase != 1)
+        warp_reset();
+    warp_last_phase = s->phase;
+    warp_last_step = s->step;
+    if (dstep == 0)
+        return;
+
+    if (s->flash > warp_last_flash + 0.35f) {
+        // Bomb blast ripples outward from screen center.
+        warp_push(0.5f, 0.5f, 0.55f, 0.24f);
+    }
+    warp_last_flash = s->flash;
+
+    for (size_t i = 0; i < count; i++) {
+        int kind = (int)fx[i].kind;
+        if (kind == 6 && fx[i].age < 0.25f) {
+            float u = view[0] + fx[i].x * view[2];
+            float v = view[1] + fx[i].y * view[3];
+            float rad = SDL_clamp(fx[i].w * view[2] * 2.2f, 0.05f, 0.24f);
+            warp_push(u, v, rad, 0.045f * fminf(fx[i].power, 2.5f));
+        } else if (kind == 5 && fx[i].power > 0.6f) {
+            float u = view[0] + fx[i].x * view[2];
+            float v = view[1] + fx[i].y * view[3];
+            float rad = SDL_clamp(fx[i].w * view[2] * 1.9f, 0.06f, 0.28f);
+            warp_push(u, v, rad, 0.055f * fminf(fx[i].power, 2.2f));
+        } else if (kind == 1 && fx[i].power > 2.0f) {
+            float u = view[0] + fx[i].x * view[2];
+            float v = view[1] + fx[i].y * view[3];
+            warp_push(u, v, 0.045f, -0.0045f);
+        }
+    }
+
+    const float dt = 1.f / 60.f;
+    const float slow = 1.f / (1.f + 3.4f * dt);
+    for (int iter = 0; iter < dstep; iter++) {
+        for (int j = 0; j < WARP_H; j++) {
+            for (int i = 0; i < WARP_W; i++) {
+                int at = j * WARP_W + i;
+                WarpKnot k = warp_knots[at];
+                float sx = 0.f, sy = 0.f, n = 0.f;
+                if (i > 0) { sx += warp_knots[at - 1].x; sy += warp_knots[at - 1].y; n += 1.f; }
+                if (i + 1 < WARP_W) { sx += warp_knots[at + 1].x; sy += warp_knots[at + 1].y; n += 1.f; }
+                if (j > 0) { sx += warp_knots[at - WARP_W].x; sy += warp_knots[at - WARP_W].y; n += 1.f; }
+                if (j + 1 < WARP_H) { sx += warp_knots[at + WARP_W].x; sy += warp_knots[at + WARP_W].y; n += 1.f; }
+                k.vx += ((sx / n - k.x) * 380.f - k.x * 48.f) * dt;
+                k.vy += ((sy / n - k.y) * 380.f - k.y * 48.f) * dt;
+                k.vx *= slow;
+                k.vy *= slow;
+                k.x = SDL_clamp(k.x + k.vx * dt, -0.045f, 0.045f);
+                k.y = SDL_clamp(k.y + k.vy * dt, -0.045f, 0.045f);
+                warp_knots[at] = k;
+            }
+        }
+    }
+    for (int i = 0; i < WARP_W * WARP_H; i++) {
+        warp_upload[i * 2] = warp_knots[i].x;
+        warp_upload[i * 2 + 1] = warp_knots[i].y;
+    }
+    glTextureSubImage2D(tex[WARP], 0, 0, 0, WARP_W, WARP_H, GL_RG, GL_FLOAT, warp_upload);
 }
 
 bool renderer_open(void) {
     prog[SKY] = program(quad, sky_source);
     prog[MESH] = program(mesh_vert, mesh_frag);
     prog[FX] = program(fx_vert, fx_frag);
-    prog[CELLS] = program(quad, cells_source);
-    prog[BLUR] = program(quad, blur_source);
+    prog[CELLS] = compute_program(cells_comp);
+    prog[BLUR] = compute_program(blur_comp);
     prog[FINISH] = program(quad, finish_source);
     for (int j = 0; j < PROGRAMS; j++)
         if (!prog[j])
             return false;
-    glGenTextures(TEXTURES, tex);
-    glGenFramebuffers(TARGETS, fbo);
-    glGenRenderbuffers(1, &depth);
-    glGenVertexArrays(1, &empty);
-    glGenBuffers(MODELS, meshes);
-    glGenVertexArrays(MODELS, shape);
-    glGenVertexArrays(1, &effects);
-    glGenBuffers(1, &particles);
-    glBindVertexArray(effects);
-    glBindBuffer(GL_ARRAY_BUFFER, particles);
-    for (int j = 0; j < 3; j++)
-        attribute(j, 4, 12, 4 * j, 1);
-    sampler(CELLS, "strokes", 1);
-    sampler(FINISH, "cells", 1);
-    sampler(FINISH, "letters", 2);
-    sampler(FINISH, "halo", 3);
+
+    glCreateFramebuffers(1, &scene_fbo);
+    glCreateRenderbuffers(1, &depth);
+    glCreateVertexArrays(1, &empty_vao);
+
+    inst_map = (Instance *)ring_create(&inst_ssbo, (size_t)RING_SLOTS * MAX_INSTANCES * sizeof(Instance));
+    fx_map = (Particle *)ring_create(&fx_ssbo, (size_t)RING_SLOTS * MAX_PARTICLES * sizeof(Particle));
+    lamp_map = (float *)ring_create(&lamp_ssbo, (size_t)RING_SLOTS * MAX_LAMPS * 4 * sizeof(float));
+    if (!inst_map || !fx_map || !lamp_map)
+        return false;
+
     static uint8_t noise[256 * 256 * 3];
     uint32_t n = 544117;
     for (size_t j = 0; j < sizeof noise; j++) {
         n = n * 1664525u + 1013904223u;
         noise[j] = (uint8_t)(n >> 24);
     }
-    bind(0, GRAIN);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, 256, 256, 0, GL_RGB, GL_UNSIGNED_BYTE, noise);
-    filter(GL_LINEAR, GL_REPEAT);
-    bind(0, LETTERS);
-    build_letters();
-    filter(GL_NEAREST, GL_CLAMP_TO_EDGE);
+    glCreateTextures(GL_TEXTURE_2D, 1, &tex[GRAIN]);
+    glTextureStorage2D(tex[GRAIN], 1, GL_RGB8, 256, 256);
+    glTextureSubImage2D(tex[GRAIN], 0, 0, 0, 256, 256, GL_RGB, GL_UNSIGNED_BYTE, noise);
+    tex_filter(tex[GRAIN], GL_LINEAR, GL_REPEAT);
+
+    glCreateTextures(GL_TEXTURE_2D, 1, &tex[LETTERS]);
+    build_letters(tex[LETTERS]);
+    tex_filter(tex[LETTERS], GL_NEAREST, GL_CLAMP_TO_EDGE);
+
+    glCreateTextures(GL_TEXTURE_2D, 1, &tex[WARP]);
+    glTextureStorage2D(tex[WARP], 1, GL_RG32F, WARP_W, WARP_H);
+    tex_filter(tex[WARP], GL_LINEAR, GL_CLAMP_TO_EDGE);
+    warp_reset();
+
     hud_open();
     return glGetError() == GL_NO_ERROR;
 }
 
 void renderer_close(void) {
+    for (int i = 0; i < RING_SLOTS; i++) {
+        if (ring_fence[i]) {
+            glDeleteSync(ring_fence[i]);
+            ring_fence[i] = NULL;
+        }
+    }
     hud_close();
-    for (int i = 0; i < PROGRAMS; i++)
+    for (int i = 0; i < MODELS; i++) {
+        free(mesh_stage[i]);
+        mesh_stage[i] = NULL;
+        mesh_stage_floats[i] = 0;
+        mesh_first[i] = 0;
+        mesh_count[i] = 0;
+    }
+    meshes_baked = false;
+    for (int i = 0; i < PROGRAMS; i++) {
         glDeleteProgram(prog[i]);
-    glDeleteVertexArrays(MODELS, shape);
-    glDeleteVertexArrays(1, &effects);
-    glDeleteVertexArrays(1, &empty);
-    glDeleteBuffers(MODELS, meshes);
-    glDeleteBuffers(1, &particles);
-    glDeleteFramebuffers(TARGETS, fbo);
+        prog[i] = 0;
+    }
+    glDeleteVertexArrays(1, &mesh_vao);
+    glDeleteVertexArrays(1, &empty_vao);
+    glDeleteBuffers(1, &mesh_vbo);
+    glDeleteBuffers(1, &inst_ssbo);
+    glDeleteBuffers(1, &fx_ssbo);
+    glDeleteBuffers(1, &lamp_ssbo);
+    glDeleteFramebuffers(1, &scene_fbo);
     glDeleteRenderbuffers(1, &depth);
     glDeleteTextures(TEXTURES, tex);
+    memset(tex, 0, sizeof tex);
+    mesh_vao = empty_vao = mesh_vbo = inst_ssbo = fx_ssbo = lamp_ssbo = scene_fbo = depth = 0;
+    inst_map = NULL;
+    fx_map = NULL;
+    lamp_map = NULL;
+    sw = sh = bw = bh = cols = rows = 0;
 }
 
 void sf_strokes(const uint8_t *lookup, size_t n) {
     if (n != 65536)
         return;
-    bind(0, STROKES);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, 256, 256, 0, GL_RED, GL_UNSIGNED_BYTE, lookup);
-    filter(GL_NEAREST, GL_CLAMP_TO_EDGE);
+    if (!tex[STROKES]) {
+        glCreateTextures(GL_TEXTURE_2D, 1, &tex[STROKES]);
+        glTextureStorage2D(tex[STROKES], 1, GL_R8, 256, 256);
+        tex_filter(tex[STROKES], GL_NEAREST, GL_CLAMP_TO_EDGE);
+    }
+    glTextureSubImage2D(tex[STROKES], 0, 0, 0, 256, 256, GL_RED, GL_UNSIGNED_BYTE, lookup);
 }
 
 void sf_mesh(int id, const float *v, size_t n) {
     if (id < 0 || id >= MODELS || n % 30)
         return;
-    glBindVertexArray(shape[id]);
-    glBindBuffer(GL_ARRAY_BUFFER, meshes[id]);
-    glBufferData(GL_ARRAY_BUFFER, n * sizeof(float), v, GL_STATIC_DRAW);
-    attribute(0, 3, 10, 0, 0);
-    attribute(1, 3, 10, 3, 0);
-    attribute(2, 4, 10, 6, 0);
-    vertices[id] = (GLsizei)(n / 10);
+    free(mesh_stage[id]);
+    mesh_stage[id] = (float *)malloc(n * sizeof(float));
+    if (!mesh_stage[id])
+        return;
+    memcpy(mesh_stage[id], v, n * sizeof(float));
+    mesh_stage_floats[id] = n;
+    meshes_baked = false;
 }
 
-static bool target(int i, int w, int h) {
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo[i]);
-    bind(0, i);
-    glTexImage2D(GL_TEXTURE_2D, 0, i == GRID ? GL_RGBA8 : GL_R11F_G11F_B10F, w, h, 0, GL_RGBA, GL_FLOAT,
-                 NULL);
-    filter(i == GRID ? GL_NEAREST : GL_LINEAR, GL_CLAMP_TO_EDGE);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[i], 0);
-    if (i == IMAGE) {
-        glBindRenderbuffer(GL_RENDERBUFFER, depth);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+static bool bake_meshes(void) {
+    if (meshes_baked)
+        return true;
+    size_t total_floats = 0;
+    for (int i = 0; i < MODELS; i++)
+        total_floats += mesh_stage_floats[i];
+    if (!total_floats)
+        return true;
+    float *all = (float *)malloc(total_floats * sizeof(float));
+    if (!all)
+        return false;
+    size_t offset = 0;
+    for (int i = 0; i < MODELS; i++) {
+        mesh_first[i] = (GLint)(offset / 10);
+        mesh_count[i] = (GLsizei)(mesh_stage_floats[i] / 10);
+        if (mesh_stage[i] && mesh_stage_floats[i]) {
+            memcpy(all + offset, mesh_stage[i], mesh_stage_floats[i] * sizeof(float));
+            offset += mesh_stage_floats[i];
+        }
     }
-    return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (mesh_vbo)
+        glDeleteBuffers(1, &mesh_vbo);
+    if (mesh_vao)
+        glDeleteVertexArrays(1, &mesh_vao);
+    glCreateBuffers(1, &mesh_vbo);
+    glNamedBufferStorage(mesh_vbo, (GLsizeiptr)(total_floats * sizeof(float)), all, 0);
+    free(all);
+
+    glCreateVertexArrays(1, &mesh_vao);
+    glVertexArrayVertexBuffer(mesh_vao, 0, mesh_vbo, 0, 10 * sizeof(float));
+    glEnableVertexArrayAttrib(mesh_vao, 0);
+    glVertexArrayAttribFormat(mesh_vao, 0, 3, GL_FLOAT, GL_FALSE, 0);
+    glVertexArrayAttribBinding(mesh_vao, 0, 0);
+    glEnableVertexArrayAttrib(mesh_vao, 1);
+    glVertexArrayAttribFormat(mesh_vao, 1, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float));
+    glVertexArrayAttribBinding(mesh_vao, 1, 0);
+    glEnableVertexArrayAttrib(mesh_vao, 2);
+    glVertexArrayAttribFormat(mesh_vao, 2, 4, GL_FLOAT, GL_FALSE, 6 * sizeof(float));
+    glVertexArrayAttribBinding(mesh_vao, 2, 0);
+    meshes_baked = true;
+    return true;
+}
+
+static bool alloc_tex(int id, GLenum format, int w, int h, GLint filter_mode) {
+    if (tex[id]) {
+        glDeleteTextures(1, &tex[id]);
+        tex[id] = 0;
+    }
+    glCreateTextures(GL_TEXTURE_2D, 1, &tex[id]);
+    glTextureStorage2D(tex[id], 1, format, w, h);
+    tex_filter(tex[id], filter_mode, GL_CLAMP_TO_EDGE);
+    return tex[id] != 0;
 }
 
 static bool fit(const FrameData *s) {
@@ -197,7 +455,16 @@ static bool fit(const FrameData *s) {
     if (x != sw || y != sh) {
         sw = x;
         sh = y;
-        if (!target(IMAGE, x, y) || !target(GLOW, x / 4, y / 4) || !target(HALO, x / 4, y / 4))
+        bw = SDL_max(1, sw / 4);
+        bh = SDL_max(1, sh / 4);
+        if (!alloc_tex(IMAGE, GL_R11F_G11F_B10F, sw, sh, GL_LINEAR) ||
+            !alloc_tex(GLOW, GL_RGBA16F, bw, bh, GL_LINEAR) ||
+            !alloc_tex(HALO, GL_RGBA16F, bw, bh, GL_LINEAR))
+            return false;
+        glNamedFramebufferTexture(scene_fbo, GL_COLOR_ATTACHMENT0, tex[IMAGE], 0);
+        glNamedRenderbufferStorage(depth, GL_DEPTH_COMPONENT24, sw, sh);
+        glNamedFramebufferRenderbuffer(scene_fbo, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+        if (glCheckNamedFramebufferStatus(scene_fbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             return false;
     }
     float size = fmaxf(3.f, roundf(fmaxf(4.f, fminf(h / 200.f, w / 296.f)) * powf(1.22f, screen.density)));
@@ -206,7 +473,7 @@ static bool fit(const FrameData *s) {
     if (x != cols || y != rows) {
         cols = x;
         rows = y;
-        if (!target(GRID, cols, rows))
+        if (!alloc_tex(GRID, GL_RGBA8, cols, rows, GL_NEAREST))
             return false;
     }
     view[0] = (screen.left + s->shake * sinf(s->step * 1.758f) * screen.unit) / w;
@@ -217,100 +484,139 @@ static bool fit(const FrameData *s) {
 }
 
 static void triangle(void) {
-    glBindVertexArray(empty);
+    glBindVertexArray(empty_vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
-static void batch(const Particle *fx, size_t count, float time) {
-    if (!count)
+static void draw_fx(int offset, int count, float time) {
+    if (count <= 0)
         return;
     GLuint p = prog[FX];
     glUseProgram(p);
-    bind(0, GRAIN);
-    glUniform4fv(glGetUniformLocation(p, "view"), 1, view);
-    glUniform1f(glGetUniformLocation(p, "time"), time);
+    glBindTextureUnit(0, tex[GRAIN]);
+    glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 0, fx_ssbo,
+                      (GLintptr)((size_t)ring_slot * MAX_PARTICLES * sizeof(Particle)),
+                      (GLsizeiptr)(MAX_PARTICLES * sizeof(Particle)));
+    glUniform4fv(0, 1, view);
+    glUniform1i(1, offset);
+    glUniform1f(2, time);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE);
-    glBindVertexArray(effects);
-    glBindBuffer(GL_ARRAY_BUFFER, particles);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(Particle) * count, fx, GL_STREAM_DRAW);
-    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)count);
+    glBindVertexArray(empty_vao);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, count);
     glDisable(GL_BLEND);
 }
 
 static void models(const Instance *objects, size_t count, const Particle *fx, size_t n) {
+    if (!count || !mesh_vao)
+        return;
+    size_t clamped = SDL_min(count, (size_t)MAX_INSTANCES);
+    int buckets[MODELS] = {0};
+    for (size_t j = 0; j < clamped; j++) {
+        unsigned id = (unsigned)objects[j].mesh;
+        if (id < MODELS)
+            buckets[id]++;
+    }
+    int starts[MODELS], cursor[MODELS], total = 0;
+    for (int id = 0; id < MODELS; id++) {
+        starts[id] = total;
+        cursor[id] = total;
+        total += buckets[id];
+    }
+    if (!total)
+        return;
+
+    // Bucket-sort instances by mesh ID in L1 cache, then stream once into persistent SSBO.
+    static Instance sorted[MAX_INSTANCES];
+    for (size_t j = 0; j < clamped; j++) {
+        unsigned id = (unsigned)objects[j].mesh;
+        if (id < MODELS)
+            sorted[cursor[id]++] = objects[j];
+    }
+    stream_copy(inst_map + (size_t)ring_slot * MAX_INSTANCES, sorted, (size_t)total * sizeof(Instance));
+
+    // Collect up to 64 dynamic lights (explosions & shockwaves prioritized first).
+    float lights[MAX_LAMPS * 4];
+    int num = 0;
+    for (int pass = 0; pass < 2 && num < MAX_LAMPS; pass++) {
+        for (size_t i = 0; i < n && num < MAX_LAMPS; i++) {
+            int k = (int)fx[i].kind;
+            bool major = (k == 6 || k == 5);
+            bool minor = (k == 2 || k == 3);
+            if ((pass == 0 && !major) || (pass == 1 && !minor))
+                continue;
+            float *l = lights + num * 4;
+            l[0] = fx[i].x;
+            l[1] = fx[i].y;
+            l[2] = major ? .06f : .45f;
+            l[3] = fx[i].power * (fx[i].r > .6f ? .79f : -.39f);
+            num++;
+        }
+    }
+    if (num)
+        stream_copy(lamp_map + (size_t)ring_slot * MAX_LAMPS * 4, lights, (size_t)num * 4 * sizeof(float));
+
     GLuint p = prog[MESH];
     glUseProgram(p);
     glEnable(GL_DEPTH_TEST);
-    glUniform4fv(glGetUniformLocation(p, "view"), 1, view);
-    float lights[8][4];
-    int num = 0;
-    for (size_t i = 0; i < n && num < 8; i++) {
-        if (fx[i].kind != 6 && fx[i].kind != 2 && fx[i].kind != 3)
+    glUniform4fv(0, 1, view);
+    glUniform1i(2, num);
+    glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 0, inst_ssbo,
+                      (GLintptr)((size_t)ring_slot * MAX_INSTANCES * sizeof(Instance)),
+                      (GLsizeiptr)(MAX_INSTANCES * sizeof(Instance)));
+    glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 1, lamp_ssbo,
+                      (GLintptr)((size_t)ring_slot * MAX_LAMPS * 4 * sizeof(float)),
+                      (GLsizeiptr)(MAX_LAMPS * 4 * sizeof(float)));
+    glBindVertexArray(mesh_vao);
+    for (int id = 0; id < MODELS; id++) {
+        if (!buckets[id] || !mesh_count[id])
             continue;
-        float *l = lights[num++];
-        l[0] = fx[i].x;
-        l[1] = fx[i].y;
-        l[2] = fx[i].kind == 6 ? .06f : .45f;
-        l[3] = fx[i].power * (fx[i].r > .6f ? .79f : -.39f);
-    }
-    glUniform1i(glGetUniformLocation(p, "count"), num);
-    if (num)
-        glUniform4fv(glGetUniformLocation(p, "lamps"), num, lights[0]);
-    GLint pose = glGetUniformLocation(p, "pose"), angles = glGetUniformLocation(p, "angles"),
-          tint = glGetUniformLocation(p, "tint");
-    for (size_t j = 0; j < count; j++) {
-        const Instance *o = objects + j;
-        unsigned id = (unsigned)o->mesh;
-        if (id >= MODELS)
-            continue;
-        glUniform4fv(pose, 1, &o->x);
-        glUniform4fv(angles, 1, &o->pitch);
-        glUniform4fv(tint, 1, &o->r);
-        glBindVertexArray(shape[id]);
-        glDrawArrays(GL_TRIANGLES, 0, vertices[id]);
+        glUniform1i(1, starts[id]);
+        glDrawArraysInstanced(GL_TRIANGLES, mesh_first[id], mesh_count[id], buckets[id]);
     }
     glDisable(GL_DEPTH_TEST);
 }
 
 static void finish(const FrameData *s) {
-    GLuint p = prog[BLUR];
-    glUseProgram(p);
-    glViewport(0, 0, sw / 4, sh / 4);
+    // Pass 1 & 2: separable HDR bloom via OpenGL 4.5 compute shader.
+    glUseProgram(prog[BLUR]);
+    glUniform2i(2, bw, bh);
     for (int j = 0; j < 2; j++) {
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo[j ? HALO : GLOW]);
-        glUniform2f(glGetUniformLocation(p, "axis"), j ? 0 : 4.f / sw, j ? 4.f / sh : 0);
-        glUniform1i(glGetUniformLocation(p, "first"), !j);
-        bind(0, j ? GLOW : IMAGE);
-        triangle();
+        glBindTextureUnit(0, tex[j ? GLOW : IMAGE]);
+        glBindImageTexture(0, tex[j ? HALO : GLOW], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+        glUniform2f(0, j ? 0.f : 4.f / sw, j ? 4.f / sh : 0.f);
+        glUniform1i(1, !j);
+        glDispatchCompute((GLuint)((bw + 15) / 16), (GLuint)((bh + 7) / 8), 1);
+        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
     }
-    bind(0, IMAGE);
+
+    // Pass 3: screen-space ASCII glyph matching via OpenGL 4.5 compute shader.
     if (screen.style != 1) {
-        p = prog[CELLS];
-        glUseProgram(p);
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo[GRID]);
-        glViewport(0, 0, cols, rows);
-        bind(1, STROKES);
-        glUniform2f(glGetUniformLocation(p, "grid"), cols, rows);
-        triangle();
+        glUseProgram(prog[CELLS]);
+        glBindTextureUnit(0, tex[IMAGE]);
+        glBindTextureUnit(1, tex[STROKES]);
+        glBindImageTexture(0, tex[GRID], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+        glUniform2i(0, cols, rows);
+        glDispatchCompute((GLuint)((cols + 15) / 16), (GLuint)((rows + 7) / 8), 1);
+        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
     }
+
+    // Pass 4: final composite to default framebuffer at native pixel resolution.
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, screen.w, screen.h);
-    p = prog[FINISH];
-    glUseProgram(p);
-    bind(1, GRID);
-    bind(2, LETTERS);
-    bind(3, HALO);
-    glUniform2f(glGetUniformLocation(p, "grid"), cols, rows);
-    glUniform1f(glGetUniformLocation(p, "style"), screen.style);
-    glUniform1f(glGetUniformLocation(p, "damage"), s->damage);
-    glUniform1f(glGetUniformLocation(p, "dimmer"), s->phase >= 2 ? .4f : 1.f);
-    glUniform1f(glGetUniformLocation(p, "flash"), s->flash);
+    glUseProgram(prog[FINISH]);
+    glBindTextureUnit(0, tex[IMAGE]);
+    glBindTextureUnit(1, tex[GRID]);
+    glBindTextureUnit(2, tex[LETTERS]);
+    glBindTextureUnit(3, tex[HALO]);
+    glBindTextureUnit(4, tex[WARP]);
+    glUniform2f(0, (float)cols, (float)rows);
     if (s->phase == 0)
-        glUniform4f(glGetUniformLocation(p, "box"), 0, 0, 1, 1);
+        glUniform4f(1, 0.f, 0.f, 1.f, 1.f);
     else
-        glUniform4f(glGetUniformLocation(p, "box"), screen.left / screen.w, screen.top / screen.h,
+        glUniform4f(1, screen.left / screen.w, screen.top / screen.h,
                     (screen.left + screen.wide) / screen.w, (screen.top + screen.tall) / screen.h);
+    glUniform4f(2, (float)screen.style, s->flash, s->phase >= 2 ? .4f : 1.f, s->damage);
     triangle();
 }
 
@@ -320,38 +626,77 @@ static void label(char *to, const uint8_t *src, size_t n) {
         memcpy(to, src, n);
     to[n] = 0;
 }
+
+static void ring_wait(void) {
+    if (ring_fence[ring_slot]) {
+        glClientWaitSync(ring_fence[ring_slot], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
+        glDeleteSync(ring_fence[ring_slot]);
+        ring_fence[ring_slot] = NULL;
+    }
+}
+
+static void ring_mark(void) {
+    if (ring_fence[ring_slot])
+        glDeleteSync(ring_fence[ring_slot]);
+    ring_fence[ring_slot] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    ring_slot = (ring_slot + 1) % RING_SLOTS;
+}
+
 int sf_frame(const FrameData *s, const Instance *objects, size_t n, const Particle *fx, size_t count,
              size_t behind, const Marker *marks, size_t total, const uint8_t *name, size_t n1,
              const uint8_t *wave, size_t n2, const uint8_t *text, size_t n3) {
-    if (!fit(s) || behind > count)
+    if (!bake_meshes() || !fit(s) || behind > count)
         return 0;
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo[IMAGE]);
+
+    ring_wait();
+    pad_update_rumble(s);
+
+    size_t fx_total = SDL_min(count, (size_t)MAX_PARTICLES);
+    size_t fx_behind = SDL_min(behind, fx_total);
+    if (fx_total)
+        stream_copy(fx_map + (size_t)ring_slot * MAX_PARTICLES, fx, fx_total * sizeof(Particle));
+
+    warp_step(s, fx, fx_total);
+
+    // 125 BPM synthwave beat envelope (matches music.blood tempo).
+    float beat = 0.f;
+    if (s->phase == 1) {
+        float phase = fmodf(s->time * (125.f / 60.f), 1.f);
+        beat = powf(1.f - phase, 3.2f);
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, scene_fbo);
     glViewport(0, 0, sw, sh);
     glClear(GL_DEPTH_BUFFER_BIT);
-    GLuint p = prog[SKY];
-    glUseProgram(p);
-    bind(0, GRAIN);
-    glUniform4f(glGetUniformLocation(p, "scene"), s->time, screen.w / (float)screen.h, (s->sector - 1) % 3,
-                s->phase == 0);
-    glUniform1f(glGetUniformLocation(p, "course"), s->boss ? 1.f : s->progress);
-    glUniform2f(glGetUniformLocation(p, "flight"), s->warp, s->pan);
+    glUseProgram(prog[SKY]);
+    glBindTextureUnit(0, tex[GRAIN]);
+    glBindTextureUnit(1, tex[WARP]);
+    glUniform4f(0, s->time, screen.w / (float)screen.h, (float)((s->sector - 1) % 6), s->phase == 0 ? 1.f : 0.f);
+    glUniform1f(1, s->boss ? 1.f : s->progress);
+    glUniform2f(2, s->warp, s->pan);
+    glUniform1f(3, beat);
     triangle();
+
     if (s->phase != 0) {
         glEnable(GL_SCISSOR_TEST);
         glScissor((int)(screen.left * sw / screen.w), (int)(screen.top * sh / screen.h),
                   (int)ceilf(screen.wide * sw / screen.w), (int)ceilf(screen.tall * sh / screen.h));
     }
-    batch(fx, behind, s->time);
-    models(objects, n, fx, count);
-    if (count > behind)
-        batch(fx + behind, count - behind, s->time);
+    draw_fx(0, (int)fx_behind, s->time);
+    models(objects, n, fx, fx_total);
+    if (fx_total > fx_behind)
+        draw_fx((int)fx_behind, (int)(fx_total - fx_behind), s->time);
     glDisable(GL_SCISSOR_TEST);
+
     finish(s);
+
     char a[64], b[64], c[64];
     label(a, name, n1);
     label(b, wave, n2);
     label(c, text, n3);
-    draw_hud(s, a, b, c, objects, n, marks, total);
+    draw_hud(ring_slot, s, a, b, c, objects, n, marks, total);
+
+    ring_mark();
     present();
     return 1;
 }

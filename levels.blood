@@ -1,5 +1,6 @@
-/// The level design: three named sectors, each a script of waves with lulls between them, then a
-/// boss that fights in three phases. Later loops through the three remix the scripts.
+/// The level design: six named sectors, each a script of waves with lulls between them, then a
+/// boss that fights in three phases, with guns and pods that can be shot off. The fourth is flown low
+/// over a planet. Later loops through the six remix the scripts.
 ///
 /// A sector lasts `SECTOR_STEPS` steps of `sector_step`, laid out as waves. Each wave is a pattern,
 /// how long it runs, and which way it leans. Foes keep the number of the wave that sent them, so a
@@ -7,7 +8,7 @@
 namespace starfall
 
 @derive(Copy, Eq)
-pub enum Pattern { Lull, Patrol, Vee, Wall, Weave, Shower, Swarm, Dive, Battery, Supply, Pincer }
+pub enum Pattern { Lull, Patrol, Vee, Wall, Weave, Shower, Swarm, Dive, Battery, Supply, Pincer, Squadron, Belt, Canyon, Armada }
 
 /// One stretch of a sector. `flip` mirrors it left to right.
 @derive(Copy)
@@ -22,21 +23,36 @@ pub struct Tally { sent: u64 = 0, lost: u64 = 0, settled: bool = false }
 @derive(Copy)
 pub struct Pending {
     kind: FoeKind, x: i64, y: i64 = 0, at: u64, wave: u64 = 0, loot: bool = false,
-    hold: i64 = 0, stay: u64 = 0, dx: i64 = 0, steer: bool = false,
+    hold: i64 = 0, stay: u64 = 0, dx: i64 = 0, steer: bool = false, crystal: bool = false,
 }
 
+/// Steps between squadrons, between the ships of one, and from the edge of the sky to a place in
+/// line. A ship holds that place until `SQUAD_LEAVES` steps after its squadron began to arrive.
+priv const SQUAD_EVERY: u64 = 150
+priv const SQUAD_GAP: u64 = 8
+priv const SQUAD_ENTRY: u64 = 64
+priv const SQUAD_LEAVES: u64 = 140
 /// Steps a boss gathers itself before a big attack.
 priv const CHARGE: u64 = 48
 /// Steps of warning before an announced foe comes.
 priv const HERALD: u64 = 42
-priv const SECTOR_NAMES: [str; 3] = ["EMBER REACH", "SHARD BELT", "IRON VEIL"]
-priv const BOSS_NAMES: [str; 3] = ["WARDEN", "LASHER", "BASTION"]
+pub const SECTOR_KINDS: u64 = 6
+priv const SECTOR_NAMES: [str; 6] = ["EMBER REACH", "SHARD BELT", "IRON VEIL", "KESTREL CANYON", "CRYO DRIFT", "ABYSSAL CORE"]
+priv const BOSS_NAMES: [str; 6] = ["WARDEN", "LASHER", "BASTION", "SOVEREIGN", "GLACIER", "NEXUS"]
+/// The lanes of an asteroid belt, in the order rocks take them, so two in a row are never side by side.
+priv const BELT_LANES: [i64; 5] = [0, 3, 1, 4, 2]
 
-/// Which of the three sectors `sector` is, from 0.
-pub fn sector_kind(sector: u64) -> u64 { (sector - 1) % 3 }
+/// Which of the six sectors `sector` is, from 0.
+pub fn sector_kind(sector: u64) -> u64 { (sector - 1) % SECTOR_KINDS }
 
-/// How many times the player has been through all three, from 0.
-pub fn sector_loop(sector: u64) -> u64 { (sector - 1) / 3 }
+/// How many times the player has been through all six, from 0.
+pub fn sector_loop(sector: u64) -> u64 { (sector - 1) / SECTOR_KINDS }
+
+/// The boss hull, a place in `Models.bosses`, that guards a sector.
+pub fn boss_design(sector: u64) -> u64 { boss_hull(sector_kind(sector)) }
+
+/// Whether a sector is flown over the surface of a planet instead of through space.
+pub fn is_surface(sector: u64) -> bool { sector_kind(sector) == 3 }
 
 priv fn numeral(n: u64) -> str {
     match n { 0 => "", 1 => " II", 2 => " III", 3 => " IV", 4 => " V", _ => " ${n + 1}" }
@@ -48,7 +64,7 @@ pub fn sector_name(sector: u64) -> str {
     "${SECTOR_NAMES[sector_kind(s)]}${numeral(sector_loop(s))}"
 }
 
-pub fn boss_name(design: u64) -> str { BOSS_NAMES[design % 3].clone() }
+pub fn boss_name(design: u64) -> str { BOSS_NAMES[design % BOSS_DESIGNS].clone() }
 
 pub fn Pattern.name(p: Pattern) -> str {
     match p {
@@ -63,6 +79,10 @@ pub fn Pattern.name(p: Pattern) -> str {
         .Battery => "GUN LINE"
         .Supply => "SUPPLY RUN"
         .Pincer => "PINCER"
+        .Squadron => "SQUADRON"
+        .Belt => "ASTEROID BELT"
+        .Canyon => "SURFACE RUN"
+        .Armada => "HEAVY ARMADA"
     }
 }
 
@@ -86,28 +106,46 @@ priv fn wave(pattern: Pattern, steps: u64, flip: bool) -> Wave { Wave { pattern,
 /// the sky is clear for the boss.
 pub fn script(kind: u64) -> Vec<Wave> {
     if kind == 0 {
-        // Ember Reach: scouts and weavers, a gun on the way, then a wall to thread.
+        // Ember Reach: scouts and weavers, a gun on the way, a wall to thread, then a squadron.
         [wave(.Patrol, 240, false), wave(.Vee, 360, false), wave(.Lull, 90, false), wave(.Weave, 360, false),
-         wave(.Supply, 240, true), wave(.Wall, 480, false), wave(.Lull, 90, false), wave(.Pincer, 420, false),
-         wave(.Patrol, 300, true), wave(.Lull, 120, false)]
+         wave(.Supply, 240, true), wave(.Wall, 480, false), wave(.Lull, 90, false), wave(.Squadron, 300, false),
+         wave(.Pincer, 420, false), wave(.Lull, 120, false)]
     } else if kind == 1 {
-        // Shard Belt: a swarm to clean up for a prize, rocks across the field, and darts that are seen coming.
-        [wave(.Swarm, 240, false), wave(.Shower, 360, false), wave(.Lull, 90, false), wave(.Dive, 270, false),
-         wave(.Patrol, 300, false), wave(.Supply, 240, false), wave(.Shower, 360, true), wave(.Pincer, 300, false),
-         wave(.Lull, 60, false), wave(.Dive, 270, true), wave(.Lull, 210, false)]
-    } else {
-        // Iron Veil: gunners that hold the line, and everything else at once.
-        [wave(.Battery, 420, false), wave(.Lull, 60, false), wave(.Weave, 300, true), wave(.Dive, 300, false),
-         wave(.Supply, 240, true), wave(.Battery, 420, true), wave(.Wall, 420, false), wave(.Pincer, 300, false),
+        // Shard Belt: a swarm to clean up for a prize, then twice through a field thick with rocks, some with ore.
+        [wave(.Swarm, 240, false), wave(.Belt, 480, false), wave(.Lull, 90, false), wave(.Dive, 270, false),
+         wave(.Squadron, 300, true), wave(.Supply, 240, false), wave(.Belt, 480, true), wave(.Pincer, 360, false),
          wave(.Lull, 240, false)]
+    } else if kind == 2 {
+        // Iron Veil: gunners that hold the line, and the first cruisers behind them.
+        [wave(.Battery, 420, false), wave(.Lull, 60, false), wave(.Squadron, 300, false), wave(.Dive, 300, false),
+         wave(.Supply, 240, true), wave(.Armada, 420, false), wave(.Wall, 420, false), wave(.Battery, 300, true),
+         wave(.Lull, 240, false)]
+    } else if kind == 3 {
+        // Kestrel Canyon: low over a planet, past the batteries on its walls, with darts from above.
+        [wave(.Canyon, 480, false), wave(.Dive, 270, false), wave(.Lull, 90, false), wave(.Squadron, 300, false),
+         wave(.Supply, 240, false), wave(.Canyon, 480, true), wave(.Dive, 270, true), wave(.Pincer, 300, false),
+         wave(.Lull, 270, false)]
+    } else if kind == 4 {
+        // Cryo Drift: strikers curving in, weavers between frozen rocks, and cruisers with an escort.
+        [wave(.Squadron, 450, false), wave(.Weave, 360, false), wave(.Lull, 90, false), wave(.Belt, 420, false),
+         wave(.Supply, 240, true), wave(.Armada, 420, false), wave(.Squadron, 300, true), wave(.Shower, 240, false),
+         wave(.Lull, 180, false)]
+    } else {
+        // Abyssal Core: the heaviest of everything, with hardly a pause.
+        [wave(.Armada, 420, false), wave(.Lull, 60, false), wave(.Canyon, 420, false), wave(.Squadron, 300, true),
+         wave(.Belt, 420, true), wave(.Supply, 240, false), wave(.Pincer, 300, false), wave(.Armada, 360, true),
+         wave(.Lull, 180, false)]
     }
 }
 
 /// What a wave may turn into on a later loop, so a sector is never quite the same twice.
 priv fn remix(kind: u64, p: Pattern, pick: i64) -> Pattern {
-    let pool: Vec<Pattern> = if kind == 0 { [.Vee, .Wall, .Weave, .Pincer, .Dive] }
-        else if kind == 1 { [.Shower, .Swarm, .Dive, .Vee, .Pincer] }
-        else { [.Battery, .Dive, .Wall, .Weave, .Shower] }
+    let pool: Vec<Pattern> = if kind == 0 { [.Vee, .Wall, .Weave, .Pincer, .Dive, .Squadron] }
+        else if kind == 1 { [.Shower, .Swarm, .Dive, .Belt, .Pincer, .Squadron] }
+        else if kind == 2 { [.Battery, .Dive, .Wall, .Weave, .Armada, .Squadron] }
+        else if kind == 3 { [.Canyon, .Dive, .Battery, .Vee, .Canyon, .Squadron] }
+        else if kind == 4 { [.Weave, .Belt, .Armada, .Shower, .Swarm, .Squadron] }
+        else { [.Armada, .Belt, .Canyon, .Dive, .Pincer, .Squadron] }
     match p {
         .Lull | .Supply => p
         _ => pool[(pick % pool.len().to_i64()).to_u64()]
@@ -121,7 +159,7 @@ pub fn World.lay_out(mut w: World) {
     let plan = script(kind)
     if sector_loop(w.sector) > 0 {
         for wv in mut plan {
-            if w.roll(2) == 0 { wv.pattern = remix(kind, wv.pattern, w.roll(5)) }
+            if w.roll(2) == 0 { wv.pattern = remix(kind, wv.pattern, w.roll(6)) }
             wv.flip = w.roll(2) == 0
         }
     }
@@ -131,6 +169,7 @@ pub fn World.lay_out(mut w: World) {
     w.wave_at = 0
     w.queue.clear()
     w.boss_phase = 0
+    w.parts.clear()
     w.charge = 0
     w.volley = 0
     w.lane_left = 0
@@ -171,12 +210,7 @@ pub fn World.direct(mut w: World) {
         return
     }
     if w.sector_step >= SECTOR_STEPS {
-        if w.foes.is_empty() && w.queue.is_empty() {
-            w.boss_called = true
-            w.cue(.Warning, w.width * CELL / 2)
-            w.say("!! ${boss_name(sector_kind(w.sector))} !!", 120)
-            w.spawn(.Boss, (w.width - 25) / 2, 0)
-        }
+        if w.foes.is_empty() && w.queue.is_empty() { w.call_boss() }
         return
     }
     let (at, t) = wave_now(w)
@@ -187,6 +221,35 @@ pub fn World.direct(mut w: World) {
         if p != .Lull && p != .Patrol { w.announce(p.name(), 70) }
     }
     run_wave(mut w, at, t)
+}
+
+/// Sends in the sector's boss, armored and with its guns and pods.
+pub fn World.call_boss(mut w: World) {
+    w.boss_called = true
+    w.cue(.Warning, w.width * CELL / 2)
+    w.say("!! ${boss_name(sector_kind(w.sector))} !!", 120)
+    w.spawn(.Boss, (w.width - 25) / 2, 0)
+    let boss = w.foes.len() - 1
+    w.foes[boss].armor = boss_armor(w.sector)
+    w.foes[boss].armor_full = w.foes[boss].armor
+    w.parts = boss_parts(w.sector)
+}
+
+/// What a sector's boss carries: two turrets, from sector 3 a shield pod, and from 6 a plasma pod.
+pub fn boss_parts(sector: u64) -> Vec<BossPart> {
+    let parts = [part(.LeftTurret, 1, 3, sector), part(.RightTurret, 20, 3, sector)]
+    if sector >= 6 {
+        parts.push(part(.ShieldPod, 7, 1, sector))
+        parts.push(part(.PlasmaPod, 14, 1, sector))
+    } else if sector >= 3 {
+        parts.push(part(.ShieldPod, 10, 1, sector))
+    }
+    parts
+}
+
+priv fn part(kind: PartKind, ox: i64, oy: i64, sector: u64) -> BossPart {
+    let hp = part_hp(kind, sector)
+    BossPart { kind, ox, oy, hp, full: hp }
 }
 
 /// Spawns a foe for wave `tag` (0 for none) and returns where it is in the list.
@@ -221,8 +284,12 @@ priv fn World.release(mut w: World) {
     for p in due {
         let at = w.send(p.kind, p.x, p.y, p.wave)
         w.foes[at].loot = p.loot
-        w.foes[at].hold = p.hold
-        w.foes[at].stay = p.stay
+        if p.crystal { w.foes[at].crystallize() }
+        // Without a place of its own, a kind that holds one takes its usual one.
+        if p.stay > 0 {
+            w.foes[at].hold = p.hold
+            w.foes[at].stay = p.stay
+        }
         if p.steer { w.foes[at].dx = p.dx }
         // An announced dart keeps to its mark, unless it was sent to chase.
         if p.kind == .Dart { w.foes[at].straight = !p.steer }
@@ -246,6 +313,7 @@ priv fn World.settle(mut w: World) {
         let points = t.sent * 20 * w.sector
         w.prizes.push(Prize { x: (w.width / 2 - 2) * CELL, y: (w.height / 3) * CELL, points })
         w.earn(points)
+        w.sweeps += 1
         w.cue(.ShieldUp, w.width * CELL / 2)
         w.announce("PERFECT +$points", 70)
         // A cleared swarm leaves something behind.
@@ -272,6 +340,28 @@ priv fn World.pace(w: World, base: u64) -> u64 {
     let shorter = std.num.min(w.sector * 6, base / 2)
     std.num.max((base - shorter) * 80 / std.num.max(w.width.to_u64(), 40), 12)
 }
+
+/// Sends ship `i` of squadron `n` in from a top corner. It dips across the sky and climbs into
+/// line; the first ship takes the far end, so they never cross. Squadrons take turns at the two
+/// sides and at two heights.
+priv fn World.join_squadron(mut w: World, n: u64, i: i64, flip: bool, tag: u64) {
+    let size = squad_size(w.width)
+    let from_right = (n % 2 == 1) != flip
+    let place = if from_right { i } else { size - 1 - i }
+    let apart: i64 = if w.width < 70 { 8 } else { 9 }
+    let left = (w.width - 5 - (size - 1) * apart) / 2
+    let row = 1 + w.height / 8 + (n % 2).to_i64() * 2
+    let late = i.to_u64() * SQUAD_GAP + SQUAD_ENTRY
+    let squad: Squad = if place == size / 2 { .Leader } else if place == 0 || place == size - 1 { .Wing } else { .Escort }
+    // From Cryo Drift on, those that shoot are strikers.
+    let kind: FoeKind = if sector_kind(w.sector) >= 4 && squad != .Escort { .Striker } else { .Scout }
+    let at = w.send(kind, if from_right { w.width - 5 } else { 0 }, 0, tag)
+    w.foes[at].sweep((left + place * apart) * CELL, row * CELL, w.height * CELL / 4, SQUAD_ENTRY, SQUAD_LEAVES - late)
+    w.foes[at].squad = squad
+}
+
+/// Ships in a squadron.
+priv fn squad_size(width: i64) -> i64 { if width < 70 { 3 } else { 5 } }
 
 /// One step of wave `at`, `t` steps in.
 priv fn run_wave(mut w: World, at: u64, t: u64) {
@@ -398,6 +488,16 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
                 for i in -1..=1i64 { let _ = w.send(.Scout, mid + i * 6, -2 * i.abs(), tag) }
             }
         }
+        .Squadron => {
+            // Five ships sweep in one behind another, line up, fire together and leave.
+            let n = t / SQUAD_EVERY
+            let local = t % SQUAD_EVERY
+            let i = (local / SQUAD_GAP).to_i64()
+            // Counted from the squadron's first step, so one is never cut short.
+            if local % SQUAD_GAP != 0 || i >= squad_size(w.width) || n * SQUAD_EVERY + SQUAD_LEAVES > wave.steps { return }
+            if w.foes.len() + 1 > FOE_LIMIT { return }
+            w.join_squadron(n, i, flip, tag)
+        }
         .Pincer => {
             let every: u64 = if looped > 0 { 80 } else { 100 }
             if t % every != 0 || !room || ends_soon { return }
@@ -406,6 +506,54 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
             if (t / every) % 2 == 1 {
                 let x = w.across(1, 2, flip, 3)
                 w.herald(Pending { kind: .Dart, x, at: 0, wave: tag })
+            }
+        }
+        .Belt => {
+            // Rocks down five lanes, two at a time where there is room to slip between them. Every
+            // fourth one has ore in it.
+            let every: u64 = if looped > 0 { 34 } else { 48 }
+            if t % every != 0 || !room || ends_soon { return }
+            let n = t / every
+            for pair in 0..(if w.width >= 80 { 2u64 } else { 1 }) {
+                let lane = BELT_LANES[(n + pair * 2) % 5]
+                let x = std.num.clamp(w.across(lane * 2 + 1, 10, flip, 7) + w.roll(5) - 2, 0, w.width - 7)
+                let drift = w.roll(11) - 5
+                w.herald(Pending { kind: .Rock, x, at: 0, wave: tag, dx: drift, steer: true, crystal: pair == 0 && n % 4 == 2 })
+            }
+        }
+        .Canyon => {
+            // Batteries go by on the canyon's walls, which wind in and out, and strikers sweep
+            // across low between them.
+            let every: u64 = if looped > 0 { 75 } else { 90 }
+            if t % every != 0 || !room || ends_soon { return }
+            let n = t / every
+            let winding: [i64; 4] = [1, 5, 9, 4]
+            let inset = winding[n % 4] * w.width / 60
+            let left = (n % 2 == 0) != flip
+            if n % 3 != 1 || left { let _ = w.send(.Turret, inset, 0, tag) }
+            if n % 3 != 1 || !left { let _ = w.send(.Turret, w.width - 6 - inset, 0, tag) }
+            if n % 2 == 1 {
+                let x = if left { 0 } else { w.width - 6 }
+                w.herald(Pending { kind: .Striker, x, at: 0, wave: tag, hold: w.height / 4 * CELL, stay: 150 })
+            }
+        }
+        .Armada => {
+            if (t != 0 && t != wave.steps / 2) || w.foes.len() + 5 > FOE_LIMIT { return }
+            let second = t > 0
+            let stay = wave.steps / 2 - 60
+            if !second {
+                // Two ships of the line, or one in a narrow sky, behind a flight of scouts.
+                let ships: i64 = if w.width >= 80 { 2 } else { 1 }
+                for i in 0..ships {
+                    let hold = (w.height / 7 + 1 + i * 2) * CELL
+                    w.herald(Pending { kind: .Cruiser, x: w.across(i * 2 + 1, ships * 2, flip, 9), at: 0, wave: tag, hold, stay })
+                }
+                for i in -1..=1i64 { let _ = w.send(.Scout, w.across(1, 2, flip, 5) + i * 7, -2 * i.abs(), tag) }
+            } else {
+                // The flagship brings supplies, with a striker on each side.
+                w.herald(Pending { kind: .Cruiser, x: w.across(1, 2, flip, 9), at: 0, wave: tag, hold: (w.height / 7 + 1) * CELL, stay, loot: true })
+                w.herald(Pending { kind: .Striker, x: 0, at: 0, wave: tag })
+                w.herald(Pending { kind: .Striker, x: w.width - 6, at: 0, wave: tag })
             }
         }
     }
@@ -467,6 +615,32 @@ priv fn World.summon(mut w: World, design: u64, phase: u64) {
                 w.herald(Pending { kind: .Dart, x: w.across(i * 2 + 1, 6, false, 3), at: 0, loot: i == 1 })
             }
         }
+    } else if design == 3 {
+        if phase == 2 {
+            w.herald(Pending { kind: .Turret, x: left, at: 0, loot: true })
+            w.herald(Pending { kind: .Turret, x: right, at: 0 })
+        } else {
+            w.herald(Pending { kind: .Striker, x: left, at: 0, hold: y, stay: 400, loot: true })
+            w.herald(Pending { kind: .Striker, x: right, at: 0, hold: y, stay: 400 })
+        }
+    } else if design == 4 {
+        if phase == 2 {
+            w.herald(Pending { kind: .Rock, x: left, at: 0, dx: 9, steer: true, crystal: true, loot: true })
+            w.herald(Pending { kind: .Rock, x: right, at: 0, dx: -9, steer: true, crystal: true })
+        } else {
+            w.herald(Pending { kind: .Striker, x: left, at: 0, hold: y, stay: 400, loot: true })
+            w.herald(Pending { kind: .Striker, x: right, at: 0, hold: y, stay: 400 })
+        }
+    } else if design == 5 {
+        if phase == 2 {
+            // A cruiser that keeps to one side, out of the line of fire at the boss.
+            w.herald(Pending { kind: .Cruiser, x: left, at: 0, hold: y, stay: 400, steer: true, loot: true })
+            w.herald(Pending { kind: .Turret, x: right, at: 0 })
+        } else {
+            w.herald(Pending { kind: .Striker, x: left, at: 0, hold: y, stay: 400, loot: true })
+            w.herald(Pending { kind: .Striker, x: right, at: 0, hold: y, stay: 400 })
+            w.herald(Pending { kind: .Dart, x: w.width / 2 - 1, at: 0 })
+        }
     } else {
         if phase == 2 {
             w.herald(Pending { kind: .Gunner, x: left, at: 0, hold: y, stay: 500, loot: true })
@@ -509,6 +683,7 @@ pub fn World.boss_fire(mut w: World, f: Foe) {
         return
     }
     let every = (if w.height < 24 { 120 } else { 90 }) - std.num.min(w.sector * 5, 40)
+    w.fire_parts(f, every)
     if f.design == 0 {
         // A fan of shots, wider in each phase.
         if f.age % every == 0 {
@@ -524,6 +699,33 @@ pub fn World.boss_fire(mut w: World, f: Foe) {
             w.foe_shots.push(Shot { x, y, dx, dy: w.foe_shot_speed() })
             if phase >= 2 && f.age % (rate * 2) == 0 { w.foe_shots.push(Shot { x, y, dx: -dx, dy: w.foe_shot_speed() }) }
         }
+    } else if f.design == 3 {
+        // A broadside that rolls along the hull from one wing to the other and back, and a small fan.
+        let beat = f.age % 170
+        if beat % 14 == 0 && beat < 84 {
+            let n = (beat / 14).to_i64()
+            let col = if f.age / 170 % 2 == 0 { 2 + n * 4 } else { 22 - n * 4 }
+            w.foe_shots.push(Shot { x: f.x + col * CELL, y, dx: 0, dy: w.foe_shot_speed() })
+            if phase >= 3 { w.foe_shots.push(Shot { x: f.x + (24 - col) * CELL, y, dx: 0, dy: w.foe_shot_speed() }) }
+        }
+        if beat == 120 { for lean in [-20i64, 0, 20] { w.aim(x, y, lean) } }
+    } else if f.design == 4 {
+        // Shards in threes, each set turned a little from the last, like a snowflake spinning.
+        let rate: u64 = if phase >= 3 { 26 } else { 32 }
+        if f.age % rate == 0 {
+            let turn = (f.age / rate % 7).to_i64() * 5 - 15
+            for lean in [-34i64, 0, 34] { w.foe_shots.push(Shot { x, y, dx: turn + lean, dy: w.foe_shot_speed() }) }
+        }
+    } else if f.design == 5 {
+        // A wide fan from the reactor and four cannons by turns, with a sweeping stream at the end.
+        if f.age % (every * 2) == 0 { for lean in [-44i64, -22, 0, 22, 44] { w.aim(x, y, lean) } }
+        if f.age % (every * 2) == every {
+            for side in [3i64, 9, 15, 21] { w.foe_shots.push(Shot { x: f.x + side * CELL, y: y + CELL, dx: 0, dy: w.foe_shot_speed() }) }
+        }
+        if phase >= 3 && f.age % 16 == 0 {
+            let t = (f.age / 16 % 16).to_i64()
+            w.foe_shots.push(Shot { x, y, dx: ((if t < 8 { t } else { 16 - t }) - 4) * 10, dy: w.foe_shot_speed() })
+        }
     } else {
         // Two side cannons and an aimed burst from the eye; the cannons quicken.
         let cannons: u64 = if phase >= 2 { 40 } else { 50 }
@@ -532,6 +734,28 @@ pub fn World.boss_fire(mut w: World, f: Foe) {
         }
         if f.age % (every * 2) < 24 && f.age % 8 == 0 { w.aim(x, y, 0) }
     }
+}
+
+/// What the boss's live guns and pods add: a pair of shots spreading from each turret, the two
+/// taking turns, and bolts from the plasma pod between the boss's own volleys.
+priv fn World.fire_parts(mut w: World, f: Foe, every: u64) {
+    for i in 0..w.parts.len() {
+        let p = w.parts[i]
+        if !p.alive { continue }
+        let (left, top) = p.place(f)
+        let (x, y) = (left + p.width / 2 * CELL, top + p.height * CELL)
+        match p.kind {
+            .LeftTurret | .RightTurret => if f.age % 120 == (if p.kind == .LeftTurret { 30u64 } else { 90 }) {
+                for lean in [-14i64, 14] { w.foe_shots.push(Shot { x, y, dx: lean, dy: w.foe_shot_speed() }) }
+            }
+            .ShieldPod => {}
+            .PlasmaPod => if f.age % every == every / 2 { w.plasma_burst(x, y) }
+        }
+    }
+}
+
+priv fn World.plasma_burst(mut w: World, x: i64, y: i64) {
+    for lean in [-10i64, 10] { w.aim(x, y, lean) }
 }
 
 /// Whether the next big attack is a curtain: the Warden's in phase 2, every other one in phase 3.
@@ -592,6 +816,12 @@ priv fn World.unleash(mut w: World, f: Foe, x: i64, y: i64) {
     } else {
         for lean in [-64i64, -48, -32, -16, 0, 16, 32, 48, 64] {
             w.foe_shots.push(Shot { x, y, dx: lean, dy: w.foe_shot_speed() })
+        }
+        for i in 0..w.parts.len() {
+            let p = w.parts[i]
+            if !p.alive || p.kind != .PlasmaPod { continue }
+            let (left, top) = p.place(f)
+            w.plasma_burst(left + p.width / 2 * CELL, top + p.height * CELL)
         }
     }
 }

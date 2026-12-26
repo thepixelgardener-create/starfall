@@ -824,8 +824,18 @@ priv fn Scene.place_lamps(mut s: Scene, w: World, l: Lens) {
                 s.canvas.lamp(x - l.scale * 1.7, y - l.scale * 7.4, Rgb { r: 5.0, g: 1.6, b: 0.6 }.times(size))
                 s.canvas.lamp(x + l.scale * 1.7, y - l.scale * 7.4, Rgb { r: 5.0, g: 1.6, b: 0.6 }.times(size))
             }
-            _ => {}
+            .Rock => if f.crystal { s.canvas.lamp(x, y, Rgb { r: 0.4, g: 1.9, b: 2.4 }.times(size)) }
+            .Striker => s.canvas.lamp(x, y - l.scale * 2.4, Rgb { r: 0.3, g: 1.6, b: 2.4 }.times(size))
+            .Cruiser => s.canvas.lamp(x, y + l.scale * 1.6, Rgb { r: 2.6, g: 0.9, b: 0.5 }.times(size * f.charge(w)))
+            .Turret => s.canvas.lamp(x, y + l.scale * 1.8, Rgb { r: 2.2, g: 0.6, b: 0.4 }.times(size * f.charge(w)))
+            .Pebble => {}
         }
+        if f.kind == .Boss { for p in w.parts {
+            if !p.alive { continue }
+            let (left, top) = p.place(f)
+            let (x, y) = l.at(left, top, p.width.to_f32() * 0.5, p.height.to_f32() * 0.5)
+            s.canvas.lamp(x, y, Rgb.hex(p.kind.paint(true).core).times(2.2 * size))
+        } }
     }
     for b in w.blasts {
         if b.delay > 0 || b.kind != .Fire { continue }
@@ -844,10 +854,16 @@ pub fn DropKind.ink(kind: DropKind) -> Rgb {
     }
 }
 
-/// How brightly a gunner's core burns: it builds up before a shot.
-priv fn Foe.charge(f: Foe, w: World) -> f32 {
-    let at = f.age % gunner_reload(w.sector)
-    if at > 12 && at <= 40 { 1.0 + (at - 12).to_f32() * 0.11 } else { 1.0 }
+/// How brightly a foe's guns burn: it builds up before a shot.
+priv fn Foe.charge(f: Foe, w: World) -> f32 { 1.0 + f.windup(w.sector).to_f32() * 0.13 }
+
+/// The colour a boss's model is lit in, for those that share a hull.
+pub fn boss_tint(design: u64) -> Rgb {
+    match design {
+        4 => Rgb { r: 0.62, g: 1.15, b: 1.6 }
+        5 => Rgb { r: 1.75, g: 0.62, b: 0.5 }
+        _ => Rgb { r: 1.0, g: 1.0, b: 1.0 }
+    }
 }
 
 /// A tongue of flame from an engine, `way` down the screen or, at -1, up.
@@ -893,7 +909,9 @@ priv fn Scene.draw_foe(mut s: Scene, f: Foe, w: World, l: Lens) {
             let id = f.home.to_u64() / 7
             let spin = 0.012 + (id % 5).to_f32() * 0.006
             let size: f32 = if f.kind == .Rock { 1.08 } else { 0.42 }
-            s.canvas.model(s.models.rocks[id % 4], Pose { scale: l.scale * size, yaw: age * spin * 0.6, pitch: age * spin, roll: age * spin * 1.3 + units(f.home), ..pose })
+            let size: f32 = if f.crystal { 0.92 } else { size }
+            let model: view Model = if f.crystal { s.models.crystal_rock } else { s.models.rocks[id % 4] }
+            s.canvas.model(model, Pose { scale: l.scale * size, yaw: age * spin * 0.6, pitch: age * spin, roll: age * spin * 1.3 + units(f.home), ..pose })
         }
         .Boss => {
             let sway = std.f32.sin(age * 0.025) * 0.16 + f.dx.to_f32() * 0.004
@@ -903,7 +921,79 @@ priv fn Scene.draw_foe(mut s: Scene, f: Foe, w: World, l: Lens) {
                 s.flame(x + side * l.scale, y - l.scale * 6.4, -1.0, l.scale * 3.4, l.scale * 0.8, Rgb { r: 1.7, g: 0.6, b: 0.2 }, f.age)
             }
             let yaw: f32 = if f.design == 2 { std.f32.sin(age * 0.02) * 0.06 } else { 0.0 }
-            s.canvas.model(s.models.bosses[f.design], Pose { roll: sway, pitch: 0.14, yaw, white: hurt, pulse, ..pose })
+            s.canvas.model(s.models.bosses[boss_hull(f.design)], Pose { roll: sway, pitch: 0.14, yaw, white: hurt, pulse, tint: boss_tint(f.design), ..pose })
+            for i in 0..w.parts.len() { s.draw_part(w.parts[i], f, l) }
+        }
+        .Striker => {
+            for side in [-0.68f32, 0.68] {
+                s.flame(x + side * l.scale, y - l.scale * 2.2, -1.0, l.scale * 2.8, l.scale * 0.32, Rgb { r: 0.2, g: 1.0, b: 1.8 }, f.age)
+            }
+            s.canvas.model(s.models.striker, Pose { roll: f.dx.to_f32() / CELL.to_f32() * 1.1, pitch: 0.12, pulse: f.charge(w), ..pose })
+        }
+        .Cruiser => {
+            for side in [-2.35f32, 2.35] {
+                s.flame(x + side * l.scale, y - l.scale * 3.4, -1.0, l.scale * 2.2, l.scale * 0.5, Rgb { r: 1.7, g: 0.7, b: 0.2 }, f.age)
+            }
+            s.canvas.model(s.models.cruiser, Pose { roll: std.f32.sin(age * 0.02) * 0.12, pitch: 0.1, pulse: f.charge(w), ..pose })
+        }
+        // Bolted to the ground, so it neither sways nor burns.
+        .Turret => s.canvas.model(s.models.turret, Pose { scale: l.scale * 0.95, pulse: f.charge(w), ..pose })
+    }
+}
+
+/// A gun or pod on top of a boss, or its scorched and sparking stump.
+priv fn Scene.draw_part(mut s: Scene, p: BossPart, boss: Foe, l: Lens) {
+    let (left, top) = p.place(boss)
+    let (x, y) = l.at(left, top, p.width.to_f32() * 0.5, p.height.to_f32() * 0.5)
+    s.clear_depth(x, y, l.scale * 3.4)
+    let beat = std.f32.sin(boss.age.to_f32() * 0.14)
+    let model: view Model = if p.kind.is_pod() { s.models.boss_shield } else { s.models.boss_turret }
+    if !p.alive {
+        s.canvas.model(model, Pose { x, y, scale: l.scale * 0.72, roll: 0.35, pulse: 0.05, tint: Rgb { r: 0.16, g: 0.13, b: 0.13 } })
+        s.canvas.glow(x, y, l.scale * 1.6, Rgb { r: 1.3, g: 0.4, b: 0.1 }.times(0.5 + 0.5 * beat * beat))
+        return
+    }
+    let tint = if p.kind == .PlasmaPod { Rgb { r: 2.6, g: 0.42, b: 1.25 } } else { Rgb { r: 1.0, g: 1.0, b: 1.0 } }
+    s.canvas.model(model, Pose { x, y, scale: l.scale * 0.95, pulse: 1.0 + 0.3 * beat, white: p.hurt.to_f32() * 0.12, tint })
+}
+
+/// Forgets how high the hull around a pixel is, so what is drawn there next stands on top of it.
+priv fn Scene.clear_depth(mut s: Scene, x: f32, y: f32, radius: f32) {
+    let under: f32 = -1000.0
+    let x1 = std.num.min((x + radius).to_i64(), s.canvas.width - 1)
+    let y1 = std.num.min((y + radius).to_i64(), s.canvas.height - 1)
+    for py in std.num.max((y - radius).to_i64(), 0)..=y1 {
+        for px in std.num.max((x - radius).to_i64(), 0)..=x1 {
+            let cell = ((py >> 2) * s.canvas.cols + (px >> 1)).to_u64()
+            let at = (cell << 5) | (((py & 3) << 1) | (px & 1)).to_u64()
+            if s.canvas.busy[cell] == s.canvas.gen && s.canvas.px[at + 24] > under { s.canvas.px[at + 24] = under }
+        }
+    }
+}
+
+/// The surface of a planet: canyon walls down both sides, lit along their rims, going by at the
+/// speed of the turrets that stand on them.
+priv fn Scene.draw_canyon(mut s: Scene, w: World, l: Lens) {
+    let ground = (w.sky / SKY_SPEED * TERRAIN_SPEED).to_f32() / CELL.to_f32()
+    let width = w.width.to_f32()
+    for y in 0..s.canvas.height {
+        let along = (y.to_f32() - l.y) / (2.0 * l.scale) - ground
+        let row = along.floor()
+        let at = std.f32.rem_euclid(row, 4096.0).to_i64()
+        for side in [0u64, 1] {
+            let near = canyon_wall(w.seed, side, at).to_f32()
+            let far = canyon_wall(w.seed, side, (at + 1) % 4096).to_f32()
+            let reach = near + (far - near) * (along - row) + 1.0
+            let rough = cloud(s.noise.view_of(), side.to_f32() * 90.0 + 3.0, std.f32.rem_euclid(along, 256.0) * 9.0)
+            let deep = ((reach + rough * 1.6) * l.scale).to_i64()
+            let from = if side == 0 { l.x.to_i64() } else { (l.x + width * l.scale).to_i64() - 1 }
+            for i in 0..deep {
+                let left = (deep - i).to_f32() / l.scale
+                let grain = cloud(s.noise.view_of(), i.to_f32() / l.scale * 14.0 + side.to_f32() * 40.0, std.f32.rem_euclid(along, 256.0) * 14.0)
+                let rim = if left < 0.6 { 0.34 } else { 0.0 }
+                let k = 0.035 + grain * 0.16 + rim
+                s.canvas.paint(if side == 0 { from + i } else { from - i }, y, -80000.0, Rgb { r: 0.95 * k, g: 0.5 * k, b: 0.27 * k })
+            }
         }
     }
 }
@@ -1174,7 +1264,7 @@ pub fn Scene.draw(mut s: Scene, w: World, cols: i64, rows: i64, f: Frame, show_t
     if clock % 2 == 0 || view != s.painted { s.draw_nebula(w, l) }
     s.painted = view
     s.draw_stars(w, l)
-    s.draw_planet(w, l, if show_title { 0.12 } else { 0.5 })
+    if is_surface(w.sector) && !show_title { s.draw_canyon(w, l) } else { s.draw_planet(w, l, if show_title { 0.12 } else { 0.5 }) }
     s.draw_walls(w, f, l)
     if show_title {
         let time = clock.to_f32() / 60.0

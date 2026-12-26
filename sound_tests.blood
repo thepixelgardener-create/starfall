@@ -100,6 +100,18 @@ test "the control packet preserves score, cue identity and stereo position" {
     assert (events[0].pan + 0.66).abs() < 0.005 && (events[1].pan - 0.45).abs() < 0.005
 }
 
+test "flight control packets round-trip all six sectors and wrap on the next circuit" {
+    let b = std.bytes.Bytes.new()
+    let events: Vec<SoundEvent> = []
+    for sector in 1..7u64 {
+        for n in [sector, sector + 6] {
+            encode_tick(mut b, ScoreState { theme: .Flight, sector: n }, [])
+            let out = decode_tick(b.view_of(), mut events)
+            assert out.theme == .Flight && out.sector == sector && events.is_empty()
+        }
+    }
+}
+
 test "a missing heartbeat fades to silence, and the next tick brings the music back" {
     let m = Mixer.new()
     let b = std.bytes.Bytes.new()
@@ -179,11 +191,15 @@ test "all themes and sectors pass offline mix QA, contrast cleanly, and escalate
     let title = audio.analyze_qa(render_score_offline(ScoreState { theme: .Title, sector: 1, build: 0 }, one_bar), -14.0, 5.0, -2.0)
     let s1_b0 = audio.analyze_qa(render_score_offline(ScoreState { theme: .Flight, sector: 1, build: 0 }, one_bar), -14.0, 5.0, -2.0)
     let s1_b2 = audio.analyze_qa(render_score_offline(ScoreState { theme: .Flight, sector: 1, build: 2 }, one_bar), -14.0, 5.0, -2.0)
+    let s1 = audio.analyze_qa(render_score_offline(ScoreState { theme: .Flight, sector: 1, build: 1 }, one_bar), -14.0, 5.0, -2.0)
     let s2 = audio.analyze_qa(render_score_offline(ScoreState { theme: .Flight, sector: 2, build: 1 }, one_bar), -14.0, 5.0, -2.0)
     let s3 = audio.analyze_qa(render_score_offline(ScoreState { theme: .Flight, sector: 3, build: 1 }, one_bar), -14.0, 5.0, -2.0)
+    let s4 = audio.analyze_qa(render_score_offline(ScoreState { theme: .Flight, sector: 4, build: 1 }, one_bar), -14.0, 5.0, -2.0)
+    let s5 = audio.analyze_qa(render_score_offline(ScoreState { theme: .Flight, sector: 5, build: 1 }, one_bar), -14.0, 5.0, -2.0)
+    let s6 = audio.analyze_qa(render_score_offline(ScoreState { theme: .Flight, sector: 6, build: 1 }, one_bar), -14.0, 5.0, -2.0)
     let boss = audio.analyze_qa(render_score_offline(ScoreState { theme: .Boss, sector: 1, build: 2 }, one_bar), -14.0, 5.0, -2.0)
 
-    let all: [audio.QaReport; 6] = [title, s1_b0, s1_b2, s2, s3, boss]
+    let all: [audio.QaReport; 10] = [title, s1_b0, s1, s1_b2, s2, s3, s4, s5, s6, boss]
     for qa in all {
         assert qa.passed
         assert qa.clipped_samples == 0
@@ -203,6 +219,14 @@ test "all themes and sectors pass offline mix QA, contrast cleanly, and escalate
     // Sectors 1, 2, 3 produce distinct spectral signatures
     assert (s1_b0.low_db - s3.low_db).abs() > 0.3 || (s1_b0.mid_db - s2.mid_db).abs() > 0.2
     assert (s2.sub_db - s3.sub_db).abs() > 0.3 || (s2.stereo_correlation - s3.stereo_correlation).abs() > 0.02
+    // Catch a fallback to any earlier flight route at the same build.
+    let sectors = [s1, s2, s3, s4, s5, s6]
+    for i in 3..6u64 {
+        for j in 0..i {
+            assert (sectors[i].low_db - sectors[j].low_db).abs() > 0.2
+                || (sectors[i].high_db - sectors[j].high_db).abs() > 0.2
+        }
+    }
 }
 
 test "all 19 SFX cues are click-free, bounded, panned, and gunfire stays restrained" {
@@ -294,4 +318,149 @@ test "independent music and effect volume controls clamp and silence either bus"
     assert peak16(b) > 100
     fx.render(ScoreState { theme: .End, effects_volume: 0 }, [SoundEvent { cue: .Bomb, pan: 0.0 }], mut b)
     assert peak16(b) == 0
+}
+
+priv const BAR_FRAMES: u64 = 16 * PULSE * 2
+
+priv fn check_loop(buf: audio.Buffer, bars: u64, effects_only: bool = false) needs { std.sys.Stdio } {
+    let qa = audio.analyze_qa(buf, if effects_only { -18.0 } else { -14.0 }, 3.0, -2.0)
+    let critic = audio.analyze_critic(buf, BAR_FRAMES)
+    std.sys.Stdio.eprintln(qa.to_table())
+    std.sys.Stdio.eprintln(critic.to_json())
+    assert qa.passed && qa.click_count == 0 && qa.clipped_samples == 0
+    assert qa.true_peak_dbtp <= -2.0 && qa.dc_offset < 0.002
+    assert qa.sub_side_db < qa.sub_db - 14.0
+    assert critic.bars == bars
+    let movement = critic.bar_env_corr ?? 1.0
+    if effects_only {
+        // Unmetered impacts can be unrelated across bars and have larger
+        // changes in sub energy. Their attacks must still survive the bus.
+        assert critic.sharp_transients >= 3
+        assert critic.sub_spread_db < 10.0 && movement.abs() < 0.65
+    } else {
+        assert critic.sub_spread_db < 6.0
+        assert movement > 0.2 && movement < 0.75
+    }
+}
+
+priv fn check_score_loop(state: ScoreState) needs { std.sys.Stdio } {
+    // Include a beat across the actual live wrap, keeping delay and reverb
+    // running. The critic uses whole bars for the 20–50 Hz comparison.
+    let buf = render_score_offline(state, BAR_FRAMES * 16 + BAR_FRAMES / 4)
+    check_loop(buf, 16)
+    for bar in 1..17u64 {
+        let start = bar * BAR_FRAMES * 2
+        for ch in 0..2u64 {
+            assert (buf.samples[start + ch] - buf.samples[start + ch - 2]).abs() < 0.15
+        }
+    }
+}
+
+test "audio critic covers the full Title loop and live wrap" {
+    provide { std.sys.SystemStdio } { check_score_loop(ScoreState { theme: .Title }) }
+}
+
+test "audio critic covers the full Ember Reach loop and live wrap" {
+    provide { std.sys.SystemStdio } { check_score_loop(ScoreState { theme: .Flight, sector: 1, build: 0 }) }
+}
+
+test "audio critic covers the full Shard Belt loop and live wrap" {
+    provide { std.sys.SystemStdio } { check_score_loop(ScoreState { theme: .Flight, sector: 2, build: 1 }) }
+}
+
+test "audio critic covers the full Iron Veil loop and live wrap" {
+    provide { std.sys.SystemStdio } { check_score_loop(ScoreState { theme: .Flight, sector: 3, build: 2 }) }
+}
+
+test "audio critic covers the full Canyon Run loop and live wrap" {
+    provide { std.sys.SystemStdio } { check_score_loop(ScoreState { theme: .Flight, sector: 4, build: 1 }) }
+}
+
+test "audio critic covers the full Aurora Pulse loop and live wrap" {
+    provide { std.sys.SystemStdio } { check_score_loop(ScoreState { theme: .Flight, sector: 5, build: 0 }) }
+}
+
+test "audio critic covers the full Singularity loop and live wrap" {
+    provide { std.sys.SystemStdio } { check_score_loop(ScoreState { theme: .Flight, sector: 6, build: 2 }) }
+}
+
+test "audio critic covers the full Boss loop and live wrap" {
+    provide { std.sys.SystemStdio } { check_score_loop(ScoreState { theme: .Boss, build: 2 }) }
+}
+
+priv fn combat_burst(mode: SoundMode) -> audio.Buffer {
+    let m = Mixer.new()
+    let buf = audio.Buffer.silent(audio.SR, 4 * BAR_FRAMES)
+    let bytes = std.bytes.Bytes.with_capacity(3200)
+    let events: Vec<SoundEvent> = []
+    let offset: u64 = 0
+    let tick: u64 = 0
+    while offset < buf.frames() {
+        let n = std.num.min(800u64, buf.frames() - offset)
+        events.clear()
+        if tick == 0 { events.push(SoundEvent { cue: .Warning, pan: 0.0 }) }
+        if tick < 330 {
+            if tick % 7 == 0 { events.push(SoundEvent { cue: .Gun, pan: -0.2 }) }
+            if tick % 9 == 0 { events.push(SoundEvent { cue: .Enemy, pan: 0.55 }) }
+            if tick % 17 == 1 { events.push(SoundEvent { cue: .Hit, pan: -0.3 }) }
+            if tick % 29 == 5 { events.push(SoundEvent { cue: .BossHit, pan: 0.35 }) }
+            if tick % 55 == 13 { events.push(SoundEvent { cue: .Medium, pan: -0.48 }) }
+        }
+        if tick == 69 { events.push(SoundEvent { cue: .Shield, pan: 0.55 }) }
+        if tick == 98 { events.push(SoundEvent { cue: .GunUp, pan: 0.25 }) }
+        if tick == 148 { events.push(SoundEvent { cue: .Bomb, pan: 0.42 }) }
+        if tick == 173 { events.push(SoundEvent { cue: .ShieldUp, pan: -0.15 }) }
+        if tick == 226 { events.push(SoundEvent { cue: .BombUp, pan: 0.15 }) }
+        if tick == 269 { events.push(SoundEvent { cue: .Extra, pan: 0.25 }) }
+        if tick == 330 {
+            events.push(SoundEvent { cue: .Breakup, pan: -0.6 })
+            events.push(SoundEvent { cue: .Sector, pan: 0.0 })
+            events.push(SoundEvent { cue: .Bomb, pan: 0.45 })
+        }
+        let state = if tick < 330 { ScoreState { theme: .Boss, build: 2, mode } }
+            else { ScoreState { theme: .Flight, sector: 2, mode } }
+        m.render(state, events.view_of(), mut bytes, n)
+        unpack_to_buf(bytes, mut buf, offset, n)
+        offset += n
+        tick += 1
+    }
+    assert !m.sfx.cinema.active
+    buf
+}
+
+test "audio critic covers boss combat, a simultaneous bomb kill and sector arrival" {
+    provide { std.sys.SystemStdio } {
+        check_loop(combat_burst(.All), 4)
+        check_loop(combat_burst(.Effects), 4, true)
+    }
+}
+
+test "effects, pause and suspension put the score to sleep after fade-out" {
+    let m = Mixer.new()
+    let bytes = std.bytes.Bytes.with_capacity(3200)
+    for i in 0..3u64 {
+        let state = if i == 0 { ScoreState { mode: .Effects } } else { ScoreState { paused: i == 1 } }
+        m.render(ScoreState {}, [], mut bytes)
+        assert peak16(bytes) > 20
+        for _ in 0..3 { m.render(state, [], mut bytes, 800, i == 2) }
+        let rem = m.remaining
+        for _ in 0..10 { m.render(state, [], mut bytes, 800, i == 2) }
+        assert m.music_gain == 0.0 && m.remaining == rem && peak16(bytes) == 0
+    }
+}
+
+test "a seeded passing bolt moves toward centre as its pitch drops" {
+    let m = Mixer.new()
+    let twin = Mixer.new()
+    let first = SoundEvent { cue: .Enemy, pan: -0.65 }
+    m.trigger(first)
+    twin.trigger(first)
+    let v = m.sfx.voices[0]
+    assert v.freq == twin.sfx.voices[0].freq && v.freq > v.freq_end
+    assert v.travel_l < 0.0 && v.travel_r > 0.0
+    m.trigger(first)
+    assert m.sfx.voices[1].freq != v.freq
+    let (near_l, near_r) = channel_rms(render_cue_offline(.Enemy, -0.65, 480))
+    let (all_l, all_r) = channel_rms(render_cue_offline(.Enemy, -0.65, 4800))
+    assert near_l / near_r > all_l / all_r && all_l > all_r
 }

@@ -11,6 +11,7 @@ pub struct NativeInput { key: i32 = 0, down: i32 = 0, x: i32 = 0, y: i32 = 0 }
 pub struct VideoFrame {
     width: i32, height: i32, phase: i32, sector: i32, score: i32, best: i32, lives: i32, shield: i32, gun: i32, bombs: i32,
     sound: i32, sound_notice: i32, notice: i32, boss: i32, step: i32, ready: i32, music: i32, effects: i32, mix: i32,
+    combo: i32 = 1, boss_armor: i32 = 0, boss_parts: i32 = 0, medals: i32 = 0, best_sector: i32 = 0,
     time: f32, progress: f32, warp: f32, flash: f32, shake: f32, pan: f32, damage: f32,
 }
 
@@ -44,6 +45,8 @@ pub extern service Video {
     fn frame(mut data: VideoFrame, objects: [Instance], particles: [Particle], behind: u64,
         markers: [Marker], sector: [u8], wave: [u8], notice: [u8]) -> i32 = "sf_frame";
     fn capture() -> i32 = "sf_capture";
+    fn set_display(style: i32, density: i32) = "sf_set_display";
+    fn get_display(mut style: i32, mut density: i32) = "sf_get_display";
 }
 
 /// Only on startup. GPU vertex buffers are reused throughout the run.
@@ -69,6 +72,13 @@ priv fn geometry() needs { Video } {
     for i in 0..4u64 { upload(5 + i.to_i32(), m.rocks[i]) }
     for i in 0..3u64 { upload(9 + i.to_i32(), m.bosses[i]) }
     upload(12, m.crystal)
+    upload(13, m.striker)
+    upload(14, m.cruiser)
+    upload(15, m.turret)
+    upload(16, m.bosses[3])
+    upload(17, m.boss_turret)
+    upload(18, m.boss_shield)
+    upload(19, m.crystal_rock)
     let glyphs = Glyphs.new()
     glyphs.ensure_built()
     Video.strokes(glyphs.known.view_of())
@@ -176,11 +186,79 @@ priv fn Flight.enemy(mut f: Flight, foe: Foe, lag: f32, level: u64) {
             let id = foe.home.to_u64() / 7
             let spin = age * (0.012 + (id % 5).to_f32() * 0.006)
             let scale: f32 = if foe.kind == .Rock { 1.08 } else { 0.46 }
-            f.objects.push(Instance { mesh: 5.0 + (id % 4).to_f32(), scale, yaw: spin * 0.6, pitch: spin, roll: spin * 1.3, ..o })
+            if foe.crystal {
+                f.fx(8.0, x, y, 4.2, 4.2, 0x56F2FF, 0.72 + 0.28 * std.f32.sin(age * 0.14))
+            }
+            f.objects.push(Instance { mesh: if foe.crystal { 19.0 } else { 5.0 + (id % 4).to_f32() }, scale, yaw: spin * 0.6, pitch: spin, roll: spin * 1.3, ..o })
         }
         .Boss => {
             let roll = std.f32.sin(age * 0.025) * 0.157
-            f.objects.push(Instance { mesh: 9.0 + foe.design.to_f32(), pitch: 0.08, roll, hit: o.hit * 0.15, glow: 1.25 + 0.58 * std.f32.sin(age * 0.12), ..o })
+            let mesh: f32 = if boss_hull(foe.design) == 3 { 16.0 } else { 9.0 + foe.design.to_f32() }
+            let tint = boss_tint(foe.design)
+            f.objects.push(Instance { mesh, pitch: 0.08, roll, hit: o.hit * 0.15, glow: 1.25 + 0.58 * std.f32.sin(age * 0.12), r: tint.r, g: tint.g, b: tint.b, ..o })
+        }
+        .Striker => {
+            for s in [-0.68f32, 0.68] {
+                f.fx(1.0, x + s, y - 2.9, 0.58, 1.65, 0x48D4FF, 1.9, 3.14159)
+            }
+            f.objects.push(Instance { mesh: 13.0, roll: units(foe.dx) * 0.85, ..o })
+        }
+        .Cruiser => {
+            let charge = foe.windup(level).to_f32() / WINDUP.to_f32()
+            for s in [-2.35f32, 2.35] {
+                f.fx(1.0, x + s, y - 4.0, 0.92, 1.75, 0xFF9040, 1.7, 3.14159)
+            }
+            if charge > 0.05 {
+                f.fx(7.0, x, y + 2.8, 3.2, 2.0, 0xFF3A52, charge * 3.1)
+            }
+            f.objects.push(Instance { mesh: 14.0, glow: 1.0 + charge, roll: std.f32.sin(age * 0.03) * 0.12, ..o })
+        }
+        .Turret => {
+            let charge = foe.windup(level).to_f32() / WINDUP.to_f32()
+            if charge > 0.05 {
+                f.fx(7.0, x, y + 2.6, 2.6, 1.8, 0xFF5238, charge * 2.9)
+            }
+            f.objects.push(Instance { mesh: 15.0, glow: 1.0 + charge, ..o })
+        }
+    }
+}
+
+priv fn Flight.boss_parts(mut f: Flight, w: World, lag: f32, t: f32) {
+    let .Some(bi) = w.boss_index() else { return }
+    let boss = w.foes[bi]
+    let age = boss.age.to_f32() - lag
+    let sway = std.f32.sin(age * 0.025) * 0.157
+    for p in w.parts {
+        let (lx, ly) = p.place(boss)
+        let px = units(lx) + p.width.to_f32() * 0.5 - units(boss.dx) * lag
+        let py = (units(ly) - units(boss.dy) * lag) * 2.0 + p.height.to_f32()
+        if p.alive {
+            let mesh: f32 = if p.kind.is_pod() { 18.0 } else { 17.0 }
+            let tint = match p.kind {
+                .LeftTurret | .RightTurret => Rgb { r: 1.18, g: 0.92, b: 0.85 }
+                .ShieldPod => Rgb { r: 0.72, g: 1.25, b: 1.45 }
+                .PlasmaPod => Rgb { r: 1.45, g: 0.72, b: 1.25 }
+            }
+            let glow_col: u32 = match p.kind {
+                .LeftTurret | .RightTurret => 0xFF7244
+                .ShieldPod => 0x44E4FF
+                .PlasmaPod => 0xFF4AD8
+            }
+            if p.kind == .ShieldPod {
+                f.fx(4.0, px, py, 3.6, 3.6, 0x44E4FF, 0.55 + 0.18 * std.f32.sin(t * 9.0))
+            } else {
+                f.fx(0.0, px, py, 3.0, 3.0, glow_col, 0.65 + 0.2 * std.f32.sin(t * 7.5))
+            }
+            f.objects.push(Instance {
+                mesh, x: px, y: py, scale: 0.95, pitch: 0.08, roll: sway,
+                hit: p.hurt.to_f32() * 0.22, glow: 1.4 + 0.35 * std.f32.sin(t * 8.0),
+                r: tint.r, g: tint.g, b: tint.b,
+            })
+        } else {
+            // Destroyed hardpoint vents flickering battle-damage sparks and smoke.
+            let flick = 0.55 + 0.45 * std.f32.sin(t * 23.0 + p.ox.to_f32())
+            f.fx(6.0, px, py, 1.9, 1.9, 0xFF6424, flick * 0.95, 0.0, 0.45, p.ox.to_f32())
+            f.fx(0.0, px, py, 2.3, 2.3, 0xFF3A18, flick * 0.48)
         }
     }
 }
@@ -205,6 +283,7 @@ pub fn Flight.battle(mut f: Flight, w: World, lag: f32, t: f32) {
             f.fx(7.0, units(foe.x) + 12.5, units(foe.y) * 2.0 + 13.0, 13.0, 4.0, 0xFF155A, gain * 4.5)
         }
     }
+    f.boss_parts(w, lag, t)
     let x = units(w.ship_x) + 2.5 + units(f.old_x - w.ship_x) * lag
     let y = units(w.ship_y) * 2.0 + 3.0 + units(f.old_y - w.ship_y) * 2.0 * lag
     if !w.is_over() {
@@ -270,7 +349,7 @@ pub fn Flight.battle(mut f: Flight, w: World, lag: f32, t: f32) {
     }
 }
 
-priv fn Flight.render(mut f: Flight, g: Game, alpha: f32) -> bool needs { Video } {
+priv fn Flight.render(mut f: Flight, g: Game, p: Profile, alpha: f32) -> bool needs { Video } {
     let w: view World = g.world
     let phase: i32 = match g.phase { .Title => 0, .Playing => 1, .Paused => 2, .Over => 3 }
     let frac = if g.phase == .Paused { 1.0 } else { alpha }
@@ -280,7 +359,15 @@ priv fn Flight.render(mut f: Flight, g: Game, alpha: f32) -> bool needs { Video 
     f.markers.clear()
     if g.phase == .Title { f.title(w.width.to_f32(), time) } else { f.battle(w, 1.0 - frac, time) }
     let progress = std.f32.min(w.sector_step.to_f32() / SECTOR_STEPS.to_f32(), 1.0)
-    for foe in w.foes { if foe.kind == .Boss { progress = foe.hp.to_f32() / foe.full.to_f32() } }
+    let boss_armor: i32 = 0
+    for foe in w.foes {
+        if foe.kind == .Boss {
+            progress = foe.hp.to_f32() / foe.full.to_f32()
+            if foe.armor_full > 0 && foe.armor > 0 {
+                boss_armor = (foe.armor * 1000 / foe.armor_full).to_i32()
+            }
+        }
+    }
     let data = VideoFrame {
         width: w.width.to_i32(), height: w.height.to_i32(), phase, sector: w.sector.to_i32(),
         score: w.score.to_i32(), best: g.best.to_i32(), lives: w.lives.to_i32(), shield: w.shield.to_i32(), gun: w.gun.to_i32(), bombs: w.bombs.to_i32(),
@@ -288,19 +375,36 @@ priv fn Flight.render(mut f: Flight, g: Game, alpha: f32) -> bool needs { Video 
         sound: match g.sound { .All => 0, .Effects => 1, .Silent => 2 },
         sound_notice: if g.clock < g.sound_until { 1 } else { 0 },
         notice: w.notice_left.to_i32(), boss: if w.boss_called { 1 } else { 0 }, step: w.step.to_i32(),
-        ready: if w.sparks.is_empty() { 1 } else { 0 }, time, progress,
+        ready: if w.sparks.is_empty() { 1 } else { 0 },
+        combo: w.multiplier().to_i32(), boss_armor, boss_parts: w.live_parts().to_i32(),
+        medals: p.earned().len().to_i32(), best_sector: p.best_sector.to_i32(),
+        time, progress,
         warp: w.warp.to_f32() * 0.01, flash: w.flash.to_f32() / 14.0, shake: w.shake.to_f32() * 0.011,
         pan: units(w.ship_x) / w.width.to_f32() - 0.5, damage: f.damage,
     }
     Video.frame(mut data, f.objects.view_of(), f.particles.view_of(), f.behind, f.markers.view_of(), sector_name(w.sector), wave_name(w), w.notice) == 1
 }
 
+priv fn persist_profile(mut g: Game, mut prof: Profile, path: str, silent: bool) needs { Video, std.sys.Fs } {
+    if path.is_empty() { return }
+    let style: i32 = g.view_style
+    let density: i32 = g.density
+    Video.get_display(mut style, mut density)
+    g.view_style = style
+    g.density = density
+    let saved_mode = prof.sound_mode
+    g.sync_profile(mut prof)
+    if silent { prof.sound_mode = saved_mode }
+    let _ = save_profile(path, prof)
+}
+
 /// Keep 60 Hz simulation independent of 60/75/144 Hz presentation. Discard
 /// long stalls, e.g. sleep, instead of simulating through unseen hazards.
-priv fn fly(mut g: Game, mut player: Player) -> u8 needs { Video, AudioSys, std.sys.Clock } {
+priv fn fly(mut g: Game, mut prof: Profile, path: str, silent: bool, mut player: Player) -> u8 needs { Video, AudioSys, std.sys.Clock, std.sys.Fs } {
     let f = Flight {}
     let previous = std.sys.Clock.now()
     let accumulator: u64 = 0
+    let recorded = false
     loop {
         if g.phase == .Title {
             let width = Video.width().to_i64()
@@ -309,7 +413,10 @@ priv fn fly(mut g: Game, mut player: Player) -> u8 needs { Video, AudioSys, std.
         let ev = NativeInput {}
         while Video.poll(mut ev) != 0 {
             let phase = g.phase
-            if !g.native(ev) { return 0 }
+            if !g.native(ev) {
+                persist_profile(mut g, mut prof, path, silent)
+                return 0
+            }
             if g.phase == .Playing && phase != .Playing {
                 if phase == .Over {
                     let width = Video.width().to_i64()
@@ -318,9 +425,13 @@ priv fn fly(mut g: Game, mut player: Player) -> u8 needs { Video, AudioSys, std.
                         g.world.ship_cue(.Launch)
                     }
                 }
+                if phase != .Paused {
+                    f.bank = 0.0
+                    f.damage = 0.0
+                    recorded = false
+                }
                 f.old_x = g.world.ship_x
                 f.old_y = g.world.ship_y
-                if phase != .Paused { f.bank = 0.0; f.damage = 0.0 }
             }
         }
         let now = std.sys.Clock.now()
@@ -328,11 +439,21 @@ priv fn fly(mut g: Game, mut player: Player) -> u8 needs { Video, AudioSys, std.
         previous = now
         accumulator += if elapsed > FRAME_NS * 6 { FRAME_NS } else { elapsed }
         while accumulator >= FRAME_NS {
+            let was = g.phase
             f.tick(mut g)
+            if was == .Playing && g.phase == .Over && !recorded {
+                recorded = true
+                let fresh = prof.record(g.world)
+                if !fresh.is_empty() { g.world.say("MEDAL: ${fresh[0]}", 150) }
+                persist_profile(mut g, mut prof, path, silent)
+            }
             player.pump(mut g)
             accumulator -= FRAME_NS
         }
-        if !f.render(g, accumulator.to_f32() / FRAME_NS.to_f32()) { return 1 }
+        if !f.render(g, prof, accumulator.to_f32() / FRAME_NS.to_f32()) {
+            persist_profile(mut g, mut prof, path, silent)
+            return 1
+        }
     }
 }
 
@@ -341,9 +462,10 @@ priv fn benchmark(mut g: Game) -> u8 needs { Video, std.sys.Clock, std.sys.Env, 
     let start = std.num.parse_u64(std.sys.Env.var("STARFALL_STEP") ?? "480") ?? 480
     let count = std.num.clamp(std.num.parse_u64(std.sys.Env.var("STARFALL_FRAMES") ?? "240") ?? 240, 1, 10000)
     let f = Flight {}
+    let prof = Profile {}
     if start > 0 {
         let _ = g.native(NativeInput { key: 32, down: 1 })
-        g.world.sector = std.num.clamp(std.num.parse_u64(std.sys.Env.var("STARFALL_SECTOR") ?? "1") ?? 1, 1, 9)
+        g.world.sector = std.num.clamp(std.num.parse_u64(std.sys.Env.var("STARFALL_SECTOR") ?? "1") ?? 1, 1, 12)
     }
     g.world.lay_out()
     g.world.say(sector_name(g.world.sector), 110)
@@ -352,7 +474,7 @@ priv fn benchmark(mut g: Game) -> u8 needs { Video, std.sys.Clock, std.sys.Env, 
         f.tick(mut g)
         g.world.sounds.clear()
     }
-    if !f.render(g, 1.0) { return 1 }
+    if !f.render(g, prof, 1.0) { return 1 }
     let then = std.sys.Clock.now()
     for i in 0..count {
         if g.phase == .Playing {
@@ -361,14 +483,14 @@ priv fn benchmark(mut g: Game) -> u8 needs { Video, std.sys.Clock, std.sys.Env, 
         }
         f.tick(mut g)
         g.world.sounds.clear()
-        if !f.render(g, 1.0) { return 1 }
+        if !f.render(g, prof, 1.0) { return 1 }
     }
     let us = (std.sys.Clock.now() - then) / count / 1000
     std.sys.Stdio.eprintln("Starfall: ${count} frames, ${us} us/frame, sector ${g.world.sector}, score ${g.world.score}")
     if Video.capture() == 1 { 0 } else { 1 }
 }
 
-pub fn run_video(arg: str) -> u8 needs { Video, AudioSys, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+pub fn run_video(arg: str) -> u8 needs { Video, AudioSys, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     let bench = arg == "--benchmark"
     let mode: i32 = if bench { 2 } else if arg == "--windowed" { 1 } else { 0 }
     // Fork the audio process before SDL or the graphics driver creates threads.
@@ -378,8 +500,14 @@ pub fn run_video(arg: str) -> u8 needs { Video, AudioSys, std.sys.Clock, std.sys
     geometry()
     let g = Game.new(Video.width().to_i64(), 30, if bench { 1987 } else { std.sys.Clock.now() })
     g.has_releases = true
+    let path = if bench { "" } else { profile_path() }
+    let prof = if path.is_empty() { Profile {} } else { load_profile(path) }
+    if !bench {
+        g.apply_profile(prof)
+        Video.set_display(g.view_style, g.density)
+    }
     if silent { g.sound = .Silent }
-    let code = if bench { benchmark(mut g) } else { fly(mut g, mut player) }
+    let code = if bench { benchmark(mut g) } else { fly(mut g, mut prof, path, silent, mut player) }
     player.stop()
     Video.close()
     code
