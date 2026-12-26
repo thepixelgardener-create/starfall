@@ -325,23 +325,57 @@ pub fn World.set_difficulty(mut w: World, diff: i32) {
         w.shield = 1
         w.bombs = 1
         w.gun = 1
+        w.safe = SAFE_STEPS
+    } else {
+        w.lives = 3
+        w.shield = 1
+        w.bombs = 2
+        w.gun = 1
+        w.safe = SAFE_STEPS
     }
+}
+
+/// Scales an enemy/boss HP or armor value for the active difficulty tier.
+pub fn World.scale_hp(w: World, base: i64) -> i64 {
+    if w.difficulty == 0 && base > 1 { std.num.max(base * 3 / 4, 1) }
+    else if w.difficulty == 2 { base * 5 / 4 }
+    else { base }
+}
+
+/// Whether the sector's boss is still waiting completely off-screen during the arrival alarm.
+pub fn World.boss_waiting(w: World) -> bool {
+    if w.boss_alarm <= 56 { return false }
+    let .Some(at) = w.boss_index() else { return false }
+    let (_, h) = FoeKind.Boss.size()
+    w.foes[at].y + h * CELL <= 0
 }
 
 /// Installs one of three between-stage hangar upgrades (0 = Overdrive, 1 = Aegis, 2 = Thrusters).
 pub fn World.apply_upgrade(mut w: World, choice: u64) {
     w.upgrade_pending = false
     if choice == 0 {
+        let maxed = w.upg_fire >= 4 && w.gun >= MAX_GUN
         w.upg_fire = std.num.min(w.upg_fire + 1, 4)
         w.gun = std.num.min(w.gun + 1, MAX_GUN)
         w.ship_cue(.GunUp)
-        w.say("OVERDRIVE LV ${w.upg_fire}", 110)
+        if maxed {
+            w.earn(1000)
+            w.say("OVERDRIVE MAX +1000", 110)
+        } else {
+            w.say("OVERDRIVE LV ${w.upg_fire}", 110)
+        }
     } else if choice == 1 {
+        let maxed = w.upg_hull >= 4 && w.lives >= MAX_LIVES && w.shield >= MAX_SHIELD
         w.upg_hull = std.num.min(w.upg_hull + 1, 4)
         w.lives = std.num.min(w.lives + 1, MAX_LIVES)
         w.shield = MAX_SHIELD
         w.ship_cue(.ShieldUp)
-        w.say("AEGIS HULL LV ${w.upg_hull}", 110)
+        if maxed {
+            w.earn(1000)
+            w.say("AEGIS MAX +1000", 110)
+        } else {
+            w.say("AEGIS HULL LV ${w.upg_hull}", 110)
+        }
     } else {
         w.upg_engine = std.num.min(w.upg_engine + 1, 4)
         w.bombs += 2
@@ -423,15 +457,17 @@ priv fn World.age_effects(mut w: World) {
 
 priv fn World.move_ship(mut w: World, steer: Steer) {
     let from = w.ship_x
+    let boost = 100 + w.upg_engine.to_i64() * 14
     if steer.target is .Some(to) {
         let gap_x = to.0 - SHIP_WIDTH * CELL / 2 - w.ship_x
         let gap_y = to.1 - SHIP_HEIGHT * CELL / 2 - w.ship_y
-        w.ship_x += std.num.clamp(gap_x, -2 * CELL, 2 * CELL)
-        w.ship_y += std.num.clamp(gap_y, -CELL, CELL)
+        let lim_x = 2 * CELL * boost / 100
+        let lim_y = CELL * boost / 100
+        w.ship_x += std.num.clamp(gap_x, -lim_x, lim_x)
+        w.ship_y += std.num.clamp(gap_y, -lim_y, lim_y)
     } else {
         w.run_x = if steer.x == 0 { 0 } else { w.run_x + 1 }
         w.run_y = if steer.y == 0 { 0 } else { w.run_y + 1 }
-        let boost = 100 + w.upg_engine.to_i64() * 14
         let sx = (if w.run_x <= RUN_UP { CELL / 2 } else { CELL }) * boost / 100
         let sy = (if w.run_y <= RUN_UP { CELL / 4 } else { CELL / 2 }) * boost / 100
         w.ship_x += steer.x * sx
@@ -443,9 +479,9 @@ priv fn World.move_ship(mut w: World, steer: Steer) {
 }
 
 /// Steps between shots (accelerated by Overdrive upgrades).
-priv fn World.reload(w: World) -> u64 {
+pub fn World.reload(w: World) -> u64 {
     let base: u64 = if w.gun >= 4 { 7 } else { 9 }
-    let cut = std.num.min(w.upg_fire, 3)
+    let cut = std.num.min(w.upg_fire, 4)
     if base > cut + 4 { base - cut } else { 4 }
 }
 
@@ -473,12 +509,14 @@ priv fn World.move_shots(mut w: World) {
 }
 
 /// Whether cell `(x, y)` touches a solid part of a foe.
+@inline
 priv fn Foe.covers(f: Foe, x: i64, y: i64) -> bool {
-    let (width, height) = f.kind.size()
     let col = x - cell_of(f.x)
     let row = y - cell_of(f.y)
+    let (width, height) = f.kind.size()
     if col < 0 || row < 0 || col >= width || row >= height { return false }
-    is_solid(f.sprite(), col, row)
+    let frame: u64 = if f.kind == .Weaver { (f.age / 10) & 1 } else { 0 }
+    f.kind.solid_at(frame, f.design, col, row)
 }
 
 /// What the boss's live parts mean for a shot at a cell. The parts stand on top of the hull, so a
@@ -486,15 +524,18 @@ priv fn Foe.covers(f: Foe, x: i64, y: i64) -> bool {
 @derive(Copy)
 priv enum Cover { Open, Below, Part(u64) }
 
-priv fn World.cover(w: World, x: i64, y: i64) -> Cover {
+priv fn World.cover_with(w: World, boss_at: Option<u64>, x: i64, y: i64) -> Cover {
     if w.parts.is_empty() { return .Open }
-    let .Some(at) = w.boss_index() else { return .Open }
+    let .Some(at) = boss_at else { return .Open }
     let boss = w.foes[at]
+    if boss.hp <= 0 { return .Open }
+    let bx = cell_of(boss.x)
+    let by = cell_of(boss.y)
     let found: Cover = .Open
     for i in 0..w.parts.len() {
         let p = w.parts[i]
-        let col = x - cell_of(boss.x) - p.ox
-        let row = y - cell_of(boss.y) - p.oy
+        let col = x - bx - p.ox
+        let row = y - by - p.oy
         if !p.alive || col < 0 || col >= p.width || row < 0 { continue }
         if row < p.height { return .Part(i) }
         found = .Below
@@ -503,14 +544,17 @@ priv fn World.cover(w: World, x: i64, y: i64) -> Cover {
 }
 
 priv fn World.hit_foes(mut w: World) {
+    if w.shots.is_empty() || w.foes.is_empty() { return }
+    let boss_at: Option<u64> = if w.parts.is_empty() { .None } else { w.boss_index() }
     for i in 0..w.shots.len() {
         let shot = w.shots[i]
         let (x, y) = (cell_of(shot.x), cell_of(shot.y))
         let above_hull = false
-        match w.cover(x, y) {
+        match w.cover_with(boss_at, x, y) {
             .Part(at) => {
                 w.spend(i)
                 w.damage_part(at, 1)
+                continue
             }
             .Below => above_hull = true
             .Open => {}
@@ -520,6 +564,7 @@ priv fn World.hit_foes(mut w: World) {
             if w.foes[j].covers(x, y) {
                 w.spend(i)
                 w.damage(j, 1)
+                break
             }
         }
     }
@@ -1032,12 +1077,15 @@ priv fn World.hit_ship(mut w: World) {
             return
         }
     }
-    let ship = ship_sprite(w.lean)
     for i in 0..w.foes.len() {
         let f = w.foes[i]
+        let (fw, fh) = f.kind.size()
+        let fx = cell_of(f.x)
+        let fy = cell_of(f.y)
+        if x + SHIP_WIDTH <= fx || x >= fx + fw || y + SHIP_HEIGHT <= fy || y >= fy + fh { continue }
         for row in 0..SHIP_HEIGHT {
             for col in 0..SHIP_WIDTH {
-                if is_solid(ship, col, row) && f.covers(x + col, y + row) {
+                if ship_solid(w.lean, col, row) && f.covers(x + col, y + row) {
                     w.damage(i, 4)
                     w.clear_dead()
                     w.hurt_ship()
@@ -1095,10 +1143,16 @@ pub fn World.bomb(mut w: World) -> bool {
     w.flash = 14
     w.ring(64, 44)
     w.foe_shots.clear()
+    let boss_offscreen = w.boss_waiting()
     // The parts go first, so a boss that loses its shield pod takes the full force.
-    for i in 0..w.parts.len() { if i < w.parts.len() { w.damage_part(i, 18) } }
+    if !boss_offscreen {
+        for i in 0..w.parts.len() { if i < w.parts.len() { w.damage_part(i, 18) } }
+    }
     // Rocks add pebbles to the list as they break, and those survive.
-    for i in 0..w.foes.len() { w.damage(i, 18) }
+    for i in 0..w.foes.len() {
+        if boss_offscreen && w.foes[i].kind == .Boss { continue }
+        w.damage(i, 18)
+    }
     w.clear_dead()
     true
 }

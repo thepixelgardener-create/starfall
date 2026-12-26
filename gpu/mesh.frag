@@ -10,19 +10,23 @@ layout(location = 2) uniform int lamp_count;
 
 out vec4 color;
 
+const vec3 KEY_LIGHT = vec3(-0.5015772, -0.6490999, 0.5753386);
+const vec3 KEY_HALF = vec3(-0.2995065, -0.3875966, 0.8717899);
+const vec3 FILL_DIR = vec3(0.88, 0.18, 0.28);
+
 void main(){
     if(n.z<-.08) discard;
     int mesh_id=int(v_angles.w+.5);
     // Razor-sharp faceted retro-3D shading (Star Fox / Outrun / Virtua aesthetic):
     // blend true triangle face normal with vertex normal for crisp chiseled polygon planes.
     vec3 fn=cross(dFdx(world),dFdy(world));
-    float fl=length(fn);
-    vec3 flat_n=fl>1e-5 ? fn/fl : normalize(n);
+    float fl=dot(fn,fn);
+    vec3 vn=normalize(n);
+    vec3 flat_n=fl>1e-10 ? fn*inversesqrt(fl) : vn;
     if(dot(flat_n,n)<0.) flat_n=-flat_n;
-    vec3 N=normalize(mix(normalize(n),flat_n,.72));
+    vec3 N=normalize(mix(vn,flat_n,.72));
 
-    vec3 light=normalize(vec3(-.68,-.88,.78));
-    float ndl=max(0.,dot(N,light));
+    float ndl=max(0.,dot(N,KEY_LIGHT));
     // Subtle retro stepped/hardened metallic shading curve for crisp plane separation.
     float shade=mix(ndl,smoothstep(.08,.92,ndl),.45);
     bool is_rock=(mesh_id>=5 && mesh_id<=8) || mesh_id==19;
@@ -30,11 +34,11 @@ void main(){
     bool is_part=(mesh_id==17 || mesh_id==18);
     float spec_pow=is_rock ? 12. : (mesh_id==0 ? 74. : (mesh_id==12 ? 84. : 56.));
     float spec_gain=is_rock ? .22 : (mesh_id==0 ? 1.65 : (mesh_id==12 ? 1.7 : 1.25));
-    float spec=pow(max(0.,dot(N,normalize(light+vec3(0,0,1)))),spec_pow)*spec_gain;
+    float ndh=max(0.,dot(N,KEY_HALF));
+    float spec=ndh>.001 ? pow(ndh,spec_pow)*spec_gain : 0.;
     float rim=pow(1.-clamp(N.z,0.,1.),2.6);
     // High-contrast retro space lighting: deeper cool shadow, punchy warm-white key light.
-    vec3 fill=vec3(.07,.09,.20)+vec3(1.48,1.26,1.18)*shade;
-    fill+=max(0.,dot(N,vec3(.88,.18,.28)))*vec3(.36,.44,1.02);
+    vec3 fill=vec3(.07,.09,.20)+vec3(1.48,1.26,1.18)*shade+max(0.,dot(N,FILL_DIR))*vec3(.36,.44,1.02);
     vec3 metal=surface.rgb;
     float emissive=surface.a;
 
@@ -80,14 +84,27 @@ void main(){
     vec3 rim_tint=is_part ? vec3(1.,.58,.14)
         : (mesh_id==0 ? vec3(.14,.92,1.) : mix(vec3(.12,.68,1.25),vec3(1.,.18,.52),smoothstep(-.2,.8,N.x)));
     lit+=rim*rim_tint*(is_rock ? .35 : .88);
-    vec3 dynamic=vec3(0.);
-    for(int i=0;i<lamp_count;i++){
-        vec4 lp=lamps[i];
-        vec3 delta=vec3(lp.xy-world.xy,2.-world.z);
-        vec3 hue=lp.w>0.?vec3(1.,.26,.045):vec3(.045,.6,1.);
-        float d2=dot(delta,delta);
-        dynamic+=hue*(metal+.35)*abs(lp.w)*(.3+max(0.,dot(N,normalize(delta))))/(1.+d2*lp.z);
+
+    // Scalar-accumulated dynamic lighting (only 2 fixed lamp hues, NaN-safe inversesqrt, distance cull).
+    if(lamp_count>0){
+        float warm=0., cool=0.;
+        float dz=2.-world.z;
+        float dz2=dz*dz;
+        for(int i=0;i<lamp_count;i++){
+            vec4 lp=lamps[i];
+            vec2 dxy=lp.xy-world.xy;
+            float d2=dot(dxy,dxy)+dz2;
+            float atten=abs(lp.w)/(1.+d2*lp.z);
+            if(atten>.004){
+                float inv_d=inversesqrt(max(d2,1e-4));
+                float nd=max(0.,(N.x*dxy.x+N.y*dxy.y+N.z*dz)*inv_d);
+                float contrib=atten*(.3+nd);
+                if(lp.w>0.) warm+=contrib;
+                else cool+=contrib;
+            }
+        }
+        vec3 dynamic=(metal+.35)*(vec3(1.,.26,.045)*warm+vec3(.045,.6,1.)*cool);
+        lit+=dynamic/(1.+dynamic*.22);
     }
-    lit+=dynamic/(1.+dynamic*.22);
     color=vec4(lit+v_angles.z,1.);
 }

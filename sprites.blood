@@ -149,6 +149,44 @@ pub fn is_solid(rows: Vec<str>, col: i64, row: i64) -> bool {
     col < line.len().to_i64() && line.byte(col.to_u64()) != ' '
 }
 
+priv const BOSS_MASKS: [[u32; 7]; 4] = [
+    [0x007FFC0, 0x1FFFFFF, 0x1FFFFFF, 0x1FFFFFF, 0x03FFFF8, 0x0023880, 0x0001000],
+    [0x007FFC0, 0x01FFFF0, 0x07FFFFC, 0x01FFFF0, 0x00DFF60, 0x008BA20, 0x0001000],
+    [0x003FF80, 0x00FFFE0, 0x01FFFF0, 0x03FFFF8, 0x01FFFF0, 0x00FFFE0, 0x00E7CE0],
+    [0x00FFFE0, 0x0FFFFFE, 0x1FFFFFF, 0x1FFFFFF, 0x1FFFFFF, 0x039FF38, 0x0007C00],
+]
+
+/// Allocation-free solidity test matching `is_solid(kind.sprite(frame, design), col, row)`.
+@inline
+pub fn FoeKind.solid_at(kind: FoeKind, frame: u64, design: u64, col: i64, row: i64) -> bool {
+    let (width, height) = kind.size()
+    if col < 0 || row < 0 || col >= width || row >= height { return false }
+    let mask: u32 = match kind {
+        .Scout => if row == 0 { 0x1Fu32 } else { 0x0Eu32 }
+        .Weaver => if row == 0 { 0x1Fu32 } else if frame == 0 { 0x11u32 } else { 0x0Au32 }
+        .Dart | .Pebble => 0x07u32
+        .Gunner => if row == 0 { 0x3Eu32 } else if row == 1 { 0x7Fu32 } else { 0x36u32 }
+        .Rock => if row == 0 || row == 3 { 0x3Eu32 } else { 0x7Fu32 }
+        .Boss => BOSS_MASKS[boss_hull(design)][row.to_u64()]
+        .Striker => if row < 2 { 0x3Fu32 } else { 0x2Du32 }
+        .Cruiser => if row < 3 { 0x1FFu32 } else { 0x092u32 }
+        .Turret => 0x3Fu32
+    }
+    ((mask >> col.to_u32()) & 1u32) != 0u32
+}
+
+/// Allocation-free solidity test matching `is_solid(ship_sprite(lean), col, row)`.
+@inline
+pub fn ship_solid(lean: i64, col: i64, row: i64) -> bool {
+    if col < 0 || row < 0 || col >= SHIP_WIDTH || row >= SHIP_HEIGHT { return false }
+    let mask: u32 = if row == 0 { 0x04u32 }
+        else if row == 1 { 0x0Eu32 }
+        else if lean < 0 { 0x0Fu32 }
+        else if lean > 0 { 0x1Eu32 }
+        else { 0x1Fu32 }
+    ((mask >> col.to_u32()) & 1u32) != 0u32
+}
+
 /// The colours a sprite is shaded with, by what each character stands for.
 @derive(Copy)
 pub struct Paint { edge: u32, hull: u32, light: u32, core: u32, gun: u32 }

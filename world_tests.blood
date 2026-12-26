@@ -704,3 +704,130 @@ test "a bomb hurts every part, and one that ends the boss is safe" {
     assert w.bomb()
     assert w.sector == 7 && w.parts.is_empty() && w.foes.is_empty()
 }
+
+test "fast bitmask sprite solidity matches every ASCII sprite and ship lean" {
+    for kind in FOES {
+        let (width, height) = kind.size()
+        for design in 0..BOSS_DESIGNS {
+            for frame in 0..kind.frames() {
+                let rows = kind.sprite(frame, design)
+                for row in -1..=height {
+                    for col in -1..=width {
+                        assert kind.solid_at(frame, design, col, row) == is_solid(rows.clone(), col, row)
+                    }
+                }
+            }
+        }
+    }
+    for lean in -1..=1i64 {
+        let rows = ship_sprite(lean)
+        for row in -1..=SHIP_HEIGHT {
+            for col in -1..=SHIP_WIDTH {
+                assert ship_solid(lean, col, row) == is_solid(rows.clone(), col, row)
+            }
+        }
+    }
+}
+
+test "difficulty scales starting gear, enemy HP, boss armor, boss parts, shot speed and score" {
+    let easy = World.new(76, 34, 9)
+    easy.set_difficulty(0)
+    assert easy.lives == MAX_LIVES && easy.shield == 2 && easy.bombs == 3 && easy.gun == 2 && easy.safe == 155
+
+    // Resetting back to Normal at step 0 must restore Normal defaults cleanly.
+    let norm = World.new(76, 34, 9)
+    norm.set_difficulty(0)
+    norm.set_difficulty(1)
+    assert norm.lives == 3 && norm.shield == 1 && norm.bombs == 2 && norm.gun == 1 && norm.safe == 120
+
+    let hard = World.new(76, 34, 9)
+    hard.set_difficulty(2)
+    assert hard.lives == 2 && hard.shield == 1 && hard.bombs == 1 && hard.gun == 1
+
+    assert easy.foe_shot_speed() < norm.foe_shot_speed() && norm.foe_shot_speed() < hard.foe_shot_speed()
+
+    easy.sector = 3
+    easy.call_boss()
+    norm.sector = 3
+    norm.call_boss()
+    hard.sector = 3
+    hard.call_boss()
+    assert easy.foes[0].hp < norm.foes[0].hp && norm.foes[0].hp < hard.foes[0].hp
+    assert easy.foes[0].armor < norm.foes[0].armor && norm.foes[0].armor < hard.foes[0].armor
+    assert easy.parts[0].hp < norm.parts[0].hp && norm.parts[0].hp < hard.parts[0].hp
+
+    easy.earn(100)
+    norm.earn(100)
+    hard.earn(100)
+    assert easy.score == 100 && norm.score == 100 && hard.score == 150
+}
+
+test "boss arrival alarm waits off-screen, emits three klaxons, and blocks off-screen bombing" {
+    let w = arena(3)
+    w.warp = 0
+    w.sector_step = SECTOR_STEPS
+    w.bombs = 3
+    w.advance(Steer {})
+    assert w.boss_called && w.boss_alarm == 165 && w.boss_waiting()
+    let klaxons: u64 = 0
+    for e in w.sounds { if e.cue == .Warning { klaxons += 1 } }
+    assert klaxons == 1
+
+    // Dropping a bomb during the off-screen alarm wait must not damage the invisible boss or its parts.
+    let boss_hp0 = w.foes[0].hp
+    let boss_armor0 = w.foes[0].armor
+    let part_hp0 = w.parts[0].hp
+    assert w.bomb()
+    assert w.foes[0].hp == boss_hp0 && w.foes[0].armor == boss_armor0 && w.parts[0].hp == part_hp0 && w.boss_phase == 0
+
+    // Advance through the 109-frame off-screen hold and 56-frame smooth loom-in (2.75s total).
+    for step in 0..165u64 {
+        w.sounds.clear()
+        w.shots.clear()
+        w.safe = 9
+        w.advance(Steer {})
+        for e in w.sounds { if e.cue == .Warning { klaxons += 1 } }
+        if step < 108 {
+            assert w.foes[0].y == -7 * CELL && w.foe_shots.is_empty()
+        }
+    }
+    assert klaxons == 3 && w.boss_alarm == 0 && !w.boss_waiting() && w.foes[0].y == 0
+
+    // Once on-screen, bombs damage both boss and parts normally.
+    assert w.bomb()
+    assert w.parts[0].hp < part_hp0 && w.foes[0].armor < boss_armor0
+}
+
+test "hangar upgrades improve fire rate, hull, and thrusters, with max-level bonuses" {
+    let w = quiet()
+    w.warp = 9999
+    w.gun = 1
+    assert w.reload() == 9
+    w.upgrade_pending = true
+    w.apply_upgrade(0)
+    assert !w.upgrade_pending && w.upg_fire == 1 && w.gun == 2 && w.reload() == 8
+    w.apply_upgrade(0)
+    w.apply_upgrade(0)
+    w.apply_upgrade(0)
+    assert w.upg_fire == 4 && w.gun == MAX_GUN && w.reload() == 4
+    let before_score = w.score
+    w.apply_upgrade(0)
+    assert w.upg_fire == 4 && w.score == before_score + 1000
+
+    w.lives = 1
+    w.shield = 0
+    w.apply_upgrade(1)
+    assert w.upg_hull == 1 && w.lives == 2 && w.shield == MAX_SHIELD
+    for _ in 0..3 { w.apply_upgrade(1) }
+    assert w.upg_hull == 4 && w.lives == MAX_LIVES && w.shield == MAX_SHIELD
+    let s2 = w.score
+    w.apply_upgrade(1)
+    assert w.upg_hull == 4 && w.score == s2 + 1000
+
+    let bombs0 = w.bombs
+    w.apply_upgrade(2)
+    assert w.upg_engine == 1 && w.bombs == bombs0 + 2
+    w.ship_x = 10 * CELL
+    w.advance(Steer { target: .Some((50 * CELL, w.ship_y + SHIP_HEIGHT * CELL / 2)) })
+    assert w.ship_x > 12 * CELL
+}

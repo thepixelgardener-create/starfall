@@ -389,6 +389,7 @@ pub fn Mixer.render(mut m: Mixer, state: ScoreState, events: [SoundEvent], mut b
             m.remaining = PULSE * 2
         }
         let count = if playing { std.num.min(m.remaining, frames - done) } else { frames - done }
+        let mus_trim: f32 = if m.theme == .Boss { 0.82 } else if m.theme == .Title { 0.72 } else { 0.76 }
         let played: u64 = 0
         for i in 0..count {
             m.heartbeat += (if suspended { -m.heartbeat } else { 1.0 - m.heartbeat }) * 0.00046
@@ -435,17 +436,23 @@ pub fn Mixer.render(mut m: Mixer, state: ScoreState, events: [SoundEvent], mut b
                 let (mb_l, mb_r) = m.mono_bass.step(mid_m + side_m, mid_m - side_m)
                 let (gl_l, gl_r) = m.glue.step(mb_l, mb_r)
                 let (tp_l, tp_r) = m.tape.step(gl_l, gl_r, 0.08, 0.32)
-                let mus_trim: f32 = if m.theme == .Boss { 0.82 } else if m.theme == .Title { 0.72 } else { 0.76 }
                 mus_l = dc_block(tp_l * mus_trim, mut m.m_dc_xl, mut m.m_dc_yl)
                 mus_r = dc_block(tp_r * mus_trim, mut m.m_dc_xr, mut m.m_dc_yr)
             }
 
             // 5. Sculpted stereo SFX bus + short 3D early-reflection space -> DC block
+            let fx_l: f32 = 0.0
+            let fx_r: f32 = 0.0
             if m.breakup_stage < 6 { m.advance_breakup() }
-            let (el_dry, er_dry, el_sp, er_sp) = m.sfx.step()
-            let (sp_l, sp_r) = m.sfx_space.step(el_sp, er_sp)
-            let fx_l = dc_block(el_dry + sp_l * 0.42, mut m.e_dc_xl, mut m.e_dc_yl)
-            let fx_r = dc_block(er_dry + sp_r * 0.42, mut m.e_dc_xr, mut m.e_dc_yr)
+            if m.sfx.is_active() || !m.sfx_space.is_idle() {
+                let (el_dry, er_dry, el_sp, er_sp) = m.sfx.step()
+                let (sp_l, sp_r) = m.sfx_space.step(el_sp, er_sp)
+                fx_l = dc_block(el_dry + sp_l * 0.42, mut m.e_dc_xl, mut m.e_dc_yl)
+                fx_r = dc_block(er_dry + sp_r * 0.42, mut m.e_dc_xr, mut m.e_dc_yr)
+            } else if m.e_dc_xl != 0.0 || m.e_dc_yl != 0.0 || m.e_dc_xr != 0.0 || m.e_dc_yr != 0.0 {
+                fx_l = dc_block(0.0, mut m.e_dc_xl, mut m.e_dc_yl)
+                fx_r = dc_block(0.0, mut m.e_dc_xr, mut m.e_dc_yr)
+            }
 
             // 6. Final sum & safe PCM output (exact zero when muted/suspended)
             let mg = m.music_gain * m.heartbeat

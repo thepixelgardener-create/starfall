@@ -278,9 +278,11 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
     match g.phase {
         .Title => {
             if g.classic { draw_logo(mut s, s.height / 2 - 9) }
+            let diff = if g.difficulty == 0 { "EASY" } else if g.difficulty == 2 { "HARD" } else { "NORMAL" }
             s.message(big, -2, "steer: arrows, WASD or mouse", TEXT)
             s.message(big, -1, "bomb: space or click   pause: P", TEXT)
             s.message(big, 0, "your gun fires by itself", TEXT)
+            s.message(big, 1, "difficulty: $diff   TAB/G to change", if g.difficulty == 0 { GREEN } else if g.difficulty == 2 { RED } else { ICE })
             s.message(big, 2, "catch  (G) gun  (S) shield  (B) bomb", GREEN)
             s.message(big, 3, if g.classic { "M: sound   V: rendered look" } else { "M: sound   V: plain look" }, FAINT)
             s.message(big, 5, "[ press SPACE to launch ]", if blink { ICE } else { FAINT })
@@ -299,10 +301,16 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
         .Playing => {
             if g.upgrading {
                 s.message(big, -3, "=== STAGE CLEAR: SHIP UPGRADE ===", GOLD)
-                s.message(big, -1, "[1] OVERDRIVE (LV ${w.upg_fire}/4)  - FASTER FIRE + GUN", GREEN)
-                s.message(big, 0, "[2] AEGIS HULL (LV ${w.upg_hull}/4) - +1 HULL + FULL SHIELD", ICE)
-                s.message(big, 1, "[3] THRUSTERS (LV ${w.upg_engine}/4)  - +SPEED + 2 BOMBS", GOLD)
-                s.message(big, 3, "PRESS 1 / 2 / 3 TO INSTALL", WHITE)
+                let p0 = if g.upgrade_pick == 0 { "> " } else { "  " }
+                let p1 = if g.upgrade_pick == 1 { "> " } else { "  " }
+                let p2 = if g.upgrade_pick == 2 { "> " } else { "  " }
+                let l0 = if w.upg_fire >= 4 { "MAX" } else { "LV ${w.upg_fire}/4" }
+                let l1 = if w.upg_hull >= 4 { "MAX" } else { "LV ${w.upg_hull}/4" }
+                let l2 = if w.upg_engine >= 4 { "MAX" } else { "LV ${w.upg_engine}/4" }
+                s.message(big, -1, "$p0[1] OVERDRIVE ($l0)  - FASTER FIRE + GUN", if g.upgrade_pick == 0 { WHITE } else { GREEN })
+                s.message(big, 0, "$p1[2] AEGIS HULL ($l1) - +1 HULL + FULL SHIELD", if g.upgrade_pick == 1 { WHITE } else { ICE })
+                s.message(big, 1, "$p2[3] THRUSTERS ($l2)  - +SPEED + 2 BOMBS", if g.upgrade_pick == 2 { WHITE } else { GOLD })
+                s.message(big, 3, "PRESS 1/2/3 OR ARROWS + SPACE TO INSTALL", WHITE)
                 return
             }
             if w.notice_left > 0 && (w.notice_left > 20 || w.notice_left % 6 < 3) {

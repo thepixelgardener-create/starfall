@@ -38,7 +38,7 @@ static_assert(sizeof(FrameData) == 132 && sizeof(Instance) == 48 && sizeof(Parti
 typedef struct {
     int w, h;                          // physical drawable size
     float left, top, wide, tall, unit; // playable rectangle and pixels per world unit
-    int style, density, info, view_notice;
+    int style, density, info, view_notice, phase;
     float fps;
 } Display;
 extern Display screen;
@@ -59,7 +59,7 @@ void present(void);
 GLuint program(const char *vert, const char *frag);
 GLuint compute_program(const char *src);
 void stream_copy(void *dst, const void *src, size_t bytes);
-void hud_open(void);
+bool hud_open(void);
 void hud_close(void);
 void pad_update_rumble(const FrameData *s);
 void pad_stop_rumble(void);

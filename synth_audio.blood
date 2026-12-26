@@ -560,9 +560,16 @@ priv struct DrumHit {
 }
 
 pub const SYNTH_DRUM_VOICES: u64 = 14
+priv const INV_SR: f32 = 1.0 / audio.SR_F32
+priv const INV_240: f32 = 1.0 / 240.0
+priv const METALLIC_DT: [f32; 6] = [
+    205.3 / audio.SR_F32, 304.4 / audio.SR_F32, 369.6 / audio.SR_F32,
+    522.7 / audio.SR_F32, 540.0 / audio.SR_F32, 800.0 / audio.SR_F32,
+]
 
 pub struct SynthDrums {
     voices: Vec<DrumHit>
+    used: u64 = 0
     rr: u64 = 0
 }
 
@@ -573,6 +580,7 @@ pub fn SynthDrums.new() -> SynthDrums {
 @budget(max_heap_allocs: 0)
 pub fn SynthDrums.reset(mut d: SynthDrums) {
     for i in 0..SYNTH_DRUM_VOICES { d.voices[i].active = false }
+    d.used = 0
 }
 
 @budget(max_heap_allocs: 0)
@@ -711,6 +719,7 @@ pub fn SynthDrums.trigger(mut d: SynthDrums, kind: DrumKind, vel: f32, pan: f32,
             h.max_frames = 78000u32
         }
     }
+    d.used = std.num.max(d.used, slot + 1)
     d.voices[slot] = h
 }
 
@@ -718,12 +727,10 @@ pub fn SynthDrums.trigger(mut d: SynthDrums, kind: DrumKind, vel: f32, pan: f32,
 @inline
 @budget(max_heap_allocs: 0)
 priv fn metallic_cluster(mut ph: [f32; 6], scale: f32) -> f32 {
-    let freqs: [f32; 6] = [205.3, 304.4, 369.6, 522.7, 540.0, 800.0]
     let sum: f32 = 0.0
     for k in 0..6 {
-        let dt = (freqs[k] * scale) / audio.SR_F32
         let p = ph[k]
-        ph[k] = audio.wrap01(p + dt)
+        ph[k] = audio.wrap01(p + METALLIC_DT[k] * scale)
         sum += if p < 0.5 { 1.0 } else { -1.0 }
     }
     sum * 0.16667
@@ -732,12 +739,16 @@ priv fn metallic_cluster(mut ph: [f32; 6], scale: f32) -> f32 {
 /// Steps all active synthwave drums for one frame: returns `(dry_l, dry_r, rev_l, rev_r)`.
 @budget(max_heap_allocs: 0)
 pub fn SynthDrums.step(mut d: SynthDrums) -> (f32, f32, f32, f32) {
+    let end = d.used
+    if end == 0 { return (0.0, 0.0, 0.0, 0.0) }
+    d.used = 0
     let dl: f32 = 0.0
     let dr: f32 = 0.0
     let rl: f32 = 0.0
     let rr: f32 = 0.0
-    for i in 0..SYNTH_DRUM_VOICES {
+    for i in 0..end {
         if !d.voices[i].active { continue }
+        d.used = i + 1
         if d.voices[i].delay > 0u32 { d.voices[i].delay -= 1u32; continue }
         let v = d.voices[i]
         v.age += 1u32
@@ -761,7 +772,7 @@ pub fn SynthDrums.step(mut d: SynthDrums) -> (f32, f32, f32, f32) {
                 let f = v.freq_end + (v.freq - v.freq_end) * v.pitch_env
                 v.pitch_env = audio.denorm_guard(v.pitch_env * v.pitch_decay)
                 let att = audio.clamp_f32(v.age.to_f32() * (1.0 / 16.0), 0.0, 1.0)
-                v.phase = audio.wrap01(v.phase + f / audio.SR_F32)
+                v.phase = audio.wrap01(v.phase + f * INV_SR)
                 let body = audio.fast_sin01(v.phase) + 0.16 * audio.fast_sin01(audio.wrap01(v.phase * 2.0))
                 let click_n = audio.rng_bipolar(mut v.rng_l)
                 let click = v.flt_l.step(audio.SvfMode.BandPass, click_n) * v.snap_env * 0.72
@@ -775,8 +786,8 @@ pub fn SynthDrums.step(mut d: SynthDrums) -> (f32, f32, f32, f32) {
                 // 1. Punchy tuned shell body
                 let f = v.freq_end + (v.freq - v.freq_end) * v.pitch_env
                 v.pitch_env = audio.denorm_guard(v.pitch_env * v.pitch_decay)
-                v.phase = audio.wrap01(v.phase + f / audio.SR_F32)
-                v.phase2 = audio.wrap01(v.phase2 + (f * 1.62) / audio.SR_F32)
+                v.phase = audio.wrap01(v.phase + f * INV_SR)
+                v.phase2 = audio.wrap01(v.phase2 + (f * 1.62) * INV_SR)
                 let shell = (audio.fast_sin01(v.phase) * 0.85 + audio.fast_sin01(v.phase2) * 0.25) * v.amp_env
                 v.amp_env = audio.denorm_guard(v.amp_env * v.amp_decay)
                 // 2. Crisp snare wire crack
@@ -798,7 +809,7 @@ pub fn SynthDrums.step(mut d: SynthDrums) -> (f32, f32, f32, f32) {
             .GhostSnare => {
                 let f = v.freq_end + (v.freq - v.freq_end) * v.pitch_env
                 v.pitch_env = audio.denorm_guard(v.pitch_env * v.pitch_decay)
-                v.phase = audio.wrap01(v.phase + f / audio.SR_F32)
+                v.phase = audio.wrap01(v.phase + f * INV_SR)
                 let nl = audio.rng_bipolar(mut v.rng_l)
                 let nr = audio.rng_bipolar(mut v.rng_r)
                 let body = audio.fast_sin01(v.phase) * v.amp_env * 0.45
@@ -838,8 +849,8 @@ pub fn SynthDrums.step(mut d: SynthDrums) -> (f32, f32, f32, f32) {
             .TomHi | .TomMid | .TomLow => {
                 let f = v.freq_end + (v.freq - v.freq_end) * v.pitch_env
                 v.pitch_env = audio.denorm_guard(v.pitch_env * v.pitch_decay)
-                v.phase = audio.wrap01(v.phase + f / audio.SR_F32)
-                v.phase2 = audio.wrap01(v.phase2 + (f * 1.48) / audio.SR_F32)
+                v.phase = audio.wrap01(v.phase + f * INV_SR)
+                v.phase2 = audio.wrap01(v.phase2 + (f * 1.48) * INV_SR)
                 let head = audio.fast_sin01(v.phase) + 0.22 * audio.fast_sin01(v.phase2) * v.pitch_env
                 let stick = v.flt_l.step(audio.SvfMode.BandPass, audio.rng_bipolar(mut v.rng_l)) * v.snap_env * 0.35
                 v.snap_env = audio.denorm_guard(v.snap_env * v.snap_decay)
@@ -863,7 +874,8 @@ pub fn SynthDrums.step(mut d: SynthDrums) -> (f32, f32, f32, f32) {
                 sr = (fr * 0.74 - sh * 0.85) * e
             }
         }
-        let tail = std.num.min(1.0, (v.max_frames - v.age).to_f32() / 240.0)
+        let rem = v.max_frames - v.age
+        let tail = if rem < 240u32 { rem.to_f32() * INV_240 } else { 1.0 }
         let g = v.vel * v.choke_gain * tail
         let ol = sl * v.pan_l * g
         let or_s = sr * v.pan_r * g
@@ -915,6 +927,7 @@ pub const ARP_VOICES: u64 = 10
 
 pub struct ArpSynth {
     voices: Vec<ArpVoice>
+    used: u64 = 0
 }
 
 pub fn ArpSynth.new() -> ArpSynth {
@@ -924,6 +937,7 @@ pub fn ArpSynth.new() -> ArpSynth {
 @budget(max_heap_allocs: 0)
 pub fn ArpSynth.reset(mut a: ArpSynth) {
     for i in 0..ARP_VOICES { a.voices[i].active = false }
+    a.used = 0
 }
 
 /// Triggers a resonant analog-pluck or FM-bell arpeggio note.
@@ -952,6 +966,7 @@ pub fn ArpSynth.trigger(
     let dec_s = audio.clamp_f32(decay_ms * 0.001, 0.03, 1.4)
     let (pl, pr) = audio.equal_power_pan(audio.clamp_f32(pan, -0.88, 0.88))
     let svf = audio.CytomicSvf.new(audio.clamp_f32(fc_base + fc_span, 180.0, 14000.0), q)
+    a.used = std.num.max(a.used, slot + 1)
     a.voices[slot] = ArpVoice {
         active: true, age: 0u32, max_frames: (dec_s * 3.8 * audio.SR_F32).to_u32() + 512u32,
         dt1, dt2, ph1: 0.0, ph2: 0.27, fm_ph: 0.0, fm_ratio: 3.0, fm_amt: fm_bell,
@@ -966,10 +981,14 @@ pub fn ArpSynth.trigger(
 
 @budget(max_heap_allocs: 0)
 pub fn ArpSynth.step(mut a: ArpSynth) -> (f32, f32) {
+    let end = a.used
+    if end == 0 { return (0.0, 0.0) }
+    a.used = 0
     let l: f32 = 0.0
     let r: f32 = 0.0
-    for i in 0..ARP_VOICES {
+    for i in 0..end {
         if !a.voices[i].active { continue }
+        a.used = i + 1
         let v = a.voices[i]
         v.age += 1u32
         if v.age >= v.max_frames {
@@ -1015,7 +1034,8 @@ pub fn ArpSynth.step(mut a: ArpSynth) -> (f32, f32) {
         } else {
             0.0
         }
-        let tail = std.num.min(1.0, (v.max_frames - v.age).to_f32() / 240.0)
+        let rem = v.max_frames - v.age
+        let tail = if rem < 240u32 { rem.to_f32() * INV_240 } else { 1.0 }
         let out = (flt + bell) * env * v.gain * tail
         l += out * v.pan_l
         r += out * v.pan_r
@@ -1067,8 +1087,9 @@ pub fn Cinema.strike(mut c: Cinema, cue: Cue, pan: f32, seed: u64) {
             ring = 246.94
         }
         .Warning => {
-            c.horn.trigger(41.20, 0.16, 50300, 930.0, 0.62, 1.0, 0.4)
-            c.rise.trigger(51840, 0.13, 0.45, seed)
+            // Guard against hard-chopping an active horn/riser during repeated boss alarm klaxons.
+            if !c.horn.active { c.horn.trigger(41.20, 0.16, 50300, 930.0, 0.62, 1.0, 0.4) }
+            if !c.rise.active { c.rise.trigger(51840, 0.13, 0.45, seed) }
             delay = 710
             ring = 311.13
         }
@@ -1146,6 +1167,8 @@ pub struct SfxVoice {
     age: u32 = 0u32
     length: u32 = 1u32
     att_frames: u32 = 48u32
+    inv_len: f32 = 1.0
+    inv_att: f32 = 0.020833334
     wave: SfxWave = .Sine
     flt_mode: SfxFilter = .LowPass
     phase: f32 = 0.0
@@ -1190,6 +1213,12 @@ pub fn SfxSynth.new() -> SfxSynth {
     SfxSynth { voices: Vec.filled(SFX_VOICES_MAX, SfxVoice {}) }
 }
 
+@inline
+@budget(max_heap_allocs: 0)
+pub fn SfxSynth.is_active(s: SfxSynth) -> bool {
+    s.used > 0 || s.cinema.active || s.steal_l != 0.0 || s.steal_r != 0.0
+}
+
 @budget(max_heap_allocs: 0)
 pub fn SfxSynth.spawn(mut s: SfxSynth, v_in: SfxVoice) {
     let slot: u64 = 0
@@ -1205,6 +1234,8 @@ pub fn SfxSynth.spawn(mut s: SfxSynth, v_in: SfxVoice) {
     s.used = std.num.max(s.used, slot + 1)
     let v = v_in
     v.active = true
+    v.inv_len = 1.0 / std.num.max(v.length, 1u32).to_f32()
+    v.inv_att = 1.0 / std.num.max(v.att_frames, 1u32).to_f32()
     // Fold the constant saturation compensation into the level once per voice.
     if v.drive > 1.05 { v.gain /= audio.tanh7(v.drive) }
     s.seed = audio.hash_event_seed(s.seed, slot.to_u32(), v.length)
@@ -1292,7 +1323,7 @@ pub fn SfxSynth.step(mut s: SfxSynth) -> (f32, f32, f32, f32) {
             s.voices[i] = v
             continue
         }
-        let u = v.age.to_f32() / v.length.to_f32()
+        let u = v.age.to_f32() * v.inv_len
         let rem = 1.0 - u
         if v.ctl_rem == 0u32 && v.flt_mode != .Bypass {
             let curve = if v.is_riser { u * u } else { 1.0 - rem * rem }
@@ -1310,7 +1341,7 @@ pub fn SfxSynth.step(mut s: SfxSynth) -> (f32, f32, f32, f32) {
             v.freq_end + (v.freq - v.freq_end) * v.pitch_env
         }
         v.pitch_env = audio.denorm_guard(v.pitch_env * v.pitch_decay)
-        let dt = audio.clamp_f32(hz / audio.SR_F32, 0.0001, 0.45)
+        let dt = audio.clamp_f32(hz * INV_SR, 0.0001, 0.45)
         let t = v.phase
         v.phase = audio.wrap01(t + dt)
 
@@ -1362,7 +1393,7 @@ pub fn SfxSynth.step(mut s: SfxSynth) -> (f32, f32, f32, f32) {
             let fade_out = audio.clamp_f32(rem * 18.0, 0.0, 1.0)
             u * u * fade_out
         } else {
-            let att = audio.clamp_f32(v.age.to_f32() / v.att_frames.to_f32(), 0.0, 1.0)
+            let att = if v.age < v.att_frames { v.age.to_f32() * v.inv_att } else { 1.0 }
             let tail = audio.clamp_f32(rem * 8.0, 0.0, 1.0)
             let e = v.env * att * tail
             v.env = audio.denorm_guard(v.env * v.exp_decay)
@@ -1398,6 +1429,7 @@ pub struct SfxSpace {
     head: u64 = 0
     lp_l: f32 = 0.0
     lp_r: f32 = 0.0
+    tail: u32 = 0u32
 }
 
 pub fn SfxSpace.new() -> SfxSpace {
@@ -1407,9 +1439,20 @@ pub fn SfxSpace.new() -> SfxSpace {
     }
 }
 
+@inline
+@budget(max_heap_allocs: 0)
+pub fn SfxSpace.is_idle(sp: SfxSpace) -> bool { sp.tail == 0u32 }
+
 /// 4-tap decorrelated stereo early-reflection micro-space (~12..46 ms, gentle dark damping).
 @budget(max_heap_allocs: 0)
 pub fn SfxSpace.step(mut sp: SfxSpace, l: f32, r: f32) -> (f32, f32) {
+    if l != 0.0 || r != 0.0 {
+        sp.tail = 24000u32
+    } else if sp.tail == 0u32 {
+        return (0.0, 0.0)
+    } else {
+        sp.tail -= 1u32
+    }
     let h = sp.head
     let w = h & SFX_SPACE_MASK
     let fl = sp.lp_l + 0.34 * (l - sp.lp_l)

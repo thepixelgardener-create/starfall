@@ -78,3 +78,34 @@ test "a warning and the curtain gap use the exact combat coordinates" {
     f.battle(w, 0.0, 0.0)
     assert f.markers.len() == 2 && f.markers[0].x == 25.5 && f.markers[1].x == 82.5
 }
+
+test "native hangar mouse selects cards without bombing, alarm tucks prow, and hard hull starts clean" {
+    let g = Game.new(76, 46, 91)
+    g.difficulty = 2
+    assert g.native(NativeInput { key: 32, down: 1 })
+    assert g.world.difficulty == 2 && g.world.lives == 2
+
+    // Fresh Hard-mode ship (2 lives) must not emit smoke/fire damage particles (kind 6).
+    let f = Flight {}
+    f.battle(g.world, 0.0, 1.0)
+    for p in f.particles { assert p.kind != 6.0 }
+
+    // Off-screen boss during alarm hold is tucked above y = -8.0 so long prows never poke into the arena.
+    g.world.sector = 4
+    g.world.call_boss()
+    let f2 = Flight {}
+    f2.battle(g.world, 0.0, 1.0)
+    let saw_tucked = false
+    for o in f2.objects { if o.mesh == 16.0 && o.y <= -8.5 { saw_tucked = true } }
+    assert saw_tucked
+
+    // In hangar mode, mouse motion highlights the card under the pointer and click installs it without bombing.
+    g.world.upgrade_pending = true
+    g.tick()
+    assert g.upgrading
+    let bombs_before = g.world.bombs
+    assert g.native(NativeInput { key: -2, down: 0, x: (70 * CELL).to_i32(), y: (20 * CELL).to_i32() })
+    assert g.upgrade_pick == 2 && g.mouse is .None
+    assert g.native(NativeInput { key: -2, down: 1, x: (38 * CELL).to_i32(), y: (20 * CELL).to_i32() })
+    assert !g.upgrading && g.world.upg_hull == 1 && g.world.bombs == bombs_before
+}

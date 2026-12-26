@@ -78,12 +78,17 @@ void build_letters(GLuint texture) {
     glTextureSubImage2D(texture, 0, 0, 0, 128 * 6, 9, GL_RED, GL_UNSIGNED_BYTE, bits);
 }
 
-enum { HUD_CAPACITY = 65536 };
+enum { HUD_CAPACITY = 65536, MAX_GLYPH_RUNS = 24 };
 typedef struct {
     float x, y;
     uint8_t r, g, b, a;
 } Point;
+typedef struct {
+    uint8_t row, x0, x1;
+} GlyphRun;
 static Point points[HUD_CAPACITY];
+static GlyphRun glyph_runs[128][MAX_GLYPH_RUNS];
+static uint8_t glyph_run_count[128];
 static unsigned used;
 static GLuint vao, vbo, ink;
 static Point *vbo_map;
@@ -96,17 +101,37 @@ enum {
     PINK = 0xFF5276,
     DARK = 0x090E23
 };
-void hud_open(void) {
+bool hud_open(void) {
+    for (int ch = 0; ch < 128; ch++) {
+        uint8_t n = 0;
+        for (int r = 0; r < 7; r++) {
+            uint8_t bits = font[ch][r];
+            for (int j = 0; j < 5; j++) {
+                if (!(bits & (16 >> j)))
+                    continue;
+                int start = j;
+                while (j < 4 && (bits & (8 >> j)))
+                    j++;
+                if (n < MAX_GLYPH_RUNS)
+                    glyph_runs[ch][n++] = (GlyphRun){(uint8_t)r, (uint8_t)start, (uint8_t)(j + 1)};
+            }
+        }
+        glyph_run_count[ch] = n;
+    }
     ink = program("#version 450 core\n"
                   "layout(location=0) in vec2 xy;layout(location=1) in vec4 rgba;"
                   "layout(location=0) uniform vec2 screen_size;"
                   "out vec4 c;void main(){c=rgba;gl_Position=vec4((xy/screen_size*2.-1.)*vec2(1,-1),0,1);}",
                   "#version 450 core\nin vec4 c;out vec4 color;void main(){color=c;}");
+    if (!ink)
+        return false;
     GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
     size_t ring_bytes = (size_t)RING_SLOTS * HUD_CAPACITY * sizeof(Point);
     glCreateBuffers(1, &vbo);
     glNamedBufferStorage(vbo, (GLsizeiptr)ring_bytes, NULL, flags);
     vbo_map = (Point *)glMapNamedBufferRange(vbo, 0, (GLsizeiptr)ring_bytes, flags);
+    if (!vbo_map)
+        return false;
 
     glCreateVertexArrays(1, &vao);
     glVertexArrayVertexBuffer(vao, 0, vbo, 0, sizeof(Point));
@@ -116,6 +141,7 @@ void hud_open(void) {
     glEnableVertexArrayAttrib(vao, 1);
     glVertexArrayAttribFormat(vao, 1, 4, GL_UNSIGNED_BYTE, GL_TRUE, 8);
     glVertexArrayAttribBinding(vao, 1, 0);
+    return true;
 }
 void hud_close(void) {
     glDeleteProgram(ink);
@@ -143,18 +169,24 @@ static float span(const char *s, float u) { return (strlen(s) * 6.f - 1.f) * u; 
 static void text(float x, float y, float u, const char *s, int c) {
     x = roundf(x);
     y = roundf(y);
-    for (; *s; s++, x += u * 6) {
-        const uint8_t *g = font[(unsigned char)*s & 127];
-        for (int r = 0; r < 7; r++) {
-            for (int j = 0; j < 5; j++) {
-                if (!(g[r] & (16 >> j)))
-                    continue;
-                int start = j;
-                while (j < 4 && (g[r] & (8 >> j)))
-                    j++;
-                float x1 = roundf(x + start * u), y1 = roundf(y + r * u);
-                rect(x1, y1, roundf(x + (j + 1) * u) - x1, roundf(y + (r + 1) * u) - y1, c, 255);
-            }
+    float ry[8];
+    for (int r = 0; r < 8; r++)
+        ry[r] = roundf(y + r * u);
+    float adv = u * 6.f;
+    for (; *s; s++, x += adv) {
+        unsigned char ch = (unsigned char)*s & 127;
+        if (ch >= 'a' && ch <= 'z')
+            ch = (unsigned char)(ch - 32);
+        uint8_t n = glyph_run_count[ch];
+        if (!n)
+            continue;
+        float rx[6];
+        for (int j = 0; j < 6; j++)
+            rx[j] = roundf(x + j * u);
+        const GlyphRun *runs = glyph_runs[ch];
+        for (uint8_t k = 0; k < n; k++) {
+            float x1 = rx[runs[k].x0], y1 = ry[runs[k].row];
+            rect(x1, y1, rx[runs[k].x1] - x1, ry[runs[k].row + 1] - y1, c, 255);
         }
     }
 }
@@ -404,9 +436,9 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
             rect(W - 137 * u, 3 * u, 42 * u, 19 * u, CYAN, (int)(165 * (-s->damage)));
         }
         int shld_col = shld_flash ? WHITE : (shld_low ? blend(CYAN, AMBER, .5f + .5f * sinf(s->time * 24.f)) : CYAN);
-        gauge(W - 133 * u, 6 * u, u, s->shield == 0 ? "SHLD" : "SHLD", s->shield, 3, shld_col);
+        gauge(W - 133 * u, 6 * u, u, "SHLD", s->shield, 3, shld_col);
         if (s->shield == 0 && s->phase == 1)
-            rect(W - 133 * u, 18 * u, 26 * u, 1.2f * u, 0x452A36, 200);
+            rect(W - 133 * u, 18 * u, 26 * u, 1.2f * u, 0x7A2438, 220);
         gauge(W - 90 * u, 6 * u, u, "GUN", s->gun, 4, 0x8EFF99);
         text(W - 47 * u, 6 * u, u, "BOMBS", DIM);
         snprintf(buf, sizeof buf, "%02d", SDL_min(s->bombs, 99));
@@ -433,30 +465,33 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
     if (s->phase == 1 && s->boss == 2) {
         // Classical arcade RED ALERT boss arrival warning banner across the vertical corridor!
         float pulse = .5f + .5f * sinf(s->time * 11.5f);
-        float bx = screen.left + 8.f, bw = fmaxf(200.f, screen.wide - 16.f);
+        float margin = fminf(8.f, screen.wide * .04f);
+        float bx = screen.left + margin, bw = fmaxf(16.f, screen.wide - margin * 2.f);
         float cy = screen.top + screen.tall * .34f;
-        float bh = fmaxf(86.f, 27.f * u);
+        const char *hdr = "WARNING  //  APPROACHING HUGE BATTLESHIP";
+        float hu = fminf(1.38f * u, (bw - 24.f) / fmaxf(1.f, (float)strlen(hdr) * 6.f));
+        const char *bname = notice[0] ? notice : wave;
+        float bu = fminf(2.55f * u, (bw - 28.f) / fmaxf(1.f, (float)strlen(bname) * 6.f));
+        float stripe_h = 2.2f * u;
+        float bh = 7.f * hu + 7.f * bu + 18.f * u;
+        float top_y = cy - bh * .5f;
         int red = blend(0xD81430, 0xFF3852, pulse);
         int warn_col = blend(AMBER, WHITE, pulse * .65f);
-        rect(bx, cy - bh * .5f, bw, bh, 0x16030C, (int)(185 + 45 * pulse));
+        rect(bx, top_y, bw, bh, 0x16030C, (int)(185 + 45 * pulse));
         // Classic scrolling hazard chevrons top & bottom.
         float stripe_w = fmaxf(18.f, 7.f * u);
         float shift = fmodf(s->time * 130.f, stripe_w * 2.f);
         for (float sx = bx - stripe_w * 2.f + shift; sx < bx + bw; sx += stripe_w * 2.f) {
             float x0 = fmaxf(bx, sx), x1 = fminf(bx + bw, sx + stripe_w);
             if (x1 > x0) {
-                rect(x0, cy - bh * .5f, x1 - x0, 2.2f * u, red, 240);
-                rect(x0, cy + bh * .5f - 2.2f * u, x1 - x0, 2.2f * u, red, 240);
+                rect(x0, top_y, x1 - x0, stripe_h, red, 240);
+                rect(x0, top_y + bh - stripe_h, x1 - x0, stripe_h, red, 240);
             }
         }
-        rect(bx, cy - bh * .5f, 1.4f * u, bh, red, 255);
-        rect(bx + bw - 1.4f * u, cy - bh * .5f, 1.4f * u, bh, red, 255);
-        const char *hdr = "WARNING  //  APPROACHING HUGE BATTLESHIP";
-        float hu = fminf(1.38f * u, (bw - 24.f) / fmaxf(1.f, (float)strlen(hdr) * 6.f));
-        center(bx + bw * .5f, cy - bh * .28f, hu, hdr, warn_col);
-        const char *bname = notice[0] ? notice : wave;
-        float bu = fminf(2.65f * u, (bw - 28.f) / fmaxf(1.f, (float)strlen(bname) * 6.f));
-        center(bx + bw * .5f, cy + bh * .06f, bu, bname, blend(PINK, WHITE, pulse * .35f));
+        rect(bx, top_y, 1.4f * u, bh, red, 255);
+        rect(bx + bw - 1.4f * u, top_y, 1.4f * u, bh, red, 255);
+        center(bx + bw * .5f, top_y + 6.5f * u, hu, hdr, warn_col);
+        center(bx + bw * .5f, top_y + 11.f * u + 7.f * hu, bu, bname, blend(PINK, WHITE, pulse * .35f));
     } else if (s->phase == 1 && s->notice && notice[0] && strcmp(notice, wave)) {
         bool intro = notice[0] == '!' || !strcmp(notice, sector);
         float size = u * (intro ? 2.45f : 1.21f);
@@ -520,8 +555,12 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
                 rect(px0 + k * (pip_w + pip_gap), card_y + 84 * t, pip_w, 8 * t,
                      k < lv[i] ? accent : 0x233352, 240);
             }
-            snprintf(buf, sizeof buf, "LEVEL %d / 4", lv[i]);
-            center(x0 + card_w * .5f, card_y + 104 * t, 1.35f * t, buf, DIM);
+            if (lv[i] >= 4) {
+                center(x0 + card_w * .5f, card_y + 104 * t, 1.35f * t, "MAXED (4 / 4)", AMBER);
+            } else {
+                snprintf(buf, sizeof buf, "LEVEL %d / 4", lv[i]);
+                center(x0 + card_w * .5f, card_y + 104 * t, 1.35f * t, buf, DIM);
+            }
             center(x0 + card_w * .5f, card_y + 140 * t, 1.5f * t, line1[i], WHITE);
             center(x0 + card_w * .5f, card_y + 168 * t, 1.5f * t, line2[i], WHITE);
         }
@@ -552,9 +591,11 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
             center(W * .5f, cy + 272 * t, t * 1.65f, "MOVE: WASD / MOUSE / STICK    BOMB: SPACE / A / RT", CYAN);
         } else {
             snprintf(buf, sizeof buf, "SCORE  %07d     BEST  %07d", s->score, s->best);
-            center(W * .5f, cy + 122 * t, t * 2.4f, buf, AMBER);
+            center(W * .5f, cy + 114 * t, t * 2.4f, buf, AMBER);
             snprintf(buf, sizeof buf, "SECTOR %02d  %s     MEDALS  %d/6", s->sector, sector, s->medals);
-            center(W * .5f, cy + 164 * t, t * 1.75f, buf, CYAN);
+            center(W * .5f, cy + 152 * t, t * 1.75f, buf, CYAN);
+            snprintf(buf, sizeof buf, "DIFFICULTY [TAB]:  %s", diff_label(s->difficulty));
+            center(W * .5f, cy + 184 * t, t * 1.55f, buf, diff_color(s->difficulty));
         }
         if (pause || s->ready)
             launch(W * .5f - 135 * t, cy + ch - 116 * t, t * 2.45f, pause ? "RESUME" : "RETRY", s->time);
@@ -624,7 +665,7 @@ void draw_hud(int ring_slot, const FrameData *s, const char *sector, const char 
     if (s->sound_notice) {
         const char *modes[] = {"SOUND ON", "EFFECTS ONLY", "MUTED"};
         rect(W - 96 * u, H - 73 * u, 90 * u, 20 * u, DARK, 230);
-        right(W - 12 * u, H - 67 * u, u, modes[s->sound], CYAN);
+        right(W - 12 * u, H - 67 * u, u, modes[SDL_clamp(s->sound, 0, 2)], CYAN);
     }
     if (screen.view_notice > 0) {
         screen.view_notice--;

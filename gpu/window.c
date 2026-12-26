@@ -220,6 +220,10 @@ static void pacing(void) {
 
 int sf_open(int mode) {
     diagnostic = mode == 2;
+    screen = (Display){0};
+    vsync = false;
+    deadline = interval = sample = 0;
+    frames = 0;
     q_head = q_tail = 0;
     prev_flash = prev_damage = 0.f;
     SDL_SetAppMetadata("Starfall", "0.3.0", "org.starfall.Arcade");
@@ -384,6 +388,11 @@ int sf_poll(Input *i) {
                 break;
             case SDL_GAMEPAD_BUTTON_BACK:
                 if (down) {
+                    if (screen.phase == 0 || screen.phase == 3) {
+                        i->key = 9;
+                        i->down = 1;
+                        return 1;
+                    }
                     screen.density = 0;
                     screen.view_notice = 110;
                 }
@@ -431,6 +440,18 @@ int sf_poll(Input *i) {
                 break;
             case SDLK_TAB:
                 i->key = 9;
+                break;
+            case SDLK_KP_1:
+                i->key = '1';
+                break;
+            case SDLK_KP_2:
+                i->key = '2';
+                break;
+            case SDLK_KP_3:
+                i->key = '3';
+                break;
+            case SDLK_KP_4:
+                i->key = '4';
                 break;
             case SDLK_F11:
             case SDLK_F:

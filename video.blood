@@ -92,6 +92,11 @@ priv fn geometry() needs { Video } {
 pub fn Game.native(mut g: Game, ev: NativeInput) -> bool {
     if ev.key == -1 { g.pause(); return true }
     if ev.key == -2 {
+        if g.phase == .Playing && g.upgrading {
+            g.upgrade_pick = g.hangar_slot_for_x(ev.x.to_i64())
+            if ev.down == 1 { g.choose_upgrade(g.upgrade_pick.to_u64()) }
+            return true
+        }
         if g.phase == .Playing { g.mouse = .Some((ev.x.to_i64(), ev.y.to_i64())) }
         if ev.down == 0 { return true }
     }
@@ -114,6 +119,7 @@ priv fn Flight.tick(mut f: Flight, mut g: Game) {
     g.tick()
     if g.phase == .Playing || g.phase == .Over {
         f.damage *= 0.935
+        if f.damage.abs() < 0.0005 { f.damage = 0.0 }
         if g.world.shield < shield { f.damage = -1.0 }
         if g.world.lives < lives { f.damage = 1.0 }
     }
@@ -200,7 +206,9 @@ priv fn Flight.enemy(mut f: Flight, foe: Foe, lag: f32, level: u64) {
             let roll = std.f32.sin(age * 0.025) * 0.157
             let mesh: f32 = if boss_hull(foe.design) == 3 { 16.0 } else { 9.0 + foe.design.to_f32() }
             let tint = boss_tint(foe.design)
-            f.objects.push(Instance { mesh, pitch: 0.08, roll, hit: o.hit * 0.15, glow: 1.25 + 0.58 * std.f32.sin(age * 0.12), r: tint.r, g: tint.g, b: tint.b, ..o })
+            // Keep long boss prows fully tucked above the top edge while holding during alarm wait.
+            let y_shift: f32 = if foe.y < 0 { units(foe.y) * 0.25 } else { 0.0 }
+            f.objects.push(Instance { mesh, y: y + y_shift, pitch: 0.08, roll, hit: o.hit * 0.15, glow: 1.25 + 0.58 * std.f32.sin(age * 0.12), r: tint.r, g: tint.g, b: tint.b, ..o })
         }
         .Striker => {
             for s in [-0.68f32, 0.68] {
@@ -233,10 +241,11 @@ priv fn Flight.boss_parts(mut f: Flight, w: World, lag: f32, t: f32) {
     let boss = w.foes[bi]
     let age = boss.age.to_f32() - lag
     let sway = std.f32.sin(age * 0.025) * 0.157
+    let y_shift: f32 = if boss.y < 0 { units(boss.y) * 0.25 } else { 0.0 }
     for p in w.parts {
         let (lx, ly) = p.place(boss)
         let px = units(lx) + p.width.to_f32() * 0.5 - units(boss.dx) * lag
-        let py = (units(ly) - units(boss.dy) * lag) * 2.0 + p.height.to_f32()
+        let py = (units(ly) - units(boss.dy) * lag) * 2.0 + p.height.to_f32() + y_shift
         if p.alive {
             let mesh: f32 = if p.kind.is_pod() { 18.0 } else { 17.0 }
             let tint = match p.kind {
@@ -293,7 +302,8 @@ pub fn Flight.battle(mut f: Flight, w: World, lag: f32, t: f32) {
     let y = units(w.ship_y) * 2.0 + 3.0 + units(f.old_y - w.ship_y) * 2.0 * lag
     if !w.is_over() {
         let power = 1.65 + 0.32 * std.f32.sin(t * 43.0)
-        let damaged_hull = w.lives == 2
+        // Hard mode starts at 2 lives, so only Normal/Easy show moderate damage at 2 lives.
+        let damaged_hull = w.lives == 2 && w.difficulty != 2
         let critical_hull = w.lives == 1
         for side in [-1.0f32, 1.0] {
             let nx = x + side * std.f32.cos(f.bank) * 0.80
@@ -504,6 +514,7 @@ priv fn fly(mut g: Game, mut prof: Profile, path: str, silent: bool, mut player:
                     g.world = World.new(pw, PLAY_HEIGHT, g.seed)
                     g.world.set_difficulty(g.difficulty)
                     g.upgrading = false
+                    g.upgrade_pick = 0
                     g.world.ship_cue(.Launch)
                     g.tape = Recorder.new(g.world)
                     f.bank = 0.0

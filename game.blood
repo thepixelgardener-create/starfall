@@ -85,6 +85,23 @@ pub fn Game.bomb(mut g: Game) -> bool {
     g.world.bomb()
 }
 
+/// Installs a hangar upgrade and records it in the replay.
+pub fn Game.choose_upgrade(mut g: Game, choice: u64) {
+    let pick = std.num.min(choice, 2)
+    g.check_tape()
+    g.tape.upgrade(pick)
+    g.world.apply_upgrade(pick)
+    g.upgrading = false
+    g.upgrade_pick = pick.to_i32()
+}
+
+/// Maps a horizontal playfield coordinate (in world units) to hangar card 0, 1, or 2.
+pub fn Game.hangar_slot_for_x(g: Game, world_x: i64) -> i32 {
+    let mid = g.world.width * CELL / 2
+    let band = g.world.width * CELL / 4
+    if world_x < mid - band { 0 } else if world_x > mid + band { 2 } else { 1 }
+}
+
 /// Starts the recording again if the world was replaced before its first step.
 priv fn Game.check_tape(mut g: Game) {
     if g.world.step == 0 && !g.tape.follows(g.world) { g.tape = Recorder.new(g.world) }
@@ -119,15 +136,14 @@ pub fn Game.tick(mut g: Game) {
     g.clock += 1
     match g.phase {
         .Playing => {
-            if !g.attract && g.world.upgrade_pending {
+            if !g.attract && g.world.upgrade_pending && !g.world.is_over() {
                 g.upgrading = true
                 g.held = Held {}
                 g.mouse = .None
-                g.world.drift()
+                g.world.lean = 0
                 return
             }
             if g.upgrading {
-                g.world.drift()
                 return
             }
             let steer = g.steer()
@@ -174,7 +190,16 @@ pub fn Game.on_event(mut g: Game, ev: terminal.Event) -> tui.Action {
         }
         terminal.Event.Mouse { kind, button, col, row, .. } => {
             let cell = CELL.to_f32() / g.frame.zoom
-            g.mouse = .Some((((col.to_f32() + 0.5 - g.frame.left) * cell).to_i64(), ((row.to_f32() + 0.5 - g.frame.top) * cell).to_i64()))
+            let mx = ((col.to_f32() + 0.5 - g.frame.left) * cell).to_i64()
+            let my = ((row.to_f32() + 0.5 - g.frame.top) * cell).to_i64()
+            if g.phase == .Playing && g.upgrading {
+                g.upgrade_pick = g.hangar_slot_for_x(mx)
+                if kind == terminal.MOUSE_PRESS && button == 0 {
+                    g.choose_upgrade(g.upgrade_pick.to_u64())
+                }
+                return .Redraw
+            }
+            g.mouse = .Some((mx, my))
             if kind == terminal.MOUSE_PRESS && button == 0 {
                 if g.phase == .Playing { let _ = g.bomb() } else { g.go() }
             }
@@ -219,22 +244,30 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
     if g.phase == .Playing && g.upgrading {
         if is_repeat { return .None }
         if code == 'q' { return .Quit }
-        if code == '1' || code == '2' || code == '3' {
-            g.world.apply_upgrade((code - '1').to_u64())
-            g.upgrading = false
+        if code == terminal.KEY_ESCAPE || code == 'p' {
+            g.pause()
             return .Redraw
         }
-        if code == terminal.KEY_LEFT || code == 'a' {
+        if code == 'm' {
+            g.mix_until = 0
+            g.sound = match g.sound { .All => .Effects, .Effects => .Silent, .Silent => .All }
+            g.sound_until = g.clock + 100
+            return .Redraw
+        }
+        if code == '1' || code == '2' || code == '3' {
+            g.choose_upgrade((code - '1').to_u64())
+            return .Redraw
+        }
+        if code == terminal.KEY_LEFT || code == 'a' || code == terminal.KEY_UP || code == 'w' {
             g.upgrade_pick = (g.upgrade_pick + 2) % 3
             return .Redraw
         }
-        if code == terminal.KEY_RIGHT || code == 'd' {
+        if code == terminal.KEY_RIGHT || code == 'd' || code == terminal.KEY_DOWN || code == 's' {
             g.upgrade_pick = (g.upgrade_pick + 1) % 3
             return .Redraw
         }
         if code == ' ' || code == terminal.KEY_ENTER {
-            g.world.apply_upgrade(g.upgrade_pick.to_u64())
-            g.upgrading = false
+            g.choose_upgrade(g.upgrade_pick.to_u64())
             return .Redraw
         }
         return .None
@@ -245,7 +278,7 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
     }
     if is_repeat { return .None }
     if code == 'q' { return .Quit }
-    if g.phase == .Title && (code == 9 || code == 'g') {
+    if (g.phase == .Title || g.phase == .Over) && (code == 9 || code == 'g') {
         g.difficulty = (g.difficulty + 1) % 3
         return .Redraw
     }

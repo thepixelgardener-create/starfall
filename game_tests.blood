@@ -360,3 +360,68 @@ test "bombs from the keys go through the recording" {
         assert tape.events.len() == 1 && tape.events[0] == ReplayEvent { wait: 10, action: .Bomb }
     }
 }
+
+test "stage upgrade hangar handles keys, repeat, arrows, pause, mute, mouse, and preserves warp" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(96, 34)
+        let _ = r.press(' ')
+        r.game.world.boss_called = true
+        r.game.world.foes.push(Foe { kind: .Boss, x: 30 * CELL, y: 2 * CELL, dx: 0, dy: 0, home: 30 * CELL, hp: 5, full: 5 })
+        assert r.game.bomb()
+        assert r.game.world.upgrade_pending && r.game.world.warp == 150
+        r.game.tick()
+        assert r.game.upgrading && r.game.upgrade_pick == 0
+
+        // Staying in the hangar must NOT drain the post-boss warp counter.
+        for _ in 0..100 { r.game.tick() }
+        assert r.game.upgrading && r.game.world.warp == 150
+
+        // Key repeats are ignored; arrows/WASD navigate; M toggles sound; P pauses and resumes cleanly.
+        let _ = r.send('1', terminal.KEY_REPEAT)
+        assert r.game.upgrading && r.game.world.upg_fire == 0
+        let _ = r.press(terminal.KEY_DOWN)
+        assert r.game.upgrade_pick == 1
+        let _ = r.press('d')
+        assert r.game.upgrade_pick == 2
+        let _ = r.press('m')
+        assert r.game.sound == .Effects && r.game.upgrading
+        let _ = r.press('p')
+        assert r.game.phase == .Paused && r.game.upgrading
+        let _ = r.press(' ')
+        assert r.game.phase == .Playing && r.game.upgrading
+
+        r.draw()
+        assert r.shows("SHIP UPGRADE") && r.shows("> [3] THRUSTERS")
+        for c in r.stage.text.chars { assert c >= 32 && c < 127 }
+
+        // Clicking the mouse in terminal hangar selects & installs a card, never wasting a bomb.
+        let bombs_before = r.game.world.bombs
+        let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 5, row: 10, mods: 0 })
+        assert !r.game.upgrading && r.game.world.upg_fire == 1 && r.game.world.bombs == bombs_before
+        assert r.game.world.warp == 150
+    }
+}
+
+test "difficulty cycles on title and game over and persists across retries" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(96, 34)
+        assert r.game.difficulty == 1
+        r.draw()
+        assert r.shows("difficulty: NORMAL")
+        let _ = r.press(9)
+        assert r.game.difficulty == 2
+        r.draw()
+        assert r.shows("difficulty: HARD")
+        let _ = r.press(' ')
+        assert r.game.phase == .Playing && r.game.world.difficulty == 2 && r.game.world.lives == 2 && r.game.world.bombs == 1
+
+        // Die and switch to Easy on Game Over before retrying.
+        r.game.world.lives = 0
+        r.game.tick()
+        assert r.game.phase == .Over
+        let _ = r.press('g')
+        assert r.game.difficulty == 0
+        let _ = r.press(' ')
+        assert r.game.phase == .Playing && r.game.world.difficulty == 0 && r.game.world.lives == MAX_LIVES && r.game.world.bombs == 3
+    }
+}

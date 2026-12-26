@@ -530,3 +530,36 @@ test "arcade volley of detonations retains the attack, low end and stereo crackl
         assert (hit.attack_contrast_db() ?? 0.0) > 3.5
     }
 }
+
+test "triple boss arrival alarm klaxons stay click-free and clipped-free" {
+    let m = Mixer.new()
+    let total: u64 = 160 * 800
+    let buf = audio.Buffer.silent(audio.SR, total)
+    let bytes = std.bytes.Bytes.with_capacity(3200)
+    let st = ScoreState { theme: .Boss, sector: 2, build: 2 }
+    for tick in 0..160u64 {
+        let ev: [SoundEvent] = if tick == 0 || tick == 55 || tick == 110 {
+            [SoundEvent { cue: .Warning, pan: 0.0 }]
+        } else { [] }
+        m.render(st, ev, mut bytes, 800)
+        unpack_to_buf(bytes, mut buf, tick * 800, 800)
+    }
+    let qa = audio.analyze_qa(buf, -14.0, 5.0, -2.0)
+    assert qa.passed && qa.click_count == 0 && qa.clipped_samples == 0 && qa.true_peak_dbtp <= -2.0
+}
+
+test "malformed control packets decode safely without panicking" {
+    let events: Vec<SoundEvent> = []
+    let empty = decode_tick([], mut events)
+    assert empty.theme == .Title && events.is_empty()
+    let weird: [u8; 11] = [99, 99, 0, 99, 2, 99, 99, 99, 128, 0, 200]
+    let out = decode_tick(weird, mut events)
+    assert out.theme == .End && out.mode == .Silent && out.sector == 1 && out.build == 2
+    assert out.music_volume == 10 && out.effects_volume == 10 && events.len() == 1 && events[0].cue == .Gun
+
+    let b = std.bytes.Bytes.new()
+    encode_tick(mut b, ScoreState { sector: 0, build: 9, music_volume: 99, effects_volume: -5 }, [])
+    events.clear()
+    let back = decode_tick(b.view_of(), mut events)
+    assert back.sector == 1 && back.build == 2 && back.music_volume == 10 && back.effects_volume == 0
+}

@@ -8,36 +8,63 @@ layout(rgba8, binding = 0) writeonly uniform image2D out_cells;
 
 layout(location = 0) uniform ivec2 grid_size;
 
+const int DENSITY[10] = int[](32, 46, 58, 59, 43, 120, 88, 79, 35, 64);
+
 void main(){
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
     if (gid.x >= grid_size.x || gid.y >= grid_size.y)
         return;
-    vec2 grid = vec2(grid_size);
-    vec2 uv = (vec2(gid) + 0.5) / grid;
-    vec3 sum = vec3(0.0), peak = vec3(0.0);
-    float samples[8];
-    float lo = 8.0, hi = 0.0;
-    for (int i = 0; i < 8; i++) {
-        vec2 delta = vec2((float(i % 2) - 0.5) * 0.5, (float(i / 2) - 1.5) * 0.25);
-        vec3 c = texture(hdr, uv + delta / grid).rgb;
-        float l = max(max(c.r, c.g), c.b);
-        lo = min(lo, l);
-        hi = max(hi, l);
-        samples[i] = l;
-        sum += c;
-        peak = max(peak, c);
-    }
-    int pattern = 0;
-    for (int j = 0; j < 8; j++) {
-        int v = int(clamp((samples[j] - lo) * 3.0 / max(0.009, hi - lo) + 0.5, 0.0, 3.0));
-        pattern |= v << (2 * j);
-    }
-    float glyph = texelFetch(strokes, ivec2(pattern & 255, pattern >> 8), 0).r;
+    vec2 inv_grid = 1.0 / vec2(grid_size);
+    vec2 uv = (vec2(gid) + 0.5) * inv_grid;
+    float dx = 0.25 * inv_grid.x;
+    float dy = 0.25 * inv_grid.y;
+    float y0 = uv.y - 1.5 * dy;
+    float y1 = uv.y - 0.5 * dy;
+    float y2 = uv.y + 0.5 * dy;
+    float y3 = uv.y + 1.5 * dy;
+    float xl = uv.x - dx;
+    float xr = uv.x + dx;
+
+    // Issue all 8 HDR taps cleanly in registers (no indexed local array spills).
+    vec3 c0 = texture(hdr, vec2(xl, y0)).rgb;
+    vec3 c1 = texture(hdr, vec2(xr, y0)).rgb;
+    vec3 c2 = texture(hdr, vec2(xl, y1)).rgb;
+    vec3 c3 = texture(hdr, vec2(xr, y1)).rgb;
+    vec3 c4 = texture(hdr, vec2(xl, y2)).rgb;
+    vec3 c5 = texture(hdr, vec2(xr, y2)).rgb;
+    vec3 c6 = texture(hdr, vec2(xl, y3)).rgb;
+    vec3 c7 = texture(hdr, vec2(xr, y3)).rgb;
+
+    float s0 = max(max(c0.r, c0.g), c0.b);
+    float s1 = max(max(c1.r, c1.g), c1.b);
+    float s2 = max(max(c2.r, c2.g), c2.b);
+    float s3 = max(max(c3.r, c3.g), c3.b);
+    float s4 = max(max(c4.r, c4.g), c4.b);
+    float s5 = max(max(c5.r, c5.g), c5.b);
+    float s6 = max(max(c6.r, c6.g), c6.b);
+    float s7 = max(max(c7.r, c7.g), c7.b);
+
+    float lo = min(min(min(s0, s1), min(s2, s3)), min(min(s4, s5), min(s6, s7)));
+    float hi = max(max(max(s0, s1), max(s2, s3)), max(max(s4, s5), max(s6, s7)));
+    vec3 sum = c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7;
+    vec3 peak = max(max(max(c0, c1), max(c2, c3)), max(max(c4, c5), max(c6, c7)));
+
+    float glyph;
     if (hi - lo < max(0.006, hi * 0.36)) {
-        // Fixed spatial dithering keeps unchanged cells completely flicker-free across frames.
+        // Flat cell: skip bit-packing and random 64 KB stroke table fetch (~80% of screen).
         float dither = fract(52.982 * fract(dot(vec2(gid) + 0.5, vec2(0.06711, 0.00584))));
-        const int density[10] = int[](32, 46, 58, 59, 43, 120, 88, 79, 35, 64);
-        glyph = float(density[clamp(int(9.4 * sqrt(hi) + dither - 0.35), 0, 9)]) / 255.0;
+        glyph = float(DENSITY[clamp(int(9.4 * sqrt(hi) + dither - 0.35), 0, 9)]) * (1.0 / 255.0);
+    } else {
+        float inv_span = 3.0 / max(0.009, hi - lo);
+        int pattern = int(clamp((s0 - lo) * inv_span + 0.5, 0.0, 3.0))
+                    | (int(clamp((s1 - lo) * inv_span + 0.5, 0.0, 3.0)) << 2)
+                    | (int(clamp((s2 - lo) * inv_span + 0.5, 0.0, 3.0)) << 4)
+                    | (int(clamp((s3 - lo) * inv_span + 0.5, 0.0, 3.0)) << 6)
+                    | (int(clamp((s4 - lo) * inv_span + 0.5, 0.0, 3.0)) << 8)
+                    | (int(clamp((s5 - lo) * inv_span + 0.5, 0.0, 3.0)) << 10)
+                    | (int(clamp((s6 - lo) * inv_span + 0.5, 0.0, 3.0)) << 12)
+                    | (int(clamp((s7 - lo) * inv_span + 0.5, 0.0, 3.0)) << 14);
+        glyph = texelFetch(strokes, ivec2(pattern & 255, pattern >> 8), 0).r;
     }
     imageStore(out_cells, gid, vec4(sqrt(clamp(sum * 0.083 + peak * 0.34, 0.0, 1.0)), glyph));
 }

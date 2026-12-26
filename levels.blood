@@ -168,6 +168,7 @@ pub fn World.lay_out(mut w: World) {
     w.plan = plan
     w.wave_at = 0
     w.queue.clear()
+    w.boss_alarm = 0
     w.boss_phase = 0
     w.parts.clear()
     w.charge = 0
@@ -231,9 +232,14 @@ pub fn World.call_boss(mut w: World) {
     w.say("!! ${boss_name(sector_kind(w.sector))} !!", 180)
     w.spawn(.Boss, (w.width - 25) / 2, 0)
     let boss = w.foes.len() - 1
-    w.foes[boss].armor = boss_armor(w.sector)
+    w.foes[boss].armor = w.scale_hp(boss_armor(w.sector))
     w.foes[boss].armor_full = w.foes[boss].armor
-    w.parts = boss_parts(w.sector)
+    let parts = boss_parts(w.sector)
+    for p in mut parts {
+        p.hp = w.scale_hp(p.hp)
+        p.full = p.hp
+    }
+    w.parts = parts
 }
 
 /// What a sector's boss carries: two turrets, from sector 3 a shield pod, and from 6 a plasma pod.
@@ -574,6 +580,7 @@ priv fn quicker(dx: i64) -> i64 {
 /// Starts a new phase when the boss has lost another third: it shrugs off the shots in the air,
 /// calls in help (one of them carrying a pickup), and fights harder.
 priv fn World.watch_boss(mut w: World) {
+    if w.boss_waiting() { return }
     for i in 0..w.foes.len() {
         let f = w.foes[i]
         if f.kind != .Boss { continue }

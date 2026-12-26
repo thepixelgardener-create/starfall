@@ -55,6 +55,7 @@ static GLsync ring_fence[RING_SLOTS];
 static int ring_slot;
 
 static int sw, sh, bw, bh, cols, rows;
+static bool image_nearest;
 static float view[4];
 
 // Coupled spring-grid space warp (inspired by b2d's Swarm example, MIT).
@@ -63,6 +64,7 @@ typedef struct {
 } WarpKnot;
 static WarpKnot warp_knots[WARP_W * WARP_H];
 static float warp_upload[WARP_W * WARP_H * 2];
+static bool warp_active;
 static int warp_last_step = -1;
 static int warp_last_phase = -1;
 static float warp_last_flash = 0.f;
@@ -187,6 +189,7 @@ static void *ring_create(GLuint *buf, size_t bytes) {
 static void warp_reset(void) {
     memset(warp_knots, 0, sizeof warp_knots);
     memset(warp_upload, 0, sizeof warp_upload);
+    warp_active = false;
     if (tex[WARP])
         glTextureSubImage2D(tex[WARP], 0, 0, 0, WARP_W, WARP_H, GL_RG, GL_FLOAT, warp_upload);
 }
@@ -196,20 +199,25 @@ static void warp_push(float u, float v, float radius_u, float power) {
     float cy = v * (WARP_H - 1);
     float rx = radius_u * WARP_W;
     float ry = radius_u * WARP_H * (screen.w / fmaxf(1.f, (float)screen.h));
+    float inv_rx = 1.f / fmaxf(0.001f, rx);
+    float inv_ry = 1.f / fmaxf(0.001f, ry);
     int x0 = SDL_max(0, (int)floorf(cx - rx));
     int x1 = SDL_min(WARP_W - 1, (int)ceilf(cx + rx));
     int y0 = SDL_max(0, (int)floorf(cy - ry));
     int y1 = SDL_min(WARP_H - 1, (int)ceilf(cy + ry));
     for (int j = y0; j <= y1; j++) {
+        float dy = (j - cy) * inv_ry;
+        float dy2 = dy * dy;
         for (int i = x0; i <= x1; i++) {
-            float dx = (i - cx) / fmaxf(0.001f, rx);
-            float dy = (j - cy) / fmaxf(0.001f, ry);
-            float d = hypotf(dx, dy) + 0.02f;
-            if (d < 1.f) {
+            float dx = (i - cx) * inv_rx;
+            float d2 = dx * dx + dy2;
+            if (d2 < 0.9604f) {
+                float d = sqrtf(d2) + 0.02f;
                 float p = power * (1.f - d) / d;
                 WarpKnot *k = &warp_knots[j * WARP_W + i];
                 k->vx += dx * p;
                 k->vy += dy * p;
+                warp_active = true;
             }
         }
     }
@@ -217,7 +225,7 @@ static void warp_push(float u, float v, float radius_u, float power) {
 
 static void warp_step(const FrameData *s, const Particle *fx, size_t count) {
     if (s->phase != 1) {
-        if (warp_last_phase == 1)
+        if (warp_active)
             warp_reset();
         warp_last_phase = s->phase;
         warp_last_step = s->step;
@@ -225,7 +233,7 @@ static void warp_step(const FrameData *s, const Particle *fx, size_t count) {
         return;
     }
     int dstep = (warp_last_phase == 1 && s->step >= warp_last_step) ? SDL_min(s->step - warp_last_step, 4) : 1;
-    if (warp_last_phase != 1)
+    if (warp_last_phase != 1 && warp_active)
         warp_reset();
     warp_last_phase = s->phase;
     warp_last_step = s->step;
@@ -253,27 +261,46 @@ static void warp_step(const FrameData *s, const Particle *fx, size_t count) {
         }
     }
 
+    // Skip simulation and GPU texture upload completely when the grid is at rest.
+    if (!warp_active)
+        return;
+
     // Near-critically damped spring grid: crisp ~0.35s snap without lingering wobble.
     const float dt = 1.f / 60.f;
     const float slow = 1.f / (1.f + 14.5f * dt);
+    bool live = false;
     for (int iter = 0; iter < dstep; iter++) {
+        live = false;
         for (int j = 0; j < WARP_H; j++) {
+            bool edge_y = (j == 0 || j == WARP_H - 1);
+            int row = j * WARP_W;
             for (int i = 0; i < WARP_W; i++) {
-                int at = j * WARP_W + i;
+                int at = row + i;
                 WarpKnot k = warp_knots[at];
-                float sx = 0.f, sy = 0.f, n = 0.f;
-                if (i > 0) { sx += warp_knots[at - 1].x; sy += warp_knots[at - 1].y; n += 1.f; }
-                if (i + 1 < WARP_W) { sx += warp_knots[at + 1].x; sy += warp_knots[at + 1].y; n += 1.f; }
-                if (j > 0) { sx += warp_knots[at - WARP_W].x; sy += warp_knots[at - WARP_W].y; n += 1.f; }
-                if (j + 1 < WARP_H) { sx += warp_knots[at + WARP_W].x; sy += warp_knots[at + WARP_W].y; n += 1.f; }
-                k.vx += ((sx / n - k.x) * 160.f - k.x * 95.f) * dt;
-                k.vy += ((sy / n - k.y) * 160.f - k.y * 95.f) * dt;
-                k.vx *= slow;
-                k.vy *= slow;
+                float avg_x, avg_y;
+                if (!edge_y && i > 0 && i + 1 < WARP_W) {
+                    avg_x = (warp_knots[at - 1].x + warp_knots[at + 1].x +
+                             warp_knots[at - WARP_W].x + warp_knots[at + WARP_W].x) * 0.25f;
+                    avg_y = (warp_knots[at - 1].y + warp_knots[at + 1].y +
+                             warp_knots[at - WARP_W].y + warp_knots[at + WARP_W].y) * 0.25f;
+                } else {
+                    float sx = 0.f, sy = 0.f, n = 0.f;
+                    if (i > 0) { sx += warp_knots[at - 1].x; sy += warp_knots[at - 1].y; n += 1.f; }
+                    if (i + 1 < WARP_W) { sx += warp_knots[at + 1].x; sy += warp_knots[at + 1].y; n += 1.f; }
+                    if (j > 0) { sx += warp_knots[at - WARP_W].x; sy += warp_knots[at - WARP_W].y; n += 1.f; }
+                    if (j + 1 < WARP_H) { sx += warp_knots[at + WARP_W].x; sy += warp_knots[at + WARP_W].y; n += 1.f; }
+                    float inv_n = 1.f / n;
+                    avg_x = sx * inv_n;
+                    avg_y = sy * inv_n;
+                }
+                k.vx = (k.vx + ((avg_x - k.x) * 160.f - k.x * 95.f) * dt) * slow;
+                k.vy = (k.vy + ((avg_y - k.y) * 160.f - k.y * 95.f) * dt) * slow;
                 k.x = SDL_clamp(k.x + k.vx * dt, -0.014f, 0.014f);
                 k.y = SDL_clamp(k.y + k.vy * dt, -0.014f, 0.014f);
                 if (fabsf(k.x) < 0.00015f && fabsf(k.vx) < 0.001f) { k.x = 0.f; k.vx = 0.f; }
                 if (fabsf(k.y) < 0.00015f && fabsf(k.vy) < 0.001f) { k.y = 0.f; k.vy = 0.f; }
+                if (k.x != 0.f || k.y != 0.f || k.vx != 0.f || k.vy != 0.f)
+                    live = true;
                 warp_knots[at] = k;
             }
         }
@@ -283,6 +310,7 @@ static void warp_step(const FrameData *s, const Particle *fx, size_t count) {
         warp_upload[i * 2 + 1] = warp_knots[i].y;
     }
     glTextureSubImage2D(tex[WARP], 0, 0, 0, WARP_W, WARP_H, GL_RG, GL_FLOAT, warp_upload);
+    warp_active = live;
 }
 
 bool renderer_open(void) {
@@ -326,7 +354,8 @@ bool renderer_open(void) {
     tex_filter(tex[WARP], GL_LINEAR, GL_CLAMP_TO_EDGE);
     warp_reset();
 
-    hud_open();
+    if (!hud_open())
+        return false;
     return glGetError() == GL_NO_ERROR;
 }
 
@@ -337,6 +366,12 @@ void renderer_close(void) {
             ring_fence[i] = NULL;
         }
     }
+    ring_slot = 0;
+    warp_active = false;
+    warp_last_step = -1;
+    warp_last_phase = -1;
+    warp_last_flash = 0.f;
+    image_nearest = false;
     hud_close();
     for (int i = 0; i < MODELS; i++) {
         free(mesh_stage[i]);
@@ -379,7 +414,7 @@ void sf_strokes(const uint8_t *lookup, size_t n) {
 }
 
 void sf_mesh(int id, const float *v, size_t n) {
-    if (id < 0 || id >= MODELS || n % 30)
+    if (id < 0 || id >= MODELS || !n || n % 30)
         return;
     free(mesh_stage[id]);
     mesh_stage[id] = (float *)malloc(n * sizeof(float));
@@ -487,16 +522,18 @@ static bool fit(const FrameData *s) {
         sh = y;
         bw = target_bw;
         bh = target_bh;
+        image_nearest = crisp_low;
         if (!alloc_tex(IMAGE, GL_R11F_G11F_B10F, sw, sh, crisp_low ? GL_NEAREST : GL_LINEAR) ||
-            !alloc_tex(GLOW, GL_RGBA16F, bw, bh, GL_LINEAR) ||
-            !alloc_tex(HALO, GL_RGBA16F, bw, bh, GL_LINEAR))
+            !alloc_tex(GLOW, GL_R11F_G11F_B10F, bw, bh, GL_LINEAR) ||
+            !alloc_tex(HALO, GL_R11F_G11F_B10F, bw, bh, GL_LINEAR))
             return false;
         glNamedFramebufferTexture(scene_fbo, GL_COLOR_ATTACHMENT0, tex[IMAGE], 0);
         glNamedRenderbufferStorage(depth, GL_DEPTH_COMPONENT24, sw, sh);
         glNamedFramebufferRenderbuffer(scene_fbo, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
         if (glCheckNamedFramebufferStatus(scene_fbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             return false;
-    } else if (tex[IMAGE]) {
+    } else if (tex[IMAGE] && crisp_low != image_nearest) {
+        image_nearest = crisp_low;
         tex_filter(tex[IMAGE], crisp_low ? GL_NEAREST : GL_LINEAR, GL_CLAMP_TO_EDGE);
     }
     float base_cell = fmaxf(4.f, fminf(h / 200.f, w / 296.f));
@@ -560,28 +597,42 @@ static void models(const Instance *objects, size_t count, const Particle *fx, si
     if (!total)
         return;
 
-    // Bucket-sort instances by mesh ID in L1 cache, then stream once into persistent SSBO.
+    // Bucket-sort instances by mesh ID in L1 cache, compute world AABB for light culling,
+    // then stream once into persistent SSBO.
     static Instance sorted[MAX_INSTANCES];
+    float min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f;
     for (size_t j = 0; j < clamped; j++) {
         unsigned id = (unsigned)objects[j].mesh;
-        if (id < MODELS)
-            sorted[cursor[id]++] = objects[j];
+        if (id < MODELS) {
+            const Instance *o = &objects[j];
+            sorted[cursor[id]++] = *o;
+            float pad = ((id >= 9 && id <= 11) || id == 16) ? 16.f : fmaxf(4.f, o->scale * 3.5f);
+            min_x = fminf(min_x, o->x - pad);
+            max_x = fmaxf(max_x, o->x + pad);
+            min_y = fminf(min_y, o->y - pad);
+            max_y = fmaxf(max_y, o->y + pad);
+        }
     }
     stream_copy(inst_map + (size_t)ring_slot * MAX_INSTANCES, sorted, (size_t)total * sizeof(Instance));
 
-    // Collect up to 64 dynamic lights (explosions & shockwaves prioritized first).
+    // Collect up to 64 nearby dynamic lights (explosions & shockwaves prioritized first;
+    // skip dim background star streaks and lights far outside the mesh bounding box).
     float lights[MAX_LAMPS * 4];
     int num = 0;
     for (int pass = 0; pass < 2 && num < MAX_LAMPS; pass++) {
+        float reach = pass == 0 ? 28.f : 14.f;
         for (size_t i = 0; i < n && num < MAX_LAMPS; i++) {
             int k = (int)fx[i].kind;
             bool major = (k == 6 || k == 5);
-            bool minor = (k == 2 || k == 3);
+            bool minor = (k == 3) || (k == 2 && fx[i].power >= 0.45f);
             if ((pass == 0 && !major) || (pass == 1 && !minor))
                 continue;
+            float lx = fx[i].x, ly = fx[i].y;
+            if (lx < min_x - reach || lx > max_x + reach || ly < min_y - reach || ly > max_y + reach)
+                continue;
             float *l = lights + num * 4;
-            l[0] = fx[i].x;
-            l[1] = fx[i].y;
+            l[0] = lx;
+            l[1] = ly;
             l[2] = major ? .06f : .45f;
             l[3] = fx[i].power * (fx[i].r > .6f ? .79f : -.39f);
             num++;
@@ -617,7 +668,7 @@ static void finish(const FrameData *s) {
     glUniform2i(2, bw, bh);
     for (int j = 0; j < 2; j++) {
         glBindTextureUnit(0, tex[j ? GLOW : IMAGE]);
-        glBindImageTexture(0, tex[j ? HALO : GLOW], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+        glBindImageTexture(0, tex[j ? HALO : GLOW], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R11F_G11F_B10F);
         glUniform2f(0, j ? 0.f : 1.f / 384.f, j ? 1.f / 216.f : 0.f);
         glUniform1i(1, !j);
         glDispatchCompute((GLuint)((bw + 15) / 16), (GLuint)((bh + 7) / 8), 1);
@@ -643,7 +694,6 @@ static void finish(const FrameData *s) {
     glBindTextureUnit(1, tex[GRID]);
     glBindTextureUnit(2, tex[LETTERS]);
     glBindTextureUnit(3, tex[HALO]);
-    glBindTextureUnit(4, tex[WARP]);
     glUniform2f(0, (float)cols, (float)rows);
     if (s->phase == 0)
         glUniform4f(1, 0.f, 0.f, 1.f, 1.f);
@@ -654,6 +704,7 @@ static void finish(const FrameData *s) {
     float alarm_pulse = (s->phase == 1 && s->boss == 2) ? (.5f + .5f * sinf(s->time * 11.5f)) : 0.f;
     float low_hull = (s->phase == 1 && s->lives == 1) ? (.5f + .5f * sinf(s->time * 7.5f)) : 0.f;
     glUniform2f(3, alarm_pulse, low_hull);
+    glUniform2f(4, 1.f / (float)sw, 1.f / (float)sh);
     triangle();
 }
 
@@ -666,7 +717,9 @@ static void label(char *to, const uint8_t *src, size_t n) {
 
 static void ring_wait(void) {
     if (ring_fence[ring_slot]) {
-        glClientWaitSync(ring_fence[ring_slot], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
+        GLenum res = GL_TIMEOUT_EXPIRED;
+        for (int tries = 0; tries < 5 && res == GL_TIMEOUT_EXPIRED; tries++)
+            res = glClientWaitSync(ring_fence[ring_slot], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ULL);
         glDeleteSync(ring_fence[ring_slot]);
         ring_fence[ring_slot] = NULL;
     }
@@ -685,6 +738,7 @@ int sf_frame(const FrameData *s, const Instance *objects, size_t n, const Partic
     if (!bake_meshes() || !fit(s) || behind > count)
         return 0;
 
+    screen.phase = s->phase;
     ring_wait();
     pad_update_rumble(s);
 
@@ -711,13 +765,16 @@ int sf_frame(const FrameData *s, const Instance *objects, size_t n, const Partic
     glUniform4f(0, s->time, screen.w / (float)screen.h, (float)((s->sector - 1) % 6), s->phase == 0 ? 1.f : 0.f);
     glUniform1f(1, s->boss ? 1.f : s->progress);
     glUniform2f(2, s->warp, s->pan);
-    glUniform1f(3, beat);
+    glUniform2f(3, beat, warp_active ? 1.f : 0.f);
     triangle();
 
     if (s->phase != 0) {
+        int sx = (int)floorf(screen.left * sw / screen.w);
+        int sy = (int)floorf(screen.top * sh / screen.h);
+        int sx1 = (int)ceilf((screen.left + screen.wide) * sw / screen.w);
+        int sy1 = (int)ceilf((screen.top + screen.tall) * sh / screen.h);
         glEnable(GL_SCISSOR_TEST);
-        glScissor((int)(screen.left * sw / screen.w), (int)(screen.top * sh / screen.h),
-                  (int)ceilf(screen.wide * sw / screen.w), (int)ceilf(screen.tall * sh / screen.h));
+        glScissor(sx, sy, SDL_max(1, sx1 - sx), SDL_max(1, sy1 - sy));
     }
     draw_fx(0, (int)fx_behind, s->time);
     models(objects, n, fx, fx_total);

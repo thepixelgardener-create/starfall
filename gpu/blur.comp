@@ -1,25 +1,41 @@
 #version 450 core
-// OpenGL 4.5 separable bloom compute pass.
+// OpenGL 4.5 separable bloom compute pass with compile-time Gaussian weights.
 layout(local_size_x = 16, local_size_y = 8) in;
 
 layout(binding = 0) uniform sampler2D source;
-layout(rgba16f, binding = 0) writeonly uniform image2D dst_img;
+layout(r11f_g11f_b10f, binding = 0) writeonly uniform image2D dst_img;
 
 layout(location = 0) uniform vec2 axis;
 layout(location = 1) uniform int first;
 layout(location = 2) uniform ivec2 dst_size;
+
+const float W0 = 0.22000000;
+const float W1 = 0.18935576;
+const float W2 = 0.12073858;
+const float W3 = 0.05703320;
+const float W4 = 0.01995790;
 
 void main(){
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
     if (gid.x >= dst_size.x || gid.y >= dst_size.y)
         return;
     vec2 uv = (vec2(gid) + 0.5) / vec2(dst_size);
-    vec3 c = vec3(0.0);
-    for (int i = -4; i <= 4; i++) {
-        vec3 v = texture(source, uv + axis * float(i)).rgb;
-        if (first != 0)
-            v = max(v - 0.12, 0.0);
-        c += v * exp(-0.15 * float(i * i)) * 0.22;
+    vec2 a2 = axis * 2.0;
+    vec2 a3 = axis * 3.0;
+    vec2 a4 = axis * 4.0;
+    vec3 c;
+    if (first != 0) {
+        c  = max(texture(source, uv).rgb - 0.12, 0.0) * W0;
+        c += (max(texture(source, uv - axis).rgb - 0.12, 0.0) + max(texture(source, uv + axis).rgb - 0.12, 0.0)) * W1;
+        c += (max(texture(source, uv - a2).rgb   - 0.12, 0.0) + max(texture(source, uv + a2).rgb   - 0.12, 0.0)) * W2;
+        c += (max(texture(source, uv - a3).rgb   - 0.12, 0.0) + max(texture(source, uv + a3).rgb   - 0.12, 0.0)) * W3;
+        c += (max(texture(source, uv - a4).rgb   - 0.12, 0.0) + max(texture(source, uv + a4).rgb   - 0.12, 0.0)) * W4;
+    } else {
+        c  = texture(source, uv).rgb * W0;
+        c += (texture(source, uv - axis).rgb + texture(source, uv + axis).rgb) * W1;
+        c += (texture(source, uv - a2).rgb   + texture(source, uv + a2).rgb)   * W2;
+        c += (texture(source, uv - a3).rgb   + texture(source, uv + a3).rgb)   * W3;
+        c += (texture(source, uv - a4).rgb   + texture(source, uv + a4).rgb)   * W4;
     }
     imageStore(dst_img, gid, vec4(c, 1.0));
 }

@@ -16,7 +16,7 @@ priv const MAX_AT: i64 = 100_000_000
 priv const MAX_SEED: u64 = std.u64.MAX - 10_000_000
 
 @derive(Copy, Eq)
-pub enum ReplayAction { Keys(i64, i64), Mouse(i64, i64), Bomb, Resize(i64, i64) }
+pub enum ReplayAction { Keys(i64, i64), Mouse(i64, i64), Bomb, Resize(i64, i64), Upgrade(u64) }
 
 /// Something the player did `wait` steps after the event before it, or after the start. Steering
 /// stays as it is until the next `Keys` or `Mouse`.
@@ -24,13 +24,18 @@ pub enum ReplayAction { Keys(i64, i64), Mouse(i64, i64), Bomb, Resize(i64, i64) 
 pub struct ReplayEvent { wait: u64, action: ReplayAction }
 
 @derive(Eq)
-pub struct Replay { seed: u64 = 0, width: i64 = MIN_WIDTH, height: i64 = MIN_HEIGHT, steps: u64 = 0, events: Vec<ReplayEvent> = [] }
+pub struct Replay { seed: u64 = 0, width: i64 = MIN_WIDTH, height: i64 = MIN_HEIGHT, steps: u64 = 0, difficulty: i32 = 1, events: Vec<ReplayEvent> = [] }
 
-/// `Replay` as text: a line with the version, seed, width, height and steps, then the events. An
-/// event is its wait, left out when 0, and a letter: `k` keys, `m` mouse, counted from its last
-/// position, `b` bomb or `r` resize. `12k-1,0 b 3m120,-60` steers left, bombs, then follows the mouse.
+/// `Replay` as text: a line with the version, seed, width, height and steps (plus optional `d0`/`d2`
+/// for non-normal difficulty), then the events. An event is its wait, left out when 0, and a letter:
+/// `k` keys, `m` mouse, counted from its last position, `b` bomb, `r` resize or `u` upgrade choice.
 pub fn Replay.encode(r: Replay) -> str {
-    let out = "$VERSION ${r.seed} ${r.width} ${r.height} ${r.steps}\n"
+    let diff = std.num.clamp(r.difficulty, 0, 2)
+    let out = if diff == 1 {
+        "$VERSION ${r.seed} ${r.width} ${r.height} ${r.steps}\n"
+    } else {
+        "$VERSION ${r.seed} ${r.width} ${r.height} ${r.steps} d$diff\n"
+    }
     let (mouse_x, mouse_y) = (0i64, 0i64)
     for i in 0..r.events.len() {
         let e = r.events[i]
@@ -45,6 +50,7 @@ pub fn Replay.encode(r: Replay) -> str {
             }
             .Bomb => out.push("b")
             .Resize(x, y) => out.push("r$x,$y")
+            .Upgrade(c) => out.push("u${std.num.min(c, 2)}")
         }
     }
     out.push("\n")
@@ -66,10 +72,18 @@ priv fn read_replay(text: str) -> Option<Replay> fails { std.Malformed, std.Over
     let lines = text.trim().lines()
     if lines.is_empty() { return .None }
     let head = lines[0].trim().split(" ")
-    if head.len() != 5 || head[0] != VERSION { return .None }
+    if (head.len() != 5 && head.len() != 6) || head[0] != VERSION { return .None }
+    let difficulty: i32 = 1
+    if head.len() == 6 {
+        let tag = head[5]
+        if tag == "d0" { difficulty = 0 }
+        else if tag == "d1" { difficulty = 1 }
+        else if tag == "d2" { difficulty = 2 }
+        else { return .None }
+    }
     let r = Replay {
         seed: std.num.parse_u64(head[1])?, width: std.num.parse_i64(head[2])?,
-        height: std.num.parse_i64(head[3])?, steps: std.num.parse_u64(head[4])?,
+        height: std.num.parse_i64(head[3])?, steps: std.num.parse_u64(head[4])?, difficulty,
     }
     if !fits_sky(r.width, r.height) || r.steps > MAX_STEPS || r.seed > MAX_SEED { return .None }
     let at: u64 = 0
@@ -88,6 +102,11 @@ priv fn read_replay(text: str) -> Option<Replay> fails { std.Malformed, std.Over
             if letter == 'b' {
                 if !rest.is_empty() { return .None }
                 r.events.push(ReplayEvent { wait, action: .Bomb })
+                continue
+            }
+            if letter == 'u' {
+                if rest.len() != 1 || rest.byte(0) < '0' || rest.byte(0) > '2' { return .None }
+                r.events.push(ReplayEvent { wait, action: .Upgrade((rest.byte(0) - '0').to_u64()) })
                 continue
             }
             let pair = rest.split(",")
@@ -124,12 +143,15 @@ pub struct Recorder {
 
 /// Starts on a new world, before its first step.
 pub fn Recorder.new(w: World) -> Recorder {
-    Recorder { replay: Replay { seed: w.seed, width: w.width, height: w.height }, width: w.width, height: w.height }
+    Recorder {
+        replay: Replay { seed: w.seed, width: w.width, height: w.height, difficulty: w.difficulty },
+        width: w.width, height: w.height,
+    }
 }
 
 /// Whether `w` could be the world this recording is about.
 pub fn Recorder.follows(r: Recorder, w: World) -> bool {
-    r.replay.seed == w.seed && r.replay.steps == w.step && r.width == w.width && r.height == w.height
+    r.replay.seed == w.seed && r.replay.steps == w.step && r.replay.difficulty == w.difficulty && r.width == w.width && r.height == w.height
 }
 
 priv fn Recorder.note(mut r: Recorder, action: ReplayAction) {
@@ -159,15 +181,22 @@ pub fn Recorder.resize(mut r: Recorder, width: i64, height: i64) {
     r.height = height
 }
 
+/// Goes before `World.apply_upgrade(choice)`.
+pub fn Recorder.upgrade(mut r: Recorder, choice: u64) { r.note(.Upgrade(std.num.min(choice, 2))) }
+
 /// Where a replay has got to.
 @derive(Copy)
 pub struct Playback { step: u64 = 0, next: u64 = 0, waited: u64 = 0, steer: Steer = Steer {} }
 
 /// The world a replay starts from.
-pub fn Replay.start(r: Replay) -> World { World.new(r.width, r.height, r.seed) }
+pub fn Replay.start(r: Replay) -> World {
+    let w = World.new(r.width, r.height, r.seed)
+    w.set_difficulty(r.difficulty)
+    w
+}
 
-/// Plays one step of `r` into `w`. Returns `false`, having done nothing but the last bombs and
-/// resizes, once it is over.
+/// Plays one step of `r` into `w`. Returns `false`, having done nothing but the last bombs,
+/// resizes and upgrades, once it is over.
 pub fn Playback.advance(mut p: Playback, r: Replay, mut w: World) -> bool {
     while p.next < r.events.len() && r.events[p.next].wait == p.waited {
         match r.events[p.next].action {
@@ -175,6 +204,7 @@ pub fn Playback.advance(mut p: Playback, r: Replay, mut w: World) -> bool {
             .Mouse(x, y) => p.steer = Steer { target: .Some((x, y)) }
             .Bomb => { let _ = w.bomb() }
             .Resize(width, height) => w.resize(width, height)
+            .Upgrade(choice) => w.apply_upgrade(choice)
         }
         p.next += 1
         p.waited = 0
@@ -248,7 +278,8 @@ priv fn threats(w: World) -> Vec<Threat> {
 }
 
 /// What it costs to fly to `goal`, the left of the ship, one cell a step.
-priv fn danger(from: i64, goal: i64, dangers: Vec<Threat>) -> i64 {
+/// Stops early once `cost >= cap`, since a worse lane can never win.
+priv fn danger(from: i64, goal: i64, dangers: [Threat], cap: i64) -> i64 {
     let cost: i64 = 0
     for d in dangers {
         // Shots only hurt the middle of the ship, foes any part of it.
@@ -266,6 +297,7 @@ priv fn danger(from: i64, goal: i64, dangers: Vec<Threat>) -> i64 {
             t += 3
         }
         cost += worst
+        if cost >= cap { return cost }
     }
     cost
 }
@@ -319,12 +351,14 @@ pub fn autopilot(w: World) -> Steer {
     let goal = std.num.clamp(wish(w), 0, edge)
     let dangers = threats(w)
     let best = goal
-    let least = danger(from, goal, dangers)
+    let least = danger(from, goal, dangers.view_of(), std.i64.MAX)
     if least > 0 {
         // Holding still, then places further and further away to both sides.
         for i in 0..41i64 {
             let to = std.num.clamp(from + (if i % 2 == 0 { i / 2 } else { -(i + 1) / 2 }) * 2 * CELL, 0, edge)
-            let cost = danger(from, to, dangers) + (to - from).abs() / CELL + (to - goal).abs() / CELL
+            let travel = (to - from).abs() / CELL + (to - goal).abs() / CELL
+            if travel >= least { continue }
+            let cost = danger(from, to, dangers.view_of(), least - travel) + travel
             if cost < least { least = cost; best = to }
         }
     }

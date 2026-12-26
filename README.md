@@ -12,14 +12,16 @@ Press **Space** (or **A** / **RT** on a gamepad) to launch. Your ship fires auto
 
 | Control | Action |
 | --- | --- |
-| WASD, arrows, mouse, or left stick / D-pad | Steer |
-| Space, Enter, left click, or gamepad A / B / RB / RT | Launch, resume, retry, or detonate bomb |
+| WASD, arrows, mouse, or left stick / D-pad | Steer (or select Hangar upgrade card) |
+| Space, Enter, left click, or gamepad A / B / RB / RT | Launch, resume, retry, confirm upgrade, or detonate bomb |
+| Tab / G (Title & Game Over) or gamepad Back | Cycle difficulty (**Easy** / **Normal** / **Hard**) |
+| 1 / 2 / 3 (Stage Clear Hangar) | Install **Overdrive**, **Aegis Hull**, or **Thrusters** ship upgrade |
 | P, Esc, or gamepad Start | Pause or resume |
 | 1 / 2 | Turn **music** volume down / up (0–100%) |
 | 3 / 4 | Turn **SFX** volume down / up (0–100%) |
 | M or gamepad X | Cycle through all audio, SFX only, and muted |
-| V or gamepad Y | Cycle through Shaded ASCII, Clean 3D, and Dense ASCII |
-| − / + / 0 or gamepad LB / Back | Shrink, enlarge, or reset ASCII glyph size |
+| V or gamepad Y | Cycle 5 looks: **Shaded ASCII**, **Clean 3D**, **Ultra 3D**, **Dense ASCII**, **Retro Low** |
+| − / + / 0 or gamepad LB / Back | Adjust ASCII detail (**−5 Ultra-Fine** to **+7 Low-Res**) or reset |
 | F or F11 | Toggle fullscreen |
 | F3 | Show FPS, resolution, and OpenGL 4.5 status |
 | Q | Quit |
@@ -39,7 +41,7 @@ Rapid kills build a **×2 / ×3 / ×4 chain multiplier**. Your best score, runs,
 
 ## OpenGL 4.5 Renderer & Procedural Audio
 
-- **OpenGL 4.5 Core Profile (`gpu/`):** Direct State Access (DSA), triple-buffered persistent coherent ring SSBOs/VBOs with `GLsync` fences and AVX2 non-temporal streaming writes, bucketed instanced faceted retro-3D ships with up to **64 dynamic lights**, subtle CRT scanlines, a tall vertical arcade corridor (`≤66×92` world units for classic shmup reaction runway), and **GL 4.5 Compute Shaders** (`blur.comp`, `cells.comp`) for separable HDR bloom and 2×4 glyph matching.
+- **OpenGL 4.5 Core Profile (`gpu/`):** Direct State Access (DSA), triple-buffered persistent coherent ring SSBOs/VBOs with `GLsync` fences and AVX2 non-temporal streaming writes, bucketed instanced faceted retro-3D ships (including the **Valkyrie-IX** player fighter with live hull/shield battle damage) with up to **64 scalar-accumulated dynamic lights**, CRT scanlines, a tall vertical arcade corridor (`≤76×92` world units), 5 quality tiers (**Shaded ASCII** / **Clean 3D** / **Ultra 3D** / **Dense ASCII** / **Retro Low**), and **GL 4.5 Compute Shaders** (`blur.comp`, `cells.comp`) delivering **~6.5 ms/frame at 4K Ultra 3D** (~153 FPS) and **~2.5 ms/frame at 1080p** on integrated AMD Radeon graphics.
 - **Reactive Space-Time Warp & Beat Sync:** A critically damped 64×36 coupled spring grid adds a crisp shockwave snap around explosions and bombs, while sectors subtly pulse on the 125 BPM synthwave beat.
 - **Procedural Synthwave & Retro Combat SFX:** Eight original 125 BPM synthwave themes (Title, 6 distinct sector themes, and Boss) plus 19 overhauled retro combat effects (FM-swept stereo plasma lasers, saturated sub-drop + debris explosions, cinematic brass/drum bomb cascades) synthesized at 48 kHz in an isolated child process via PipeWire (`pw-cat`), using Blood's `AnalogPolySynth`, `ReeseBass`, `CinemaDrum`, `BraamHorn`, `ModalVoice`, `TensionRiser`, and multi-mode damped-sine chimes—verified with both `audio.analyze_qa` and `audio.CriticReport`.
 
