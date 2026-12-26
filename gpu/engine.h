@@ -16,6 +16,7 @@ typedef struct {
     int width, height, phase, sector, score, best, lives, shield, gun, bombs;
     int sound, sound_notice, notice, boss, step, ready, music, effects, mix;
     int combo, boss_armor, boss_parts, medals, best_sector;
+    int difficulty, upgrades;
     float time, progress, warp, flash, shake, pan, damage;
 } FrameData;
 typedef struct {
@@ -31,13 +32,13 @@ typedef struct {
 typedef struct {
     int key, down, x, y;
 } Input;
-static_assert(sizeof(FrameData) == 124 && sizeof(Instance) == 48 && sizeof(Particle) == 48 &&
+static_assert(sizeof(FrameData) == 132 && sizeof(Instance) == 48 && sizeof(Particle) == 48 &&
                   sizeof(Input) == 16 && sizeof(Marker) == 16,
               "Blood video ABI mismatch");
 typedef struct {
     int w, h;                          // physical drawable size
     float left, top, wide, tall, unit; // playable rectangle and pixels per world unit
-    int style, density, info;
+    int style, density, info, view_notice;
     float fps;
 } Display;
 extern Display screen;

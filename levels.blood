@@ -223,11 +223,12 @@ pub fn World.direct(mut w: World) {
     run_wave(mut w, at, t)
 }
 
-/// Sends in the sector's boss, armored and with its guns and pods.
+/// Sends in the sector's boss, armored and with its guns and pods, preceded by a classical alarm wait.
 pub fn World.call_boss(mut w: World) {
     w.boss_called = true
+    w.boss_alarm = 165
     w.cue(.Warning, w.width * CELL / 2)
-    w.say("!! ${boss_name(sector_kind(w.sector))} !!", 120)
+    w.say("!! ${boss_name(sector_kind(w.sector))} !!", 180)
     w.spawn(.Boss, (w.width - 25) / 2, 0)
     let boss = w.foes.len() - 1
     w.foes[boss].armor = boss_armor(w.sector)

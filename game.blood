@@ -36,6 +36,11 @@ pub struct Game {
     /// The window's look and the size of its characters, kept here so they can be saved.
     view_style: i32 = 0,
     density: i32 = 0,
+    /// Difficulty tier: 0 = Easy, 1 = Normal, 2 = Hard.
+    difficulty: i32 = 1,
+    /// Between-stage ship upgrade hangar state.
+    upgrading: bool = false,
+    upgrade_pick: i32 = 0,
     /// Flies a demo behind the title instead of just drifting.
     attract: bool = false,
     /// The run so far, for a replay.
@@ -60,8 +65,11 @@ pub fn Game.fit(mut g: Game, frame: Frame) {
 priv fn Game.launch(mut g: Game) {
     g.seed += 1
     g.world = World.new(g.world.width, g.world.height, g.seed)
+    g.world.set_difficulty(g.difficulty)
     g.held = Held {}
     g.mouse = .None
+    g.upgrading = false
+    g.upgrade_pick = 0
     g.world.ship_cue(.Launch)
     g.tape = Recorder.new(g.world)
     g.phase = .Playing
@@ -111,6 +119,17 @@ pub fn Game.tick(mut g: Game) {
     g.clock += 1
     match g.phase {
         .Playing => {
+            if !g.attract && g.world.upgrade_pending {
+                g.upgrading = true
+                g.held = Held {}
+                g.mouse = .None
+                g.world.drift()
+                return
+            }
+            if g.upgrading {
+                g.world.drift()
+                return
+            }
             let steer = g.steer()
             g.check_tape()
             g.tape.step(steer)
@@ -197,12 +216,39 @@ priv fn Game.on_steer_key(mut g: Game, code: u32, until: u64) -> bool {
 }
 
 priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
+    if g.phase == .Playing && g.upgrading {
+        if is_repeat { return .None }
+        if code == 'q' { return .Quit }
+        if code == '1' || code == '2' || code == '3' {
+            g.world.apply_upgrade((code - '1').to_u64())
+            g.upgrading = false
+            return .Redraw
+        }
+        if code == terminal.KEY_LEFT || code == 'a' {
+            g.upgrade_pick = (g.upgrade_pick + 2) % 3
+            return .Redraw
+        }
+        if code == terminal.KEY_RIGHT || code == 'd' {
+            g.upgrade_pick = (g.upgrade_pick + 1) % 3
+            return .Redraw
+        }
+        if code == ' ' || code == terminal.KEY_ENTER {
+            g.world.apply_upgrade(g.upgrade_pick.to_u64())
+            g.upgrading = false
+            return .Redraw
+        }
+        return .None
+    }
     if g.on_steer_key(code, if g.has_releases { FOREVER } else { g.clock + 1 + GLIDE_STEPS }) {
         g.mouse = .None
         return .None
     }
     if is_repeat { return .None }
     if code == 'q' { return .Quit }
+    if g.phase == .Title && (code == 9 || code == 'g') {
+        g.difficulty = (g.difficulty + 1) % 3
+        return .Redraw
+    }
     if code >= '1' && code <= '4' {
         let delta: i32 = if code == '1' || code == '3' { -1 } else { 1 }
         if code <= '2' {

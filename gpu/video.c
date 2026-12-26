@@ -447,16 +447,47 @@ static bool alloc_tex(int id, GLenum format, int w, int h, GLint filter_mode) {
 static bool fit(const FrameData *s) {
     viewport_fit(s->width, s->height);
     float w = screen.w, h = screen.h;
-    // Bound the lighting cost on HiDPI screens. Final glyphs and overlay
-    // are always sampled at the real pixel resolution of the display.
-    float scale = fminf(1.f, fminf(1536.f / w, 960.f / h));
+    // Dynamic internal 3D scene resolution by quality/detail tier:
+    // - ULTRA 3D (style 2) or detail -5: crisp QHD (2560x1440, locked 60fps on 4K Radeon)
+    // - detail -4: up to 1440p (2560x1440); CLEAN 3D (style 1): up to 1080p
+    // - SHADED/DENSE ASCII: balanced 1536x960; detail +5..+7 & RETRO LOW (style 4): low-res retro
+    float cap_w = 1536.f, cap_h = 960.f;
+    bool crisp_low = (screen.style == 4);
+    if (screen.style == 2) {
+        cap_w = 2560.f;
+        cap_h = 1440.f;
+    } else if (screen.style == 1) {
+        cap_w = 1920.f;
+        cap_h = 1080.f;
+    } else if (screen.style == 4) {
+        cap_w = 480.f;
+        cap_h = 270.f;
+    } else if (screen.density <= -4) {
+        cap_w = 2560.f;
+        cap_h = 1440.f;
+    } else if (screen.density >= 7) {
+        cap_w = 480.f;
+        cap_h = 270.f;
+        crisp_low = true;
+    } else if (screen.density == 6) {
+        cap_w = 640.f;
+        cap_h = 360.f;
+        crisp_low = true;
+    } else if (screen.density == 5) {
+        cap_w = 960.f;
+        cap_h = 540.f;
+    }
+    float scale = fminf(1.f, fminf(cap_w / w, cap_h / h));
     int x = SDL_max(8, (int)lroundf(w * scale)), y = SDL_max(8, (int)lroundf(h * scale));
-    if (x != sw || y != sh) {
+    // Keep bloom crisp and bounded even at native 4K.
+    int target_bw = SDL_clamp(x / (screen.style == 2 ? 3 : 4), 1, 960);
+    int target_bh = SDL_clamp(y / (screen.style == 2 ? 3 : 4), 1, 540);
+    if (x != sw || y != sh || target_bw != bw || target_bh != bh) {
         sw = x;
         sh = y;
-        bw = SDL_max(1, sw / 4);
-        bh = SDL_max(1, sh / 4);
-        if (!alloc_tex(IMAGE, GL_R11F_G11F_B10F, sw, sh, GL_LINEAR) ||
+        bw = target_bw;
+        bh = target_bh;
+        if (!alloc_tex(IMAGE, GL_R11F_G11F_B10F, sw, sh, crisp_low ? GL_NEAREST : GL_LINEAR) ||
             !alloc_tex(GLOW, GL_RGBA16F, bw, bh, GL_LINEAR) ||
             !alloc_tex(HALO, GL_RGBA16F, bw, bh, GL_LINEAR))
             return false;
@@ -465,8 +496,12 @@ static bool fit(const FrameData *s) {
         glNamedFramebufferRenderbuffer(scene_fbo, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
         if (glCheckNamedFramebufferStatus(scene_fbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             return false;
+    } else if (tex[IMAGE]) {
+        tex_filter(tex[IMAGE], crisp_low ? GL_NEAREST : GL_LINEAR, GL_CLAMP_TO_EDGE);
     }
-    float size = fmaxf(3.f, roundf(fmaxf(4.f, fminf(h / 200.f, w / 296.f)) * powf(1.22f, screen.density)));
+    float base_cell = fmaxf(4.f, fminf(h / 200.f, w / 296.f));
+    float style_mult = (screen.style == 4) ? 1.55f : 1.f;
+    float size = fmaxf(2.f, roundf(base_cell * powf(1.22f, screen.density) * style_mult));
     x = SDL_max(1, (int)roundf(w / size));
     y = SDL_max(1, (int)roundf(h / (size * 1.66f)));
     if (x != cols || y != rows) {
@@ -577,20 +612,20 @@ static void models(const Instance *objects, size_t count, const Particle *fx, si
 }
 
 static void finish(const FrameData *s) {
-    // Pass 1 & 2: separable HDR bloom via OpenGL 4.5 compute shader.
+    // Pass 1 & 2: separable HDR bloom via OpenGL 4.5 compute shader (resolution-independent physical radius).
     glUseProgram(prog[BLUR]);
     glUniform2i(2, bw, bh);
     for (int j = 0; j < 2; j++) {
         glBindTextureUnit(0, tex[j ? GLOW : IMAGE]);
         glBindImageTexture(0, tex[j ? HALO : GLOW], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-        glUniform2f(0, j ? 0.f : 4.f / sw, j ? 4.f / sh : 0.f);
+        glUniform2f(0, j ? 0.f : 1.f / 384.f, j ? 1.f / 216.f : 0.f);
         glUniform1i(1, !j);
         glDispatchCompute((GLuint)((bw + 15) / 16), (GLuint)((bh + 7) / 8), 1);
         glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
     }
 
     // Pass 3: screen-space ASCII glyph matching via OpenGL 4.5 compute shader.
-    if (screen.style != 1) {
+    if (screen.style != 1 && screen.style != 2) {
         glUseProgram(prog[CELLS]);
         glBindTextureUnit(0, tex[IMAGE]);
         glBindTextureUnit(1, tex[STROKES]);
@@ -616,6 +651,9 @@ static void finish(const FrameData *s) {
         glUniform4f(1, screen.left / screen.w, screen.top / screen.h,
                     (screen.left + screen.wide) / screen.w, (screen.top + screen.tall) / screen.h);
     glUniform4f(2, (float)screen.style, s->flash, s->phase >= 2 ? .4f : 1.f, s->damage);
+    float alarm_pulse = (s->phase == 1 && s->boss == 2) ? (.5f + .5f * sinf(s->time * 11.5f)) : 0.f;
+    float low_hull = (s->phase == 1 && s->lives == 1) ? (.5f + .5f * sinf(s->time * 7.5f)) : 0.f;
+    glUniform2f(3, alarm_pulse, low_hull);
     triangle();
 }
 

@@ -39,6 +39,7 @@ pub struct Profile {
     /// The window's look and the size of its characters, as the display counts them.
     view_style: i32 = 0,
     density: i32 = 0,
+    difficulty: i32 = 1,
     /// One bit for each medal earned.
     medals: u64 = 0,
 }
@@ -63,15 +64,16 @@ priv fn Profile.bounded(p: Profile) -> Profile {
         music_volume: std.num.clamp(p.music_volume, 0, 10),
         effects_volume: std.num.clamp(p.effects_volume, 0, 10),
         sound_mode: std.num.min(p.sound_mode, 2),
-        view_style: std.num.clamp(p.view_style, 0, 2),
-        density: std.num.clamp(p.density, -3, 4),
+        view_style: std.num.clamp(p.view_style, 0, 4),
+        density: std.num.clamp(p.density, -5, 7),
+        difficulty: std.num.clamp(p.difficulty, 0, 2),
         medals: p.medals & ((1u64 << MEDAL_COUNT) - 1),
     }
 }
 
 pub fn Profile.encode(p: Profile) -> str {
     let p = p.bounded()
-    "$HEADER\nbest_score=${p.best_score}\ntotal_runs=${p.total_runs}\nbest_sector=${p.best_sector}\nbosses_beaten=${p.bosses_beaten}\nmax_combo=${p.max_combo}\nmusic_volume=${p.music_volume}\neffects_volume=${p.effects_volume}\nsound_mode=${p.sound_mode}\nview_style=${p.view_style}\ndensity=${p.density}\nmedals=${p.medals}\n"
+    "$HEADER\nbest_score=${p.best_score}\ntotal_runs=${p.total_runs}\nbest_sector=${p.best_sector}\nbosses_beaten=${p.bosses_beaten}\nmax_combo=${p.max_combo}\nmusic_volume=${p.music_volume}\neffects_volume=${p.effects_volume}\nsound_mode=${p.sound_mode}\nview_style=${p.view_style}\ndensity=${p.density}\ndifficulty=${p.difficulty}\nmedals=${p.medals}\n"
 }
 
 /// Reads a profile back. A line that is missing or makes no sense leaves its default, one with an
@@ -95,6 +97,7 @@ pub fn Profile.decode(text: str) -> Profile {
         else if key == "sound_mode" { p.sound_mode = count }
         else if key == "view_style" { p.view_style = small }
         else if key == "density" { p.density = small }
+        else if key == "difficulty" { p.difficulty = small }
         else if key == "medals" { p.medals = count }
     }
     p.bounded()
@@ -132,6 +135,7 @@ pub fn Game.apply_profile(mut g: Game, p: Profile) {
     g.sound = match p.sound_mode { 0 => .All, 1 => .Effects, _ => .Silent }
     g.view_style = p.view_style
     g.density = p.density
+    g.difficulty = p.difficulty
 }
 
 /// Copies the game's settings and best score into the profile. It doesn't count a run: that is
@@ -143,6 +147,7 @@ pub fn Game.sync_profile(g: Game, mut p: Profile) {
     p.sound_mode = match g.sound { .All => 0, .Effects => 1, .Silent => 2 }
     p.view_style = g.view_style
     p.density = g.density
+    p.difficulty = g.difficulty
     p = p.bounded()
 }
 

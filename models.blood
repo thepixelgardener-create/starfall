@@ -21,35 +21,76 @@ pub fn Models.new() -> Models {
     }
 }
 
-/// Player Starfighter: Vic-Viper / Arwing-inspired twin-prong stealth delta interceptor.
+/// Player Starfighter ("VALKYRIE-IX"): Hyper-detailed Vic-Viper / Macross / Arwing stealth ace interceptor.
 priv fn ship() -> Model {
     let m = Model.new()
-    let white = Skin { ink: 0xDDE8FA, grain: 0.25 }
-    let steel = Skin { ink: 0x33405A, grain: 0.25 }
-    let cobalt = Skin { ink: 0x2462E8, grain: 0.2 }
-    let neon = Skin { ink: 0x18F2FF, shine: 2.2, grain: 0.1 }
-    let visor = Skin { ink: 0xFFB830, shine: 1.9, grain: 0.1 }
-    // Sharp 4-sided diamond stealth fuselage.
-    m.hull(v3(0.0, 0.2, 0.0), [rib(-2.4, 0.28, 0.26, 0.18), rib(-0.6, 0.62, 0.56, 0.3), rib(1.5, 0.72, 0.54, 0.32), rib(2.6, 0.44, 0.3, 0.22)], 4, white)
-    // Split twin-prong forward dagger nose + central glowing plasma rail.
-    m.hulls(v3(0.38, -2.0, 0.04), [rib(-2.0, 0.03, 0.04, 0.03), rib(-0.6, 0.22, 0.22, 0.14), rib(1.2, 0.28, 0.24, 0.16)], 4, white)
-    m.block(v3(0.0, -1.65, 0.24), v3(0.11, 1.35, 0.08), neon)
-    // Angular gold-amber stealth fighter canopy + dark intake spine.
-    m.hull(v3(0.0, -0.35, 0.44), [rib(-0.95, 0.04, 0.04, 0.0), rib(-0.15, 0.34, 0.34, 0.06), rib(0.85, 0.08, 0.12, 0.0)], 4, visor)
-    m.hull(v3(0.0, 1.25, 0.52), [rib(-0.85, 0.2, 0.26, 0.0), rib(0.85, 0.1, 0.14, 0.0)], 4, steel)
-    // Sharp cranked delta razor wings with glowing neon-cyan leading edge rails.
-    m.wings(v3(0.45, -1.1, 0.08), v3(2.55, 1.25, -0.18), v3(2.5, 2.05, -0.18), v3(0.55, 1.95, 0.08), 0.18, white)
-    m.wings(v3(0.55, -1.15, 0.15), v3(2.58, 1.2, -0.1), v3(2.38, 1.36, -0.1), v3(0.65, -0.78, 0.15), 0.09, neon)
-    m.wings(v3(1.1, 0.25, 0.16), v3(1.82, 0.88, 0.04), v3(1.82, 2.02, 0.04), v3(1.1, 1.95, 0.16), 0.12, cobalt)
-    // Twin armored rail-cannons locked directly into the mid-wing chord with glowing plasma muzzles.
-    m.hulls(v3(1.88, 0.55, -0.04), [rib(-1.95, 0.04, 0.04, 0.04), rib(-0.65, 0.16, 0.16, 0.15), rib(1.38, 0.18, 0.18, 0.16)], 4, steel)
-    m.hulls(v3(1.88, -1.42, -0.04), [rib(-0.22, 0.08, 0.08, 0.08), rib(0.08, 0.11, 0.11, 0.11)], 4, neon)
-    // Sharp canted wingtip winglets for an aggressive Arwing silhouette.
-    m.wings(v3(2.42, 1.15, -0.14), v3(2.74, 1.55, 0.42), v3(2.7, 2.18, 0.36), v3(2.42, 2.02, -0.14), 0.09, cobalt)
-    // Twin armored thruster shrouds + canted retro vertical stabilizers.
-    m.hulls(v3(0.95, 1.55, 0.12), [rib(-1.0, 0.22, 0.24, 0.14), rib(0.1, 0.36, 0.34, 0.24), rib(1.25, 0.28, 0.26, 0.2)], 4, steel)
-    m.hulls(v3(0.95, 2.82, 0.12), [rib(0.0, 0.26, 0.24, 0.24), rib(0.24, 0.12, 0.12, 0.12)], 4, Skin { ink: 0x80F4FF, shine: 3.2 })
-    m.wings(v3(0.5, 1.05, 0.44), v3(1.02, 2.0, 1.48), v3(1.06, 2.68, 1.42), v3(0.5, 2.35, 0.4), 0.11, cobalt)
+    let titanium = Skin { ink: 0xE6F0FF, grain: 0.16 }
+    let ceramic = Skin { ink: 0xC4D6F2, grain: 0.18 }
+    let carbon = Skin { ink: 0x1A2236, grain: 0.22 }
+    let gunmetal = Skin { ink: 0x35435E, grain: 0.22 }
+    let cobalt = Skin { ink: 0x1C5EFF, grain: 0.18 }
+    let ace_red = Skin { ink: 0xFF3054, shine: 0.35, grain: 0.12 }
+    let neon = Skin { ink: 0x18F6FF, shine: 2.6, grain: 0.08 }
+    let core_glow = Skin { ink: 0xB8FFFF, shine: 3.8, grain: 0.05 }
+    let visor = Skin { ink: 0xFFB828, shine: 2.3, grain: 0.08 }
+
+    // 1. Dark carbon stealth inner spine & main sculpted titanium dorsal fuselage.
+    m.hull(v3(0.0, 0.35, -0.06), [rib(-2.6, 0.24, 0.22, 0.2), rib(-0.7, 0.68, 0.50, 0.36), rib(1.55, 0.78, 0.48, 0.34), rib(2.55, 0.48, 0.28, 0.22)], 6, carbon)
+    m.hull(v3(0.0, 0.25, 0.10), [rib(-2.3, 0.22, 0.24, 0.12), rib(-0.5, 0.56, 0.50, 0.22), rib(1.45, 0.62, 0.46, 0.22), rib(2.45, 0.38, 0.26, 0.14)], 4, titanium)
+
+    // 2. Twin razor Vic-Viper forward dagger prongs + recessed glowing plasma accelerator rail.
+    m.hulls(v3(0.42, -2.05, 0.05), [rib(-1.85, 0.025, 0.03, 0.025), rib(-0.65, 0.20, 0.21, 0.13), rib(1.05, 0.28, 0.24, 0.15), rib(1.65, 0.24, 0.18, 0.12)], 4, titanium)
+    m.hulls(v3(0.42, -2.45, 0.16), [rib(-0.9, 0.03, 0.04, 0.02), rib(0.5, 0.08, 0.06, 0.04)], 4, ace_red)
+    m.block(v3(0.0, -1.78, 0.20), v3(0.11, 1.48, 0.06), neon)
+    m.block(v3(0.0, -1.95, 0.26), v3(0.05, 1.15, 0.03), core_glow)
+
+    // 3. Forward-swept stealth canard blades (aggressive ace silhouette).
+    m.wings(v3(0.48, -1.55, 0.06), v3(1.22, -1.92, -0.02), v3(1.16, -1.28, -0.02), v3(0.56, -0.82, 0.06), 0.10, cobalt)
+    m.wings(v3(0.84, -1.66, 0.10), v3(1.20, -1.86, 0.02), v3(1.14, -1.62, 0.02), v3(0.84, -1.42, 0.10), 0.05, ace_red)
+
+    // 4. Faceted golden-amber fighter canopy + dark armored headrest & glowing dorsal reactor vents.
+    m.hull(v3(0.0, -0.35, 0.42), [rib(-1.05, 0.03, 0.04, 0.0), rib(-0.35, 0.34, 0.34, 0.08), rib(0.35, 0.30, 0.30, 0.08), rib(0.95, 0.08, 0.12, 0.02)], 6, visor)
+    m.hull(v3(0.0, -0.35, 0.34), [rib(-1.12, 0.06, 0.08, 0.0), rib(-0.25, 0.40, 0.24, 0.04), rib(0.98, 0.16, 0.18, 0.0)], 4, carbon)
+    m.hull(v3(0.0, 1.28, 0.50), [rib(-0.78, 0.24, 0.28, 0.02), rib(0.25, 0.20, 0.24, 0.02), rib(1.05, 0.10, 0.14, 0.0)], 4, gunmetal)
+    // Three glowing dorsal plasma radiator slits along the spine.
+    for i in 0..3u64 {
+        let sy = 0.72 + i.to_f32() * 0.42
+        m.block(v3(0.0, sy, 0.74 - i.to_f32() * 0.04), v3(0.11, 0.10, 0.03), neon)
+    }
+
+    // 5. Flanking armored ramjet air-intakes with glowing inner intake lips.
+    m.hulls(v3(0.86, 0.35, 0.12), [rib(-1.15, 0.24, 0.22, 0.16), rib(-0.35, 0.34, 0.28, 0.20), rib(1.35, 0.32, 0.26, 0.20)], 4, gunmetal)
+    m.hulls(v3(0.86, -0.82, 0.14), [rib(-0.08, 0.18, 0.14, 0.12), rib(0.12, 0.20, 0.16, 0.12)], 4, neon)
+
+    // 6. Multi-plane cranked gull-delta wings (inner dark strake + main titanium blade + outer swept tip).
+    // Inner armored wing-root strake with crimson ace squadron chevron.
+    m.wings(v3(0.55, -0.78, 0.10), v3(1.52, 0.15, -0.02), v3(1.52, 1.88, -0.02), v3(0.62, 1.98, 0.10), 0.20, ceramic)
+    m.wings(v3(0.82, 0.05, 0.16), v3(1.48, 0.62, 0.06), v3(1.48, 1.24, 0.06), v3(0.82, 0.72, 0.16), 0.08, ace_red)
+    // Outer razor swept delta wing blade.
+    m.wings(v3(1.38, 0.08, -0.02), v3(2.68, 1.32, -0.22), v3(2.58, 2.04, -0.20), v3(1.38, 1.86, -0.02), 0.14, titanium)
+    // Electric-cyan plasma leading-edge wing rails along full span.
+    m.wings(v3(0.60, -0.82, 0.16), v3(2.70, 1.26, -0.14), v3(2.52, 1.42, -0.14), v3(0.68, -0.50, 0.16), 0.08, neon)
+    // Dark cobalt control flaps on trailing wing edge.
+    m.wings(v3(1.12, 1.56, 0.04), v3(2.38, 1.72, -0.14), v3(2.32, 2.12, -0.14), v3(1.12, 2.02, 0.04), 0.09, cobalt)
+
+    // 7. Twin underslung heavy rail-cannons locked directly into wing pylons + cooling fins + blazing muzzles.
+    m.hulls(v3(1.76, 0.42, -0.02), [rib(-2.05, 0.04, 0.04, 0.04), rib(-0.75, 0.17, 0.17, 0.15), rib(1.35, 0.20, 0.19, 0.16)], 4, gunmetal)
+    m.hulls(v3(1.76, -1.65, -0.02), [rib(-0.26, 0.08, 0.08, 0.08), rib(0.10, 0.12, 0.12, 0.12)], 4, core_glow)
+    m.wings(v3(1.66, -0.55, 0.12), v3(1.86, -0.55, 0.12), v3(1.86, 0.65, 0.12), v3(1.66, 0.65, 0.12), 0.07, carbon)
+
+    // 8. Dramatic split wingtip winglets (canted dorsal + inverted ventral) & twin V-tail ace stabilizers.
+    m.wings(v3(2.54, 1.22, -0.18), v3(2.94, 1.66, 0.52), v3(2.86, 2.28, 0.44), v3(2.50, 2.02, -0.18), 0.09, cobalt)
+    m.wings(v3(2.74, 1.48, 0.22), v3(2.96, 1.68, 0.56), v3(2.90, 2.05, 0.50), v3(2.70, 1.88, 0.18), 0.06, ace_red)
+    m.wings(v3(2.52, 1.38, -0.24), v3(2.82, 1.78, -0.68), v3(2.76, 2.18, -0.62), v3(2.50, 2.02, -0.24), 0.07, carbon)
+    // Twin outward-canted dorsal V-tail stabilizers with crimson ace tips.
+    m.wings(v3(0.56, 1.02, 0.44), v3(1.22, 2.08, 1.56), v3(1.24, 2.74, 1.46), v3(0.56, 2.38, 0.40), 0.10, titanium)
+    m.wings(v3(0.98, 1.72, 1.18), v3(1.24, 2.10, 1.60), v3(1.26, 2.74, 1.50), v3(1.00, 2.48, 1.10), 0.08, ace_red)
+
+    // 9. Twin armored hexagonal afterburner nozzles + central dorsal vernier thruster.
+    m.hulls(v3(0.88, 1.65, 0.12), [rib(-0.95, 0.22, 0.22, 0.14), rib(0.15, 0.36, 0.34, 0.24), rib(1.18, 0.28, 0.26, 0.20)], 6, carbon)
+    m.hulls(v3(0.88, 2.82, 0.12), [rib(-0.04, 0.27, 0.25, 0.22), rib(0.24, 0.14, 0.14, 0.14)], 6, core_glow)
+    m.hull(v3(0.0, 2.58, 0.26), [rib(-0.28, 0.18, 0.16, 0.12), rib(0.22, 0.13, 0.12, 0.10)], 6, gunmetal)
+    m.hull(v3(0.0, 2.80, 0.26), [rib(0.0, 0.11, 0.10, 0.08), rib(0.14, 0.06, 0.06, 0.05)], 6, neon)
     m
 }
 

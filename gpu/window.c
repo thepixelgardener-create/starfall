@@ -192,16 +192,16 @@ int sf_width(void) {
     return SDL_clamp((int)lroundf(60 * screen.w / (screen.h - header_height())), 54, 150);
 }
 
-// Vertical arcade corridor ("longer than wide"): 46 rows = 92 units tall, max 66 units wide (0.72 ratio).
+// Vertical arcade corridor ("longer than wide"): 46 rows = 92 units tall, max 76 units wide (0.83 ratio).
 int sf_play_width(void) {
     size();
     int fit = (int)lroundf(92 * screen.w / fmaxf(1.f, screen.h - header_height()));
-    return SDL_clamp(fit, 54, 66);
+    return SDL_clamp(fit, 54, 76);
 }
 
 void sf_set_display(int style, int density) {
-    screen.style = SDL_clamp(style, 0, 2);
-    screen.density = SDL_clamp(density, -3, 4);
+    screen.style = SDL_clamp(style, 0, 4);
+    screen.density = SDL_clamp(density, -5, 7);
 }
 
 void sf_get_display(int *style, int *density) {
@@ -261,6 +261,14 @@ int sf_open(int mode) {
         fprintf(stderr, "Starfall | %s | %s | %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION),
                 diagnostic ? "unpaced" : (vsync ? "vsync" : "timer"));
         screen.info = !diagnostic;
+    }
+    if (diagnostic) {
+        const char *st = SDL_getenv("STARFALL_STYLE");
+        const char *dn = SDL_getenv("STARFALL_DENSITY");
+        if (st)
+            screen.style = SDL_clamp(atoi(st), 0, 4);
+        if (dn)
+            screen.density = SDL_clamp(atoi(dn), -5, 7);
     }
     if (!renderer_open())
         goto fail;
@@ -361,19 +369,24 @@ int sf_poll(Input *i) {
                 i->down = down;
                 return 1;
             case SDL_GAMEPAD_BUTTON_NORTH:
-                if (down)
-                    screen.style = (screen.style + 1) % 3;
+                if (down) {
+                    screen.style = (screen.style + 1) % 5;
+                    screen.view_notice = 110;
+                }
                 break;
             case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
                 if (down) {
-                    screen.density = (screen.density >= 4) ? -3 : screen.density + 1;
-                    if (screen.style == 1)
+                    screen.density = (screen.density >= 7) ? -5 : screen.density + 1;
+                    if (screen.style == 1 || screen.style == 2)
                         screen.style = 0;
+                    screen.view_notice = 110;
                 }
                 break;
             case SDL_GAMEPAD_BUTTON_BACK:
-                if (down)
+                if (down) {
                     screen.density = 0;
+                    screen.view_notice = 110;
+                }
                 break;
             }
             break;
@@ -416,6 +429,9 @@ int sf_poll(Input *i) {
             case SDLK_ESCAPE:
                 i->key = 27;
                 break;
+            case SDLK_TAB:
+                i->key = 9;
+                break;
             case SDLK_F11:
             case SDLK_F:
                 if (i->down)
@@ -426,29 +442,35 @@ int sf_poll(Input *i) {
                     screen.info = !screen.info;
                 break;
             case SDLK_V:
-                if (i->down)
-                    screen.style = (screen.style + 1) % 3;
+                if (i->down) {
+                    screen.style = (screen.style + 1) % 5;
+                    screen.view_notice = 110;
+                }
                 break;
             case SDLK_EQUALS:
             case SDLK_PLUS:
             case SDLK_KP_PLUS:
                 if (i->down) {
-                    screen.density = SDL_min(screen.density + 1, 4);
-                    if (screen.style == 1)
+                    screen.density = SDL_min(screen.density + 1, 7);
+                    if (screen.style == 1 || screen.style == 2)
                         screen.style = 0;
+                    screen.view_notice = 110;
                 }
                 break;
             case SDLK_MINUS:
             case SDLK_KP_MINUS:
                 if (i->down) {
-                    screen.density = SDL_max(screen.density - 1, -3);
-                    if (screen.style == 1)
+                    screen.density = SDL_max(screen.density - 1, -5);
+                    if (screen.style == 1 || screen.style == 2)
                         screen.style = 0;
+                    screen.view_notice = 110;
                 }
                 break;
             case SDLK_0:
-                if (i->down)
+                if (i->down) {
                     screen.density = 0;
+                    screen.view_notice = 110;
+                }
                 break;
             default:
                 if (e.key.key > 0 && e.key.key < 128)

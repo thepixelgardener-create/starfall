@@ -223,21 +223,23 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
             m.sfx.layer(.Saw, .LowPass, 340.0, 58.0, 290.0, 1650.0, 190.0, 2.6,
                 0.17, p * 0.5, 620.0, 6.0, 24.0, 1.0, 0.0, 0.08, 1.75, 0.34)
         }
-        // Boss incoming alert: 3 electric ominous analog horn pulses + stereo tension riser
+        // Classical arcade boss arrival red-alert klaxon siren (rising octave + dissonant tritone sweep + sub thump)
         .Warning => {
-            m.sfx.cinema.strike(.Warning, -0.32 * toward, m.random)
-            for i in 0..3u64 {
-                let d = i.to_f32() * 350.0
-                let kp = (if i % 2 == 0 { -0.36 } else { 0.36 }) * toward
-                let bend = 1.0 + 0.014 * v1 + 0.008 * i.to_f32()
-                // Dropping sub pulse beneath a moving E3 to Eb3 klaxon
-                m.sfx.layer(.Sine, .LowPass, 108.0 * bend, 53.0, 90.0, 320.0, 140.0, 0.9,
-                    0.125, 0.0, 290.0, 12.0, d, 1.0, 0.0, 0.0, 1.4, 0.16)
-                m.sfx.layer(.Saw, .LowPass, 164.8 * bend, 155.6, 130.0 / velocity, 2500.0, 520.0, 2.4,
-                    0.19, kp, 290.0, 14.0, d, 1.0, 0.0, 0.0, 1.65, 0.36, false, -kp * 1.5)
-                m.sfx.layer(.Pulse, .LowPass, 329.6 * bend, 311.1, 130.0 / velocity, 2900.0, 680.0, 2.0,
-                    0.12, -kp, 270.0, 12.0, d, 1.0, 0.0, 0.0, 1.4, 0.36, false, kp * 1.5)
-            }
+            m.sfx.cinema.strike(.Warning, -0.24 * toward, m.random)
+            let bend = 1.0 + 0.012 * v1
+            // Deep ominous sub impact under the klaxon sweep
+            m.sfx.layer(.Sine, .LowPass, 108.0 * bend, 46.0, 140.0, 320.0, 130.0, 0.9,
+                0.15, 0.0, 520.0, 10.0, 0.0, 1.0, 0.0, 0.0, 1.45, 0.16)
+            // Phase 1 (0..220ms): classic piercing upward siren sweep (A4 -> A5 + tritone D#5 -> D#6)
+            m.sfx.layer(.Saw, .BandPass, 440.0 * bend, 880.0 * bend, 210.0, 2600.0, 1400.0, 1.8,
+                0.165, -0.24 * toward, 225.0, 10.0, 0.0, 1.0, 0.0, 0.0, 1.7, 0.28, false, 0.48 * toward)
+            m.sfx.layer(.Pulse, .BandPass, 622.25 * bend, 1244.5 * bend, 210.0, 3100.0, 1650.0, 1.9,
+                0.105, 0.24 * toward, 220.0, 12.0, 0.0, 1.0, 0.0, 0.0, 1.5, 0.28, false, -0.48 * toward)
+            // Phase 2 (205..660ms): urgent high-to-mid klaxon wail decay (A5 -> D5 + tritone D#6 -> G#5)
+            m.sfx.layer(.Saw, .LowPass, 880.0 * bend, 554.4 * bend, 380.0, 3200.0, 920.0, 2.2,
+                0.155, 0.22 * toward, 455.0, 14.0, 205.0, 1.0, 0.0, 0.0, 1.65, 0.34, false, -0.44 * toward)
+            m.sfx.layer(.Pulse, .LowPass, 1244.5 * bend, 784.0 * bend, 380.0, 3500.0, 1100.0, 2.0,
+                0.095, -0.22 * toward, 440.0, 14.0, 205.0, 1.0, 0.0, 0.0, 1.45, 0.34, false, 0.44 * toward)
         }
         // Weapon upgrade: punchy energetic rising analog power-pluck (A4-C#5-E5-A5)
         .GunUp => {

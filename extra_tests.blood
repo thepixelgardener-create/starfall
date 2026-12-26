@@ -58,7 +58,7 @@ test "a damaged profile keeps what makes sense and stays in range" {
     }
     let p = Profile.decode("starfall-profile 9\nfuture=7\nbest_score=500\nmusic_volume=99\neffects_volume=-4\nsound_mode=12\ndensity=-50\nview_style=8\nmedals=-1\ntotal_runs=-3\n")
     assert p.best_score == 500 && p.music_volume == 10 && p.effects_volume == 0 && p.sound_mode == 2
-    assert p.density == -3 && p.view_style == 2 && p.medals == 0 && p.total_runs == 0 && p.best_sector == 0
+    assert p.density == -5 && p.view_style == 4 && p.medals == 0 && p.total_runs == 0 && p.best_sector == 0
     // Bits of medals that don't exist are dropped, and scores fit the display.
     let p = Profile.decode("medals=1023\nbest_score=9000000000000000000\n")
     assert p.medals == 63 && p.best_score == 2_000_000_000

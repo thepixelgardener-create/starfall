@@ -12,6 +12,7 @@ pub struct VideoFrame {
     width: i32, height: i32, phase: i32, sector: i32, score: i32, best: i32, lives: i32, shield: i32, gun: i32, bombs: i32,
     sound: i32, sound_notice: i32, notice: i32, boss: i32, step: i32, ready: i32, music: i32, effects: i32, mix: i32,
     combo: i32 = 1, boss_armor: i32 = 0, boss_parts: i32 = 0, medals: i32 = 0, best_sector: i32 = 0,
+    difficulty: i32 = 1, upgrades: i32 = 0,
     time: f32, progress: f32, warp: f32, flash: f32, shake: f32, pan: f32, damage: f32,
 }
 
@@ -112,7 +113,7 @@ priv fn Flight.tick(mut f: Flight, mut g: Game) {
     let lives = g.world.lives
     g.tick()
     if g.phase == .Playing || g.phase == .Over {
-        f.damage *= 0.90
+        f.damage *= 0.935
         if g.world.shield < shield { f.damage = -1.0 }
         if g.world.lives < lives { f.damage = 1.0 }
     }
@@ -138,16 +139,16 @@ priv fn Flight.title(mut f: Flight, width: f32, t: f32) {
     let x = width * 0.719 + 0.69 * std.f32.cos(t)
     let y = 22.7 + 0.75 * std.f32.sin(t * 1.34)
     f.objects.push(Instance { mesh: 0.0, x, y, scale: k, yaw, roll, pitch, glow: 1.45 })
-    for side in [-0.98f32, 0.98] {
+    for side in [-0.88f32, 0.88] {
         let u = (cr * side + sr * 0.12) * k
         let v = (cp * 2.82 - sp * (cr * 0.12 - sr * side)) * k
         let px = x + cs * u - sn * v
         let py = y + sn * u + cs * v
         let len = k * (3.4 + std.f32.sin(t * 14.0 + side) * 0.31)
-        f.fx(1.0, px - sn * len, py + cs * len, k * 0.94, len, 0x41DAFF, 3.2, yaw)
-        f.fx(1.0, px - sn * len * 1.7, py + cs * len * 1.7, k * 2.8, len * 1.7, 0x324CFF, 1.1, yaw)
-        f.fx(0.0, px, py, k * 2.4, k * 1.8, 0x145AFF, 0.86)
-        f.fx(7.0, px, py, 7.0, 3.0, 0xA9FAFF, 1.5)
+        f.fx(1.0, px - sn * len, py + cs * len, k * 0.88, len, 0x41DAFF, 3.2, yaw)
+        f.fx(1.0, px - sn * len * 1.7, py + cs * len * 1.7, k * 2.6, len * 1.7, 0x324CFF, 1.1, yaw)
+        f.fx(0.0, px, py, k * 2.2, k * 1.6, 0x145AFF, 0.86)
+        f.fx(7.0, px, py, 6.5, 2.8, 0xA9FAFF, 1.5)
     }
     for i in 0..60u64 {
         let z = (i * 43 % 59).to_f32() / 59.0
@@ -291,14 +292,55 @@ pub fn Flight.battle(mut f: Flight, w: World, lag: f32, t: f32) {
     let x = units(w.ship_x) + 2.5 + units(f.old_x - w.ship_x) * lag
     let y = units(w.ship_y) * 2.0 + 3.0 + units(f.old_y - w.ship_y) * 2.0 * lag
     if !w.is_over() {
-        let power = 1.8 + 0.35 * std.f32.sin(t * 43.0)
+        let power = 1.65 + 0.32 * std.f32.sin(t * 43.0)
+        let damaged_hull = w.lives == 2
+        let critical_hull = w.lives == 1
         for side in [-1.0f32, 1.0] {
-            let nx = x + side * std.f32.cos(f.bank) * 1.11
-            f.fx(1.0, nx, y + 3.0 + power, 0.88, power, 0x2FCCFF, 2.49)
-            f.fx(0.0, nx, y + 3.5, 2.8, 3.8, 0x145BFF, 0.45)
+            let nx = x + side * std.f32.cos(f.bank) * 0.80
+            // Damaged/critical hull visibly sputters the starboard thruster!
+            let sputter: f32 = if side > 0.0 && critical_hull {
+                if std.f32.sin(t * 37.0) > 0.15 { 0.35 } else { 0.92 }
+            } else if side > 0.0 && damaged_hull {
+                if std.f32.sin(t * 29.0) > 0.55 { 0.58 } else { 1.0 }
+            } else { 1.0 }
+            let col: u32 = if sputter < 0.65 { 0xFF7838 } else { 0x32DCFF }
+            f.fx(1.0, nx, y + 2.48 + power * sputter, 0.68, power * sputter, col, 2.55 * sputter)
+            f.fx(0.0, nx, y + 2.85, 2.2, 3.0, if sputter < 0.65 { 0xFF3A18 } else { 0x145BFF }, 0.42 * sputter)
         }
-        let aura: f32 = if w.safe > 0 { 0.11 + 0.1 * std.f32.cos(t * 28.0) } else { 0.0 }
-        f.objects.push(Instance { mesh: 0.0, x, y, scale: 1.14, roll: f.bank, hit: aura, glow: 1.62, r: 1.07, g: 1.23, b: 1.35 })
+        f.fx(1.0, x, y + 2.35 + power * 0.65, 0.42, power * 0.65, 0xA6FFFF, 2.0)
+        // Visible battle damage directly on the Valkyrie-IX hull (sparks, fire/smoke & critical crimson strobe).
+        if damaged_hull {
+            let flick = 0.5 + 0.5 * std.f32.sin(t * 23.0)
+            if flick > 0.45 {
+                let wx = x + 1.05 * std.f32.cos(f.bank)
+                f.fx(6.0, wx, y + 1.15, 1.15, 1.15, 0xFF6B26, 0.95 * flick, 0.0, 0.42, t)
+                f.fx(2.0, wx + 0.35 * std.f32.sin(t * 41.0), y + 2.2, 0.22, 1.15, 0xFFBC42, 1.4 * flick, 0.18)
+            }
+        } else if critical_hull {
+            let pulse = 0.5 + 0.5 * std.f32.sin(t * 17.0)
+            let flick = 0.5 + 0.5 * std.f32.sin(t * 31.0)
+            f.fx(0.0, x, y + 0.3, 4.3, 4.3, 0xFF1E2D, 0.35 + 0.45 * pulse)
+            for s in [-1.0f32, 1.0] {
+                let wx = x + s * 1.12 * std.f32.cos(f.bank)
+                f.fx(6.0, wx, y + 1.1 + s * 0.25, 1.55, 1.55, 0xFF4B1C, 1.25 + 0.55 * flick, 0.0, 0.38, t + s)
+                f.fx(2.0, wx + s * 0.45 * std.f32.sin(t * 47.0), y + 2.6, 0.26, 1.55, 0xFFD25A, 1.85, s * 0.25)
+            }
+        }
+        let aura: f32 = if f.damage > 0.15 {
+            f.damage * 0.55
+        } else if critical_hull {
+            0.09 + 0.08 * std.f32.sin(t * 17.0)
+        } else if w.safe > 0 {
+            0.11 + 0.1 * std.f32.cos(t * 28.0)
+        } else { 0.0 }
+        let (sr, sg, sb): (f32, f32, f32) = if critical_hull {
+            (1.26, 0.80, 0.78)
+        } else if damaged_hull {
+            (1.15, 0.95, 0.92)
+        } else {
+            (1.04, 1.16, 1.28)
+        }
+        f.objects.push(Instance { mesh: 0.0, x, y, scale: 0.90, roll: f.bank, hit: aura, glow: 1.55, r: sr, g: sg, b: sb })
     }
     f.behind = f.particles.len()
     for b in w.blasts {
@@ -344,19 +386,52 @@ pub fn Flight.battle(mut f: Flight, w: World, lag: f32, t: f32) {
         f.fx(3.0, px, py, 1.29, 1.29, 0xFF2C41, 2.55)
     }
     if !w.is_over() {
-        if w.shield > 0 || w.safe > 0 {
-            f.fx(4.0, x, y, 4.93, 4.93, 0x35C7FF, 0.43 + w.shield.to_f32() * 0.23 + w.safe.to_f32() * 0.006)
+        // Distinct visible shield states: full double-ring (3), steady (2), cracked/flickering low (1), or shatter arcs on impact!
+        if w.shield >= 3 {
+            f.fx(4.0, x, y, 4.10, 4.10, 0x38EEFF, 0.88)
+            f.fx(4.0, x, y, 3.55, 3.55, 0x9EFFFF, 0.46 + 0.10 * std.f32.sin(t * 9.0))
+        } else if w.shield == 2 {
+            f.fx(4.0, x, y, 3.95, 3.95, 0x35C7FF, 0.68)
+        } else if w.shield == 1 {
+            // Cracked/unstable last shield layer: rapid flicker + occasional electric discharge arcs!
+            let crack = 0.5 + 0.5 * std.f32.sin(t * 33.0)
+            let rad = 3.72 + 0.16 * std.f32.sin(t * 47.0)
+            let scol: u32 = if crack > 0.72 { 0xFFD452 } else { 0x38CFFF }
+            f.fx(4.0, x, y, rad, rad, scol, 0.26 + 0.42 * crack)
+            if crack > 0.76 {
+                let ang = t * 19.0
+                let ax = x + std.f32.cos(ang) * 3.4
+                let ay = y + std.f32.sin(ang) * 3.4
+                f.fx(2.0, ax, ay, 0.24, 1.15, 0x90F8FF, 1.9, ang + 1.2)
+            }
+        } else if w.safe > 0 {
+            f.fx(4.0, x, y, 3.85, 3.85, 0x45B0FF, 0.18 + w.safe.to_f32() * 0.004)
+        }
+        // Visceral impact feedback right on the ship: shattering cyan arcs on shield hit, fiery burst on hull hit!
+        if f.damage < -0.08 {
+            let hit = -f.damage
+            let burst = 3.6 + (1.0 - hit) * 4.2
+            f.fx(5.0, x, y, burst, burst, 0x62F6FF, hit * 2.4)
+            for k in 0..6u64 {
+                let ang = k.to_f32() * 1.0472 + t * 5.0
+                let r = 2.6 + (1.0 - hit) * 3.2
+                f.fx(2.0, x + std.f32.cos(ang) * r, y + std.f32.sin(ang) * r, 0.28, 1.35 * hit, 0xA8FFFF, hit * 2.6, ang)
+            }
+        } else if f.damage > 0.08 {
+            let hit = f.damage
+            f.fx(6.0, x, y, 2.8 + (1.0 - hit) * 2.6, 2.8 + (1.0 - hit) * 2.6, 0xFF4018, hit * 2.2, 0.0, 1.0 - hit, t)
+            f.fx(5.0, x, y, 3.5 + (1.0 - hit) * 4.5, 3.5 + (1.0 - hit) * 4.5, 0xFF6B24, hit * 1.9)
         }
         if w.fired > 0 && w.step - w.fired < 3 {
-            f.fx(7.0, x, y - 3.94, 1.7, 1.67, 0x68FFDE, 1.27)
+            f.fx(7.0, x, y - 3.25, 1.5, 1.45, 0x68FFDE, 1.25)
         }
     }
 }
 
 priv fn Flight.render(mut f: Flight, g: Game, p: Profile, alpha: f32) -> bool needs { Video } {
     let w: view World = g.world
-    let phase: i32 = match g.phase { .Title => 0, .Playing => 1, .Paused => 2, .Over => 3 }
-    let frac = if g.phase == .Paused { 1.0 } else { alpha }
+    let phase: i32 = if g.phase == .Playing && g.upgrading { 4 } else { match g.phase { .Title => 0, .Playing => 1, .Paused => 2, .Over => 3 } }
+    let frac = if g.phase == .Paused || g.upgrading { 1.0 } else { alpha }
     let time = ((w.sky / 6).to_f32() + frac) / 60.0
     f.objects.clear()
     f.particles.clear()
@@ -372,16 +447,18 @@ priv fn Flight.render(mut f: Flight, g: Game, p: Profile, alpha: f32) -> bool ne
             }
         }
     }
+    let upgrades: i32 = w.upg_fire.to_i32() | (w.upg_hull.to_i32() << 4) | (w.upg_engine.to_i32() << 8) | (g.upgrade_pick << 12)
     let data = VideoFrame {
         width: w.width.to_i32(), height: w.height.to_i32(), phase, sector: w.sector.to_i32(),
         score: w.score.to_i32(), best: g.best.to_i32(), lives: w.lives.to_i32(), shield: w.shield.to_i32(), gun: w.gun.to_i32(), bombs: w.bombs.to_i32(),
         music: g.music_volume, effects: g.effects_volume, mix: if g.clock < g.mix_until { 1 } else { 0 },
         sound: match g.sound { .All => 0, .Effects => 1, .Silent => 2 },
         sound_notice: if g.clock < g.sound_until { 1 } else { 0 },
-        notice: w.notice_left.to_i32(), boss: if w.boss_called { 1 } else { 0 }, step: w.step.to_i32(),
+        notice: w.notice_left.to_i32(), boss: if w.boss_called { if w.boss_alarm > 0 { 2 } else { 1 } } else { 0 }, step: w.step.to_i32(),
         ready: if w.sparks.is_empty() { 1 } else { 0 },
         combo: w.multiplier().to_i32(), boss_armor, boss_parts: w.live_parts().to_i32(),
         medals: p.earned().len().to_i32(), best_sector: p.best_sector.to_i32(),
+        difficulty: g.difficulty, upgrades,
         time, progress,
         warp: w.warp.to_f32() * 0.01, flash: w.flash.to_f32() / 14.0, shake: w.shake.to_f32() * 0.011,
         pan: units(w.ship_x) / w.width.to_f32() - 0.5, damage: f.damage,
@@ -425,6 +502,8 @@ priv fn fly(mut g: Game, mut prof: Profile, path: str, silent: bool, mut player:
                 if phase != .Paused {
                     let pw = Video.play_width().to_i64()
                     g.world = World.new(pw, PLAY_HEIGHT, g.seed)
+                    g.world.set_difficulty(g.difficulty)
+                    g.upgrading = false
                     g.world.ship_cue(.Launch)
                     g.tape = Recorder.new(g.world)
                     f.bank = 0.0

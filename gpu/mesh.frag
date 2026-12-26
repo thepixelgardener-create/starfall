@@ -28,8 +28,8 @@ void main(){
     bool is_rock=(mesh_id>=5 && mesh_id<=8) || mesh_id==19;
     bool is_boss=(mesh_id>=9 && mesh_id<=11) || mesh_id==16;
     bool is_part=(mesh_id==17 || mesh_id==18);
-    float spec_pow=is_rock ? 12. : (mesh_id==12 ? 84. : 56.);
-    float spec_gain=is_rock ? .22 : (mesh_id==12 ? 1.7 : 1.25);
+    float spec_pow=is_rock ? 12. : (mesh_id==0 ? 74. : (mesh_id==12 ? 84. : 56.));
+    float spec_gain=is_rock ? .22 : (mesh_id==0 ? 1.65 : (mesh_id==12 ? 1.7 : 1.25));
     float spec=pow(max(0.,dot(N,normalize(light+vec3(0,0,1)))),spec_pow)*spec_gain;
     float rim=pow(1.-clamp(N.z,0.,1.),2.6);
     // High-contrast retro space lighting: deeper cool shadow, punchy warm-white key light.
@@ -39,14 +39,14 @@ void main(){
     float emissive=surface.a;
 
     if(mesh_id==0 && surface.a<.1) {
-        // Player starfighter: precision stealth panel seams, wingtip nav beacons, dark carbon chines.
+        // Player starfighter: crisp aerospace micro-panel seams & glowing port/starboard wingtip nav strobes.
         vec2 q=vec2(abs(local.x),local.y);
-        float seam=abs(fract(q.y*1.6-q.x*.8)-.5);
-        float cut=abs(fract(q.x*2.7+.125)-.5);
-        metal*=.64+.36*smoothstep(.002,.028,min(seam,cut));
-        if(q.x>2.35 && q.y<.38){
-            metal=local.x<0. ? vec3(1.,.26,.12) : vec3(.10,.96,1.);
-            emissive+=1.05;
+        float seam=abs(fract(q.y*1.65-q.x*.75)-.5);
+        float cut=abs(fract(q.x*2.6+.125)-.5);
+        metal*=.74+.26*smoothstep(.003,.026,min(seam,cut));
+        if(q.x>2.68 && q.y>1.35 && q.y<2.10 && local.z>.25){
+            metal=local.x<0. ? vec3(1.,.20,.14) : vec3(.12,1.,1.);
+            emissive+=1.45;
         }
     } else if(is_rock) {
         float stria=sin(local.x*3.7+sin(local.y*2.9)*1.4)*cos(local.z*4.1-local.x*1.8);

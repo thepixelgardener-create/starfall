@@ -152,6 +152,15 @@ pub struct World {
     sector: u64 = 1,
     sector_step: u64 = 0,
     boss_called: bool = false,
+    /// Countdown for the classical boss arrival alarm before the dreadnought looms in.
+    boss_alarm: u64 = 0,
+    /// 0 = Easy, 1 = Normal, 2 = Hard.
+    difficulty: i32 = 1,
+    /// Permanent between-stage ship upgrades (0..4 each) and pending hangar trigger.
+    upg_fire: u64 = 0,
+    upg_hull: u64 = 0,
+    upg_engine: u64 = 0,
+    upgrade_pending: bool = false,
     /// How far the sky has scrolled.
     sky: i64 = 0,
     /// Steps left of the rush of stars into a new sector, a bomb's flash and a jolt.
@@ -301,6 +310,46 @@ pub fn World.say(mut w: World, text: str, steps: u64) {
     w.notice_left = steps
 }
 
+/// Applies difficulty settings (0 = Easy, 1 = Normal, 2 = Hard) at the start of a run.
+pub fn World.set_difficulty(mut w: World, diff: i32) {
+    w.difficulty = std.num.clamp(diff, 0, 2)
+    if w.step != 0 { return }
+    if w.difficulty == 0 {
+        w.lives = MAX_LIVES
+        w.shield = 2
+        w.bombs = 3
+        w.gun = 2
+        w.safe = SAFE_STEPS + 35
+    } else if w.difficulty == 2 {
+        w.lives = 2
+        w.shield = 1
+        w.bombs = 1
+        w.gun = 1
+    }
+}
+
+/// Installs one of three between-stage hangar upgrades (0 = Overdrive, 1 = Aegis, 2 = Thrusters).
+pub fn World.apply_upgrade(mut w: World, choice: u64) {
+    w.upgrade_pending = false
+    if choice == 0 {
+        w.upg_fire = std.num.min(w.upg_fire + 1, 4)
+        w.gun = std.num.min(w.gun + 1, MAX_GUN)
+        w.ship_cue(.GunUp)
+        w.say("OVERDRIVE LV ${w.upg_fire}", 110)
+    } else if choice == 1 {
+        w.upg_hull = std.num.min(w.upg_hull + 1, 4)
+        w.lives = std.num.min(w.lives + 1, MAX_LIVES)
+        w.shield = MAX_SHIELD
+        w.ship_cue(.ShieldUp)
+        w.say("AEGIS HULL LV ${w.upg_hull}", 110)
+    } else {
+        w.upg_engine = std.num.min(w.upg_engine + 1, 4)
+        w.bombs += 2
+        w.ship_cue(.Extra)
+        w.say("THRUSTERS LV ${w.upg_engine}", 110)
+    }
+}
+
 pub fn World.is_over(w: World) -> bool { w.lives == 0 }
 
 priv fn less(n: u64) -> u64 { if n > 0 { n - 1 } else { 0 } }
@@ -314,6 +363,12 @@ pub fn World.advance(mut w: World, steer: Steer) {
     w.safe = less(w.safe)
     w.combo_left = less(w.combo_left)
     if w.combo_left == 0 { w.combo = 0 }
+    if w.boss_alarm > 0 {
+        w.boss_alarm -= 1
+        if w.boss_alarm == 110 || w.boss_alarm == 55 {
+            w.cue(.Warning, w.width * CELL / 2)
+        }
+    }
     if !w.is_over() {
         w.move_ship(steer)
         w.fire()
@@ -376,16 +431,23 @@ priv fn World.move_ship(mut w: World, steer: Steer) {
     } else {
         w.run_x = if steer.x == 0 { 0 } else { w.run_x + 1 }
         w.run_y = if steer.y == 0 { 0 } else { w.run_y + 1 }
-        w.ship_x += steer.x * (if w.run_x <= RUN_UP { CELL / 2 } else { CELL })
-        w.ship_y += steer.y * (if w.run_y <= RUN_UP { CELL / 4 } else { CELL / 2 })
+        let boost = 100 + w.upg_engine.to_i64() * 14
+        let sx = (if w.run_x <= RUN_UP { CELL / 2 } else { CELL }) * boost / 100
+        let sy = (if w.run_y <= RUN_UP { CELL / 4 } else { CELL / 2 }) * boost / 100
+        w.ship_x += steer.x * sx
+        w.ship_y += steer.y * sy
     }
     w.keep_ship_inside()
     w.ship_dx = (w.ship_dx * 7 + w.ship_x - from) / 8
     w.lean = if w.ship_x < from { -1 } else if w.ship_x > from { 1 } else { 0 }
 }
 
-/// Steps between shots.
-priv fn World.reload(w: World) -> u64 { if w.gun >= 4 { 7 } else { 9 } }
+/// Steps between shots (accelerated by Overdrive upgrades).
+priv fn World.reload(w: World) -> u64 {
+    let base: u64 = if w.gun >= 4 { 7 } else { 9 }
+    let cut = std.num.min(w.upg_fire, 3)
+    if base > cut + 4 { base - cut } else { 4 }
+}
 
 priv fn World.fire(mut w: World) {
     if w.step % w.reload() != 0 { return }
@@ -642,7 +704,8 @@ priv fn World.shatter(mut w: World, rock: Foe) {
 }
 
 pub fn World.earn(mut w: World, points: u64) {
-    w.score += points
+    let gain = if w.difficulty == 2 { points * 3 / 2 } else { points }
+    w.score += gain
     if w.score < w.next_ship { return }
     w.next_ship *= 2
     if w.lives < MAX_LIVES && !w.is_over() {
@@ -656,6 +719,8 @@ priv fn World.win_sector(mut w: World) {
     w.cue(.Sector, w.width * CELL / 2)
     w.sector_step = 0
     w.boss_called = false
+    w.boss_alarm = 0
+    w.upgrade_pending = true
     w.bombs += 1
     w.warp = 150
     w.foe_shots.clear()
@@ -715,8 +780,10 @@ priv fn World.move_foes(mut w: World) {
                 f.y += f.dy
             }
             .Boss => {
-                // It holds still while it charges.
-                if f.y < 0 { f.y += CELL / 8 } else if w.charge == 0 { f.x += f.dx }
+                // Hold above the top edge during the classical warning alarm, then loom smoothly down.
+                if w.boss_alarm > 56 {
+                    // Suspenseful pause while the red-alert klaxon sounds.
+                } else if f.y < 0 { f.y += CELL / 8 } else if w.charge == 0 { f.x += f.dx }
                 if f.x <= 0 { f.dx = f.dx.abs() }
                 if f.x >= edge { f.dx = -f.dx.abs() }
                 // Once the game is over the air has to clear, because the next one waits for it.
@@ -847,7 +914,8 @@ pub fn Foe.windup(f: Foe, sector: u64) -> u64 {
 }
 
 pub fn World.foe_shot_speed(w: World) -> i64 {
-    w.fall(3, true)
+    let base = w.fall(3, true)
+    if w.difficulty == 0 { base * 4 / 5 } else if w.difficulty == 2 { base * 6 / 5 } else { base }
 }
 
 /// Aims at the ship from `(x, y)`, with `lean` added sideways for a fan of shots.
@@ -986,7 +1054,7 @@ priv fn World.ring(mut w: World, size: i64, life: u64) {
 }
 
 priv fn World.hurt_ship(mut w: World) {
-    w.safe = SAFE_STEPS
+    w.safe = SAFE_STEPS + w.upg_hull * 16 + (if w.difficulty == 0 { 35 } else { 0 })
     w.hits += 1
     w.combo = 0
     w.combo_left = 0
@@ -1082,6 +1150,11 @@ pub fn World.spawn(mut w: World, kind: FoeKind, x: i64, y: i64) {
         .Cruiser => ((1 + w.height / 7) * CELL, 260u64),
         _ => (0i64, 0u64),
     }
+    let hp = if w.difficulty == 0 && hp > 1 {
+        std.num.max(hp * 3 / 4, 1)
+    } else if w.difficulty == 2 && (kind == .Boss || hp >= 3) {
+        hp * 5 / 4
+    } else { hp }
     let left = std.num.clamp(x, 0, w.width - width) * CELL
     let design = sector_kind(w.sector)
     w.foes.push(Foe { kind, x: left, y: (y - height) * CELL, dx, dy, home: left, hp, full: hp, design, hold, stay })

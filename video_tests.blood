@@ -40,7 +40,7 @@ test "mouse steering is in world units, bombs and retries stay single events" {
 test "render command records match the C and shader inputs" {
     assert std.mem.size_of<Instance>() == 48
     assert std.mem.size_of<Particle>() == 48
-    assert std.mem.size_of<VideoFrame>() == 124
+    assert std.mem.size_of<VideoFrame>() == 132
     assert std.mem.size_of<Marker>() == 16
     assert std.mem.size_of<NativeInput>() == 16
 }
