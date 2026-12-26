@@ -1,0 +1,189 @@
+/// The game around the world: title, pause and game over, and what the keys and mouse do.
+namespace starfall
+
+@derive(Copy, Eq)
+pub enum Phase { Title, Playing, Paused, Over }
+
+/// How long a key press steers in a terminal that doesn't report key releases.
+priv const GLIDE_STEPS: u64 = 9
+priv const FOREVER: u64 = std.u64.MAX
+
+/// The step until which each direction is held.
+@derive(Copy)
+priv struct Held { left: u64 = 0, right: u64 = 0, up: u64 = 0, down: u64 = 0 }
+
+pub struct Game {
+    phase: Phase = .Title,
+    sound: SoundMode = .All,
+    sound_until: u64 = 0,
+    music_volume: i32 = 10, effects_volume: i32 = 10, mix_until: u64 = 0,
+    world: World,
+    best: u64 = 0,
+    seed: u64,
+    held: Held = Held {},
+    /// Counts every step, playing or not.
+    clock: u64 = 0,
+    /// The terminal says when a key is let go.
+    has_releases: bool = false,
+    /// Draws with plain characters instead of rendering a scene. Until the player picks, the size
+    /// of the window decides.
+    classic: bool = false,
+    picked: bool = false,
+    /// Where the mouse points in the playfield, until a key takes over.
+    mouse: Option<(i64, i64)> = .None,
+    /// How the playfield sits in the window.
+    frame: Frame,
+}
+
+pub fn Game.new(width: i64, height: i64, seed: u64) -> Game {
+    Game { world: World.new(width, height, seed), seed, frame: Frame { zoom: 1.0, width, height, left: 0.0, top: 0.0 } }
+}
+
+/// Fits the playfield to the window. Before a game starts, that means a fresh sky.
+pub fn Game.fit(mut g: Game, frame: Frame) {
+    let (width, height) = (frame.width, frame.height)
+    g.frame = frame
+    if width == g.world.width && height == g.world.height { return }
+    if g.phase == .Title { g.world = World.new(width, height, g.seed) } else { g.world.resize(width, height) }
+}
+
+priv fn Game.launch(mut g: Game) {
+    g.seed += 1
+    g.world = World.new(g.world.width, g.world.height, g.seed)
+    g.held = Held {}
+    g.mouse = .None
+    g.world.ship_cue(.Launch)
+    g.phase = .Playing
+}
+
+pub fn Game.steer(g: Game) -> Steer {
+    let x: i64 = 0
+    let y: i64 = 0
+    if g.held.left > g.clock { x -= 1 }
+    if g.held.right > g.clock { x += 1 }
+    if g.held.up > g.clock { y -= 1 }
+    if g.held.down > g.clock { y += 1 }
+    Steer { x, y, target: g.mouse }
+}
+
+pub fn Game.pause(mut g: Game) {
+    g.held = Held {}
+    if g.phase == .Playing { g.phase = .Paused }
+}
+
+/// Moves the game on by one frame.
+pub fn Game.tick(mut g: Game) {
+    g.clock += 1
+    match g.phase {
+        .Playing | .Over => g.world.advance(g.steer())
+        .Title => g.world.drift()
+        .Paused => {}
+    }
+    if g.phase == .Playing && g.world.is_over() {
+        g.phase = .Over
+        g.world.ship_cue(.Over)
+        g.best = std.num.max(g.best, g.world.score)
+    }
+}
+
+priv fn lower(code: u32) -> u32 { if code >= 65 && code <= 90 { code + 32 } else { code } }
+
+pub fn Game.on_event(mut g: Game, ev: terminal.Event) -> tui.Action {
+    match ev {
+        terminal.Event.Key { code, mods, kind, key, .. } => {
+            if mods & terminal.MOD_CTRL != 0 {
+                return if lower(code) == 'c' && kind != terminal.KEY_RELEASE { .Quit } else { .None }
+            }
+            // A release types nothing, so it's matched by its key.
+            if kind == terminal.KEY_RELEASE {
+                g.has_releases = true
+                g.on_steer_key(lower(if key != 0 { key } else { code }), 0)
+                return .None
+            }
+            g.on_key(lower(code), kind == terminal.KEY_REPEAT)
+        }
+        terminal.Event.KittyFlags { flags } => {
+            if flags & 2 != 0 { g.has_releases = true }
+            .None
+        }
+        terminal.Event.Mouse { kind, button, col, row, .. } => {
+            let cell = CELL.to_f32() / g.frame.zoom
+            g.mouse = .Some((((col.to_f32() + 0.5 - g.frame.left) * cell).to_i64(), ((row.to_f32() + 0.5 - g.frame.top) * cell).to_i64()))
+            if kind == terminal.MOUSE_PRESS && button == 0 {
+                if g.phase == .Playing { let _ = g.world.bomb() } else { g.go() }
+            }
+            .None
+        }
+        terminal.Event.Focus { gained } => {
+            if !gained { g.pause() }
+            .Redraw
+        }
+        _ => .None
+    }
+}
+
+/// Starts, resumes or restarts, whichever the screen is waiting for.
+priv fn Game.go(mut g: Game) {
+    match g.phase {
+        .Title => g.launch()
+        .Paused => g.phase = .Playing
+        // Lets the last explosion play, and stops a bomb press from skipping the score.
+        .Over => if g.world.sparks.is_empty() { g.launch() }
+        .Playing => {}
+    }
+}
+
+/// Holds a steering key until `until`. Returns `false` for any other key.
+priv fn Game.on_steer_key(mut g: Game, code: u32, until: u64) -> bool {
+    if code == terminal.KEY_LEFT || code == 'a' {
+        g.held.left = until
+    } else if code == terminal.KEY_RIGHT || code == 'd' {
+        g.held.right = until
+    } else if code == terminal.KEY_UP || code == 'w' {
+        g.held.up = until
+    } else if code == terminal.KEY_DOWN || code == 's' {
+        g.held.down = until
+    } else {
+        return false
+    }
+    true
+}
+
+priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
+    if g.on_steer_key(code, if g.has_releases { FOREVER } else { g.clock + 1 + GLIDE_STEPS }) {
+        g.mouse = .None
+        return .None
+    }
+    if is_repeat { return .None }
+    if code == 'q' { return .Quit }
+    if code >= '1' && code <= '4' {
+        let delta: i32 = if code == '1' || code == '3' { -1 } else { 1 }
+        if code <= '2' {
+            g.music_volume = std.num.clamp(g.music_volume + delta, 0, 10)
+        } else {
+            g.effects_volume = std.num.clamp(g.effects_volume + delta, 0, 10)
+        }
+        g.mix_until = g.clock + 100
+        g.sound_until = 0
+    }
+    if code == 'm' {
+        g.mix_until = 0
+        g.sound = match g.sound { .All => .Effects, .Effects => .Silent, .Silent => .All }
+        g.sound_until = g.clock + 100
+    }
+    if code == 'v' {
+        g.classic = !g.classic
+        g.picked = true
+    }
+    if code == terminal.KEY_ESCAPE || code == 'p' {
+        match g.phase {
+            .Playing => g.phase = .Paused
+            .Paused => g.phase = .Playing
+            .Title | .Over => return if code == 'p' { .None } else { .Quit }
+        }
+    }
+    if code == ' ' || code == terminal.KEY_ENTER {
+        if g.phase == .Playing { let _ = g.world.bomb() } else { g.go() }
+    }
+    .Redraw
+}

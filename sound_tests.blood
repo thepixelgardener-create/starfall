@@ -1,0 +1,297 @@
+namespace starfall
+
+priv fn heard(w: World, cue: Cue) -> bool {
+    for e in w.sounds { if e.cue == cue { return true } }
+    false
+}
+
+test "a salvo, the three pickups, a boss kill and a new sector emit positional cues" {
+    let w = World.new(60, 24, 5)
+    w.step = 8
+    for kind in [DropKind.Gun, .Shield, .Bomb] {
+        w.drops.push(Drop { kind, x: w.ship_x, y: w.ship_y })
+    }
+    w.advance(Steer {})
+    assert heard(w, .Gun) && heard(w, .GunUp) && heard(w, .ShieldUp) && heard(w, .BombUp)
+    w.sounds.clear()
+    w.spawn(.Boss, 1, 10)
+    w.foes[0].hp = 19
+    assert w.bomb() && heard(w, .BossHit) && heard(w, .Bomb)
+    assert w.bomb() && heard(w, .Breakup) && heard(w, .Sector)
+    assert w.sounds[1].pan < 0.0 && w.sounds.len() == 4
+}
+
+test "a fatal hit records both the ship loss and the game over cadence" {
+    let g = Game.new(60, 24, 3)
+    let _ = g.on_event(terminal.Event.Key { code: ' ', mods: 0, kind: terminal.KEY_PRESS })
+    assert heard(g.world, .Launch)
+    g.world.safe = 0
+    g.world.lives = 1
+    g.world.shield = 0
+    g.world.foe_shots.push(Shot { x: g.world.ship_x + 2 * CELL, y: g.world.ship_y + CELL, dx: 0, dy: 0 })
+    g.tick()
+    assert heard(g.world, .Lost) && heard(g.world, .Over) && score_state(g).theme == .End
+}
+
+priv fn peak16(b: std.bytes.Bytes) -> i32 {
+    let peak: i32 = 0
+    let data = b.view_of()
+    for i in 0..data.len() / 2 {
+        let v = data[i * 2].to_i32() + data[i * 2 + 1].to_i32() * 256
+        peak = std.num.max(peak, if v >= 32768 { 65536 - v } else { v })
+    }
+    peak
+}
+
+test "M ignores repeat, removes the score, silences cues, then restores music" {
+    let g = Game.new(60, 24, 3)
+    let key = terminal.Event.Key { code: 'M', mods: 0, kind: terminal.KEY_PRESS }
+    let _ = g.on_event(key)
+    let _ = g.on_event(terminal.Event.Key { code: 'm', mods: 0, kind: terminal.KEY_REPEAT })
+    let m = Mixer.new()
+    let b = std.bytes.Bytes.new()
+    let events = [SoundEvent { cue: .Gun, pan: 0.6 }]
+    m.render(score_state(g), [], mut b)
+    assert g.sound == .Effects && peak16(b) == 0
+    m.render(score_state(g), events, mut b)
+    assert peak16(b) > 100
+    let _ = g.on_event(key)
+    for _ in 0..5 { m.render(score_state(g), events, mut b) }
+    assert g.sound == .Silent && peak16(b) == 0
+    let _ = g.on_event(key)
+    m.render(score_state(g), [], mut b)
+    assert g.sound == .All && peak16(b) > 100
+}
+
+test "overlapping explosions stay bounded, even with a full voice bank" {
+    let m = Mixer.new()
+    let b = std.bytes.Bytes.new()
+    for _ in 0..30 {
+        m.render(ScoreState { theme: .Boss }, [SoundEvent { cue: .Bomb, pan: -0.7 }], mut b)
+        assert b.len() == 3200 && peak16(b) <= 25001 && m.sfx.voices.len() == SFX_VOICES_MAX
+    }
+}
+
+test "a dead player cannot deliver SIGPIPE or stall the next tick" {
+    provide { AudioSys } {
+        let pair = AudioPair {}
+        assert AudioSys.pair(1, 1, 0, mut pair) == 0
+        let _ = AudioSys.close(pair.rx)
+        let g = Game.new(60, 24, 3)
+        let p = Player { fd: pair.tx, pid: AudioSys.pid(), bytes: std.bytes.Bytes.new() }
+        g.world.ship_cue(.Gun)
+        p.pump(mut g)
+        assert p.fd == -1 && g.world.sounds.is_empty()
+        g.tick()
+        p.pump(mut g)
+        assert g.clock == 1
+    }
+}
+
+test "the control packet preserves score, cue identity and stereo position" {
+    let b = std.bytes.Bytes.new()
+    let events: Vec<SoundEvent> = []
+    let s = ScoreState { theme: .Boss, sector: 8, build: 2, music_volume: 3, effects_volume: 7, paused: true, mode: .Effects }
+    encode_tick(mut b, s, [SoundEvent { cue: .Gun, pan: -0.66 }, SoundEvent { cue: .Launch, pan: 0.45 }])
+    let out = decode_tick(b.view_of(), mut events)
+    assert out.theme == .Boss && out.mode == .Effects && out.paused && out.build == 2 && out.sector == 2
+    assert out.music_volume == 3 && out.effects_volume == 7
+    assert events.len() == 2 && events[0].cue == .Gun && events[1].cue == .Launch
+    assert (events[0].pan + 0.66).abs() < 0.005 && (events[1].pan - 0.45).abs() < 0.005
+}
+
+test "a missing heartbeat fades to silence, and the next tick brings the music back" {
+    let m = Mixer.new()
+    let b = std.bytes.Bytes.new()
+    for _ in 0..120 { m.render(ScoreState {}, [], mut b, 256, true) }
+    assert peak16(b) == 0
+    m.render(ScoreState {}, [], mut b, 256)
+    assert peak16(b) > 20
+}
+
+// =============================================================================
+// Offline Audio QA, Mix Hygiene, Sector Contrast & SFX Design Verification
+// =============================================================================
+
+priv fn unpack_to_buf(bytes: std.bytes.Bytes, mut buf: audio.Buffer, offset: u64, n: u64) {
+    let data = bytes.view_of()
+    for i in 0..n {
+        let l_u = data[i * 4].to_i32() + data[i * 4 + 1].to_i32() * 256
+        let r_u = data[i * 4 + 2].to_i32() + data[i * 4 + 3].to_i32() * 256
+        let l_s = if l_u >= 32768 { l_u - 65536 } else { l_u }
+        let r_s = if r_u >= 32768 { r_u - 65536 } else { r_u }
+        buf.samples[(offset + i) * 2] = l_s.to_f32() / 32768.0
+        buf.samples[(offset + i) * 2 + 1] = r_s.to_f32() / 32768.0
+    }
+}
+
+priv fn render_score_offline(state: ScoreState, frames: u64) -> audio.Buffer {
+    let m = Mixer.new()
+    let buf = audio.Buffer.silent(48000u32, frames)
+    let bytes = std.bytes.Bytes.with_capacity(3200)
+    let done: u64 = 0
+    while done < frames {
+        let n = std.num.min(800u64, frames - done)
+        m.render(state, [], mut bytes, n)
+        unpack_to_buf(bytes, mut buf, done, n)
+        done += n
+    }
+    buf
+}
+
+priv fn render_cue_offline(cue: Cue, pan: f32, frames: u64) -> audio.Buffer {
+    let m = Mixer.new()
+    let st = ScoreState { mode: .Effects }
+    let buf = audio.Buffer.silent(48000u32, frames)
+    let bytes = std.bytes.Bytes.with_capacity(3200)
+    let done: u64 = 0
+    let fired = false
+    while done < frames {
+        let n = std.num.min(800u64, frames - done)
+        if !fired {
+            m.render(st, [SoundEvent { cue, pan }], mut bytes, n)
+            fired = true
+        } else {
+            m.render(st, [], mut bytes, n)
+        }
+        unpack_to_buf(bytes, mut buf, done, n)
+        done += n
+    }
+    buf
+}
+
+priv fn channel_rms(buf: audio.Buffer) -> (f32, f32) {
+    let sl: f64 = 0.0
+    let sr: f64 = 0.0
+    let n = buf.frames()
+    for i in 0..n {
+        let l = buf.samples[i * 2].to_f64()
+        let r = buf.samples[i * 2 + 1].to_f64()
+        sl += l * l
+        sr += r * r
+    }
+    (std.f64.sqrt(sl / n.to_f64()).to_f32(), std.f64.sqrt(sr / n.to_f64()).to_f32())
+}
+
+test "all themes and sectors pass offline mix QA, contrast cleanly, and escalate" {
+    // 1 full bar = 92,160 frames (1.92 s @ 48 kHz): enough for BS.1770 LUFS + Welch FFT QA
+    let one_bar: u64 = 16 * PULSE * 2
+    let title = audio.analyze_qa(render_score_offline(ScoreState { theme: .Title, sector: 1, build: 0 }, one_bar), -14.0, 5.0, -2.0)
+    let s1_b0 = audio.analyze_qa(render_score_offline(ScoreState { theme: .Flight, sector: 1, build: 0 }, one_bar), -14.0, 5.0, -2.0)
+    let s1_b2 = audio.analyze_qa(render_score_offline(ScoreState { theme: .Flight, sector: 1, build: 2 }, one_bar), -14.0, 5.0, -2.0)
+    let s2 = audio.analyze_qa(render_score_offline(ScoreState { theme: .Flight, sector: 2, build: 1 }, one_bar), -14.0, 5.0, -2.0)
+    let s3 = audio.analyze_qa(render_score_offline(ScoreState { theme: .Flight, sector: 3, build: 1 }, one_bar), -14.0, 5.0, -2.0)
+    let boss = audio.analyze_qa(render_score_offline(ScoreState { theme: .Boss, sector: 1, build: 2 }, one_bar), -14.0, 5.0, -2.0)
+
+    let all: [audio.QaReport; 6] = [title, s1_b0, s1_b2, s2, s3, boss]
+    for qa in all {
+        assert qa.passed
+        assert qa.clipped_samples == 0
+        assert qa.click_count == 0
+        assert qa.true_peak_dbtp <= -2.0
+        assert qa.dc_offset < 0.002
+        assert qa.stereo_correlation >= 0.25 && qa.stereo_correlation < 0.96
+        assert qa.sub_side_db < qa.sub_db - 15.0
+    }
+
+    // Build progression lifts high-end sparkle and overall loudness
+    assert s1_b2.high_db > s1_b0.high_db
+    assert s1_b2.integrated_lufs > s1_b0.integrated_lufs
+    // Boss drives stronger sub and high energy than Title
+    assert boss.sub_db > title.sub_db + 3.0
+    assert boss.high_db > title.high_db + 3.0
+    // Sectors 1, 2, 3 produce distinct spectral signatures
+    assert (s1_b0.low_db - s3.low_db).abs() > 0.3 || (s1_b0.mid_db - s2.mid_db).abs() > 0.2
+    assert (s2.sub_db - s3.sub_db).abs() > 0.3 || (s2.stereo_correlation - s3.stereo_correlation).abs() > 0.02
+}
+
+test "all 19 SFX cues are click-free, bounded, panned, and gunfire stays restrained" {
+    let cues: [(Cue, u64); 19] = [
+        (.Gun, 8000), (.Hit, 8000), (.Small, 12000), (.Medium, 16000), (.Large, 18000),
+        (.BossHit, 10000), (.Breakup, 20000), (.Bomb, 20000), (.Shield, 14000), (.Lost, 18000),
+        (.GunUp, 14000), (.ShieldUp, 16000), (.BombUp, 14000), (.Extra, 18000), (.Enemy, 8000),
+        (.Warning, 18000), (.Sector, 24000), (.Over, 24000), (.Launch, 16000),
+    ]
+    for item in cues {
+        let buf = render_cue_offline(item.0, 0.35, item.1)
+        let qa = audio.analyze_qa(buf, -25.0, 25.0, -2.0)
+        assert qa.clipped_samples == 0
+        assert qa.click_count == 0
+        assert qa.true_peak_dbtp <= -2.0
+        assert qa.peak_dbfs > -30.0
+        assert qa.dc_offset < 0.002
+    }
+
+    // Restrained non-fatiguing gunfire sits clearly below impacts and explosions
+    let gun = audio.analyze_qa(render_cue_offline(.Gun, 0.0, 8000), -25.0, 25.0, -2.0)
+    let hit = audio.analyze_qa(render_cue_offline(.Hit, 0.0, 8000), -25.0, 25.0, -2.0)
+    let med = audio.analyze_qa(render_cue_offline(.Medium, 0.0, 14000), -25.0, 25.0, -2.0)
+    let bomb = audio.analyze_qa(render_cue_offline(.Bomb, 0.0, 18000), -25.0, 25.0, -2.0)
+    assert gun.true_peak_dbtp < hit.true_peak_dbtp - 4.0
+    assert hit.true_peak_dbtp < med.true_peak_dbtp
+    assert med.true_peak_dbtp < bomb.true_peak_dbtp
+
+    // Stereo positioning reflects left vs right panning
+    let (l_left, r_left) = channel_rms(render_cue_offline(.Hit, -0.65, 6400))
+    let (l_right, r_right) = channel_rms(render_cue_offline(.Hit, 0.65, 6400))
+    assert l_left > r_left * 1.35 && r_right > l_right * 1.35
+}
+
+test "theme transitions and dense boss combat stay clean without clicks or clipping" {
+    let m = Mixer.new()
+    let total: u64 = 160000
+    let buf = audio.Buffer.silent(48000u32, total)
+    let bytes = std.bytes.Bytes.with_capacity(3200)
+    let evs: Vec<SoundEvent> = []
+    let done: u64 = 0
+    let tick: u64 = 0
+    while done < total {
+        let n = std.num.min(800u64, total - done)
+        let st = if done < 40000 { ScoreState { theme: .Title, sector: 1, build: 0 } }
+            else if done < 80000 { ScoreState { theme: .Flight, sector: 2, build: 1 } }
+            else if done < 136000 { ScoreState { theme: .Boss, sector: 2, build: 2 } }
+            else { ScoreState { theme: .End, sector: 2, build: 2 } }
+        evs.clear()
+        if done >= 40000 && done < 136000 {
+            if tick % 7 == 0 { evs.push(SoundEvent { cue: .Gun, pan: 0.0 }) }
+            if tick % 23 == 5 { evs.push(SoundEvent { cue: .BossHit, pan: 0.3 }) }
+            if tick % 47 == 12 { evs.push(SoundEvent { cue: .Medium, pan: -0.45 }) }
+            if tick == 110 { evs.push(SoundEvent { cue: .Bomb, pan: 0.1 }) }
+        }
+        m.render(st, evs.view_of(), mut bytes, n)
+        unpack_to_buf(bytes, mut buf, done, n)
+        done += n
+        tick += 1
+    }
+    let qa = audio.analyze_qa(buf, -14.0, 5.0, -2.0)
+    assert qa.passed
+    assert qa.clipped_samples == 0
+    assert qa.click_count == 0
+    assert qa.true_peak_dbtp <= -2.0
+    assert qa.dc_offset < 0.002
+}
+
+test "independent music and effect volume controls clamp and silence either bus" {
+    let g = Game.new(116, 30, 21)
+    for _ in 0..14 {
+        let _ = g.native(NativeInput { key: 49, down: 1 })
+        let _ = g.native(NativeInput { key: 52, down: 1 })
+    }
+    assert g.music_volume == 0 && g.effects_volume == 10
+    let m = Mixer.new()
+    let b = std.bytes.Bytes.new()
+    m.render(score_state(g), [], mut b)
+    assert peak16(b) == 0
+    m.render(score_state(g), [SoundEvent { cue: .Bomb, pan: 0.0 }], mut b)
+    assert peak16(b) > 100
+    for _ in 0..12 {
+        let _ = g.native(NativeInput { key: 50, down: 1 })
+        let _ = g.native(NativeInput { key: 51, down: 1 })
+    }
+    assert g.music_volume == 10 && g.effects_volume == 0
+    let fx = Mixer.new()
+    m.render(score_state(g), [], mut b)
+    assert peak16(b) > 100
+    fx.render(ScoreState { theme: .End, effects_volume: 0 }, [SoundEvent { cue: .Bomb, pan: 0.0 }], mut b)
+    assert peak16(b) == 0
+}

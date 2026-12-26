@@ -1,0 +1,101 @@
+/// The sky behind the action: a nebula, a planet for each sector, and stars. The nebula and planet
+/// are worked out from the exact scroll position each frame, so they glide between rows.
+namespace starfall
+
+priv const NEBULA_COLS: i64 = 15
+priv const NEBULA_ROWS: i64 = 8 * CELL
+priv const NEBULA_HUES: [u32; 5] = [0x5A6BD8, 0xA04FC0, 0x2FA08A, 0xC0603A, 0x4F8FD0]
+priv const PLANET_HUES: [u32; 5] = [0x7FA8E0, 0xE0A060, 0x8FD07A, 0xD87878, 0xC8A8E8]
+
+/// Smooth noise from 0 to 255 at a point given in cells across and `CELL`s down.
+priv fn noise(seed: u64, x: i64, y: i64, cols: i64, rows: i64) -> i64 {
+    let ix = x / cols
+    let iy = y / rows
+    let fx = x % cols
+    let fy = y % rows
+    let top = corner(seed, ix, iy) * (cols - fx) + corner(seed, ix + 1, iy) * fx
+    let low = corner(seed, ix, iy + 1) * (cols - fx) + corner(seed, ix + 1, iy + 1) * fx
+    (top * (rows - fy) + low * fy) / (cols * rows)
+}
+
+priv fn corner(seed: u64, x: i64, y: i64) -> i64 {
+    (std.rand.splitmix_word(seed, (y * 4096 + x).to_u64()) >> 56).to_i64()
+}
+
+priv fn draw_nebula(mut s: Screen, w: World) {
+    let hue = NEBULA_HUES[(w.sector - 1 + w.seed % 5) % 5]
+    for y in 0..w.height {
+        // Counted up from the bottom, so the pattern moves down as the sky scrolls.
+        let v = w.sky / 2 + (w.height - y) * CELL
+        for x in 0..w.width {
+            let n = (noise(w.seed, x, v, NEBULA_COLS, NEBULA_ROWS) * 2 + noise(w.seed + 7, x, v, 6, 3 * CELL)) / 3
+            if n < 138 { continue }
+            let char: u8 = if n < 152 { '.' } else if n < 166 { ',' } else if n < 180 { ':' } else { ';' }
+            s.put(x, y, char, dim(hue, 16 + (n - 138) * 2 / 5))
+        }
+    }
+}
+
+priv fn square_root(n: i64) -> i64 {
+    loop (lo: i64 = 0, hi: i64 = 4096) {
+        if hi - lo <= 1 { break lo }
+        let mid = (lo + hi) / 2
+        if mid * mid <= n { continue(mid, hi) } else { continue(lo, mid) }
+    }
+}
+
+const RAMP: str = " ..,:;=+*#%@"
+
+/// One planet drifts by in each sector: a lit ball with cloud bands, and sometimes a ring.
+priv fn draw_planet(mut s: Screen, w: World) {
+    let pick = std.rand.splitmix_word(w.seed + 31, w.sector)
+    let radius = 5 + (pick % 5).to_i64()
+    let gap = (w.height + radius * 4) * CELL
+    let middle_x = radius + ((pick >> 8) % (w.width - 2 * radius).to_u64()).to_i64()
+    // Each planet starts above the top edge and comes round again after a long while.
+    let down = (w.sky + ((pick >> 16) % 5).to_i64() * CELL * 4) % (gap * 2)
+    let middle_y = down - radius * CELL * 2
+    let hue = PLANET_HUES[(w.sector + w.seed % 5) % 5]
+    let ringed = pick >> 40 & 1 == 1
+    let r = radius * CELL
+    for y in cell_of(middle_y) - radius - 1..=cell_of(middle_y) + radius + 1 {
+        let py = y * CELL + CELL / 2 - middle_y
+        for x in middle_x - radius * 4..=middle_x + radius * 4 {
+            let px = (x - middle_x) * CELL / 2
+            let flat = px * px + py * py
+            // The ring is a thin ellipse. Its near side crosses the planet.
+            let ring_y = py * 5 - px / 2
+            let ring = (px * px + ring_y * ring_y) * 100 / (r * r)
+            if ringed && ring > 190 && ring < 340 && (flat > r * r || ring_y > 0) {
+                s.put(x, y, if ring < 260 { '=' } else { '-' }, dim(hue, 42))
+                continue
+            }
+            if flat > r * r { continue }
+            let pz = square_root(r * r - flat)
+            // Lit from the upper left.
+            let light = (pz * 6 - px * 6 - py * 5) * 10 / (r * 9)
+            let band = noise(w.seed + w.sector, px + 4 * r, (py + px / 5 + 4 * r) * 3, r, r / 2 * 3) / 52
+            let shade = std.num.clamp(light + band - 1, 0, RAMP.len().to_i64() - 1)
+            s.put(x, y, RAMP.byte(shade.to_u64()), dim(hue, 14 + shade * 4))
+        }
+    }
+}
+
+priv fn draw_stars(mut s: Screen, w: World) {
+    for star in w.stars {
+        let y = cell_of(star.y)
+        let ink: u32 = if star.speed <= 8 { 0x4A5272 } else if star.speed <= 12 { 0x7A84AC } else { 0xB4BEDC }
+        if w.warp > 0 && star.speed > 6 {
+            for tail in 0..(star.speed / 6 + 1) { s.put(cell_of(star.x), y - tail, '|', dim(ink, 100 - tail * 18)) }
+        } else {
+            // High or low in its cell, for half steps.
+            s.put(cell_of(star.x), y, if part_of(star.y) < CELL / 2 { '\'' } else { '.' }, ink)
+        }
+    }
+}
+
+pub fn draw_sky(mut s: Screen, w: World) {
+    draw_nebula(mut s, w)
+    draw_stars(mut s, w)
+    draw_planet(mut s, w)
+}

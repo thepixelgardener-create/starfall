@@ -1,0 +1,292 @@
+/// Solid shapes made of triangles, and how they are turned, lit and drawn.
+///
+/// A model's unit is the width of a playfield cell; a playfield row is two units tall. `x` points
+/// right, `y` down the screen and `z` out of it, towards the player.
+namespace starfall
+
+@derive(Copy)
+pub struct V3 { x: f32, y: f32, z: f32 }
+
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline
+pub fn V3.plus(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+@inline
+pub fn V3.minus(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+@inline
+pub fn V3.times(a: V3, k: f32) -> V3 { V3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+@inline
+pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn V3.cross(a: V3, b: V3) -> V3 {
+    V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+pub fn V3.size(a: V3) -> f32 { a.dot(a).sqrt() }
+/// The point `t` of the way to another.
+pub fn V3.to(a: V3, b: V3, t: f32) -> V3 { a.plus(b.minus(a).times(t)) }
+pub fn V3.unit(a: V3) -> V3 {
+    let size = a.size()
+    if size < 0.000001 { a } else { a.times(1.0 / size) }
+}
+
+/// One flat face. `shine` is light of its own, for engines, eyes and windows.
+@derive(Copy)
+pub struct Face { a: V3, b: V3, c: V3, normal: V3, ink: Rgb, shine: f32 }
+
+pub struct Model { faces: Vec<Face> }
+
+/// What a face is made of. `grain` is how much the shade differs from panel to panel.
+@derive(Copy)
+pub struct Skin { ink: u32, shine: f32 = 0.0, grain: f32 = 0.5 }
+
+pub fn Model.new() -> Model { Model { faces: [] } }
+
+/// Adds a face that looks away from `inside`.
+pub fn Model.face(mut m: Model, a: V3, b: V3, c: V3, inside: V3, skin: Skin) {
+    let normal = b.minus(a).cross(c.minus(a)).unit()
+    let middle = a.plus(b).plus(c).times(1.0 / 3.0)
+    let normal = if normal.dot(middle.minus(inside)) < 0.0 { normal.times(-1.0) } else { normal }
+    let grain = (std.rand.splitmix_word(77, m.faces.len() / 2) % 100).to_f32() / 100.0
+    let ink = Rgb.hex(skin.ink).times(1.0 + (grain - 0.6) * skin.grain)
+    m.faces.push(Face { a, b, c, normal, ink, shine: skin.shine })
+}
+
+priv const PANEL: f32 = 2.3
+
+/// Adds a four-cornered face, split into panels where it's large.
+pub fn Model.quad(mut m: Model, a: V3, b: V3, c: V3, d: V3, inside: V3, skin: Skin) {
+    let across = (std.f32.max(a.minus(b).size(), d.minus(c).size()) / PANEL).ceil().to_u64()
+    let down = (std.f32.max(a.minus(d).size(), b.minus(c).size()) / PANEL).ceil().to_u64()
+    let (across, down) = (std.num.max(across, 1), std.num.max(down, 1))
+    for j in 0..down {
+        let v0 = j.to_f32() / down.to_f32()
+        let v1 = (j + 1).to_f32() / down.to_f32()
+        for i in 0..across {
+            let u0 = i.to_f32() / across.to_f32()
+            let u1 = (i + 1).to_f32() / across.to_f32()
+            let (p, q) = (a.to(b, u0).to(d.to(c, u0), v0), a.to(b, u1).to(d.to(c, u1), v0))
+            let (r, s) = (a.to(b, u1).to(d.to(c, u1), v1), a.to(b, u0).to(d.to(c, u0), v1))
+            m.face(p, q, r, inside, skin)
+            m.face(p, r, s, inside, skin)
+        }
+    }
+}
+
+/// A slice through a hull: where along it, how wide, and how far it rises and sinks.
+@derive(Copy)
+pub struct Rib { y: f32, wide: f32, up: f32, down: f32 }
+
+pub fn rib(y: f32, wide: f32, up: f32, down: f32) -> Rib { Rib { y, wide, up, down } }
+
+priv fn Rib.at(r: Rib, side: u64, sides: u64, middle: V3) -> V3 {
+    let (s, c) = std.f32.sin_cos(side.to_f32() * 6.2831855 / sides.to_f32())
+    v3(middle.x + c * r.wide, middle.y + r.y, middle.z + s * (if s > 0.0 { r.up } else { r.down }))
+}
+
+/// A hull stretched over ribs, `sides` faces around.
+pub fn Model.hull(mut m: Model, middle: V3, ribs: [Rib], sides: u64, skin: Skin) {
+    for i in 1..ribs.len {
+        let (p, q) = (ribs[i - 1], ribs[i])
+        let inside = v3(middle.x, middle.y + (p.y + q.y) * 0.5, middle.z)
+        for s in 0..sides {
+            m.quad(p.at(s, sides, middle), p.at(s + 1, sides, middle), q.at(s + 1, sides, middle), q.at(s, sides, middle), inside, skin)
+        }
+    }
+    for end in [ribs[0], ribs[ribs.len - 1]] {
+        if end.wide < 0.05 { continue }
+        let hub = v3(middle.x, middle.y + end.y, middle.z)
+        let inside = v3(middle.x, middle.y + (ribs[0].y + ribs[ribs.len - 1].y) * 0.5, middle.z)
+        for s in 0..sides { m.face(hub, end.at(s, sides, middle), end.at(s + 1, sides, middle), inside, skin) }
+    }
+}
+
+/// The same hull on both sides of the ship.
+pub fn Model.hulls(mut m: Model, middle: V3, ribs: [Rib], sides: u64, skin: Skin) {
+    m.hull(middle, ribs, sides, skin)
+    m.hull(v3(-middle.x, middle.y, middle.z), ribs, sides, skin)
+}
+
+/// A flat plate with four corners, `thick` from top to bottom.
+pub fn Model.plate(mut m: Model, a: V3, b: V3, c: V3, d: V3, thick: f32, skin: Skin) {
+    let under = v3(0.0, 0.0, -thick)
+    let inside = a.plus(b).plus(c).plus(d).times(0.25).plus(under.times(0.5))
+    let (e, f, g, h) = (a.plus(under), b.plus(under), c.plus(under), d.plus(under))
+    m.quad(a, b, c, d, inside, skin)
+    m.quad(e, f, g, h, inside, skin)
+    m.quad(a, b, f, e, inside, skin)
+    m.quad(b, c, g, f, inside, skin)
+    m.quad(c, d, h, g, inside, skin)
+    m.quad(d, a, e, h, inside, skin)
+}
+
+/// The same plate on both sides: a pair of wings.
+pub fn Model.wings(mut m: Model, a: V3, b: V3, c: V3, d: V3, thick: f32, skin: Skin) {
+    m.plate(a, b, c, d, thick, skin)
+    m.plate(v3(-a.x, a.y, a.z), v3(-b.x, b.y, b.z), v3(-c.x, c.y, c.z), v3(-d.x, d.y, d.z), thick, skin)
+}
+
+pub fn Model.block(mut m: Model, middle: V3, half: V3, skin: Skin) {
+    let z = middle.z + half.z
+    let (l, r, t, b) = (middle.x - half.x, middle.x + half.x, middle.y - half.y, middle.y + half.y)
+    m.plate(v3(l, t, z), v3(r, t, z), v3(r, b, z), v3(l, b, z), half.z * 2.0, skin)
+}
+
+/// A shape spun around an upright axis: `(radius, height)` from the top down.
+pub fn Model.spun(mut m: Model, middle: V3, rings: [(f32, f32)], sides: u64, skin: Skin) {
+    let low = rings[rings.len - 1].1
+    let inside = middle.plus(v3(0.0, 0.0, (rings[0].1 + low) * 0.5))
+    for i in 1..rings.len {
+        for s in 0..sides {
+            let (s0, c0) = std.f32.sin_cos(s.to_f32() * 6.2831855 / sides.to_f32())
+            let (s1, c1) = std.f32.sin_cos((s + 1).to_f32() * 6.2831855 / sides.to_f32())
+            let (p, q) = (rings[i - 1], rings[i])
+            m.quad(
+                middle.plus(v3(c0 * p.0, s0 * p.0, p.1)), middle.plus(v3(c1 * p.0, s1 * p.0, p.1)),
+                middle.plus(v3(c1 * q.0, s1 * q.0, q.1)), middle.plus(v3(c0 * q.0, s0 * q.0, q.1)), inside, skin,
+            )
+        }
+    }
+}
+
+pub fn Model.ball(mut m: Model, middle: V3, radius: f32, skin: Skin) {
+    let rings: Vec<(f32, f32)> = []
+    for i in 0..=5u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * 3.1415927 / 5.0)
+        rings.push((s * radius, c * radius))
+    }
+    m.spun(middle, rings.view_of(), 8, skin)
+}
+
+/// How a model stands: turned around the screen's axis, tipped nose up or down, and rolled.
+@derive(Copy)
+pub struct Pose {
+    x: f32, y: f32, scale: f32, yaw: f32 = 0.0, pitch: f32 = 0.0, roll: f32 = 0.0, white: f32 = 0.0, pulse: f32 = 1.0,
+    tint: Rgb = Rgb { r: 1.0, g: 1.0, b: 1.0 },
+}
+
+/// A pose's rotation matrix, worked out once for the whole model.
+@derive(Copy)
+priv struct Turn {
+    m00: f32, m01: f32, m02: f32,
+    m10: f32, m11: f32, m12: f32,
+    m20: f32, m21: f32, m22: f32,
+}
+
+@inline
+priv fn Turn.from_angles(yaw: f32, pitch: f32, roll: f32) -> Turn {
+    let (sy, cy) = std.f32.sin_cos(yaw)
+    let (sp, cp) = std.f32.sin_cos(pitch)
+    let (sr, cr) = std.f32.sin_cos(roll)
+    Turn {
+        m00: cr * cy - sr * sp * sy,
+        m01: -cp * sy,
+        m02: sr * cy + cr * sp * sy,
+        m10: cr * sy + sr * sp * cy,
+        m11: cp * cy,
+        m12: sr * sy - cr * sp * cy,
+        m20: -sr * cp,
+        m21: sp,
+        m22: cr * cp,
+    }
+}
+
+/// Rolls about the length of the ship, then pitches, then yaws.
+@inline
+priv fn Turn.of(t: Turn, v: V3) -> V3 {
+    V3 {
+        x: v.x * t.m00 + v.y * t.m01 + v.z * t.m02,
+        y: v.x * t.m10 + v.y * t.m11 + v.z * t.m12,
+        z: v.x * t.m20 + v.y * t.m21 + v.z * t.m22,
+    }
+}
+
+priv const SUN: V3 = V3 { x: -0.48, y: -0.58, z: 0.66 }
+/// Halfway between the sun and the eye, for highlights.
+priv const GLINT: V3 = V3 { x: -0.263, y: -0.318, z: 0.911 }
+priv const SUNLIGHT: Rgb = Rgb { r: 0.98, g: 0.90, b: 0.78 }
+priv const SHADE: Rgb = Rgb { r: 0.035, g: 0.045, b: 0.085 }
+
+/// Draws a model at a pixel, lit by the sun, by a cool light behind it and by whatever is burning
+/// near it.
+pub fn Canvas.model(mut c: Canvas, m: Model, p: Pose) {
+    let turn = Turn.from_angles(p.yaw, p.pitch, p.roll)
+    let scale = p.scale
+    let third_scale = scale * (1.0 / 3.0)
+    for f in m.faces {
+        // Back-face cull before transforming vertices or shading.
+        let nz = f.normal.x * turn.m20 + f.normal.y * turn.m21 + f.normal.z * turn.m22
+        if nz < -0.12 { continue }
+        let nx = f.normal.x * turn.m00 + f.normal.y * turn.m01 + f.normal.z * turn.m02
+        let ny = f.normal.x * turn.m10 + f.normal.y * turn.m11 + f.normal.z * turn.m12
+        let normal = V3 { x: nx, y: ny, z: nz }
+        let ink = Rgb { r: f.ink.r * p.tint.r, g: f.ink.g * p.tint.g, b: f.ink.b * p.tint.b }
+        let pa = turn.of(f.a)
+        let pb = turn.of(f.b)
+        let pc = turn.of(f.c)
+        let sun = std.f32.max(normal.dot(SUN), 0.0)
+        let glint = std.f32.max(normal.dot(GLINT), 0.0)
+        let glint = glint * glint
+        let glint = glint * glint
+        let glint = glint * glint
+        let glint = glint * glint
+        let glint = glint * glint
+        let glint = glint * glint * 0.7
+        let rim = 1.0 - std.f32.max(nz, 0.0)
+        let rim = rim * rim * 0.22 * std.f32.max(nx + ny * 0.6 + 0.3, 0.0)
+        let base = SUNLIGHT.times(sun).plus(SHADE)
+        // The burning things around it: how strong, and from which side.
+        let mx = p.x + (pa.x + pb.x + pc.x) * third_scale
+        let my = p.y + (pa.y + pb.y + pc.y) * third_scale
+        let lr = c.light_at(mx + 6.0, my)
+        let ll = c.light_at(mx - 6.0, my)
+        let ld = c.light_at(mx, my + 6.0)
+        let lu = c.light_at(mx, my - 6.0)
+        let lean_x = (lr.g + lr.r) - (ll.g + ll.r)
+        let lean_y = (ld.g + ld.r) - (lu.g + lu.r)
+        let from = v3(lean_x, lean_y, 0.25).unit()
+        let facing = 0.08 + std.f32.max(normal.dot(from), 0.0) * 0.6
+        let shine = f.shine * p.pulse
+        let add_r = glint * (0.3 + ink.r) + rim * 0.35 + p.white
+        let add_g = glint * (0.3 + ink.g) + rim * 0.55 + p.white
+        let add_b = glint * (0.3 + ink.b) + rim * 1.00 + p.white
+
+        let near0 = 1.0 / (1.0 - pa.z * 0.018)
+        let x0 = p.x + pa.x * scale * near0
+        let y0 = p.y + pa.y * scale * near0
+        let open0 = std.f32.clamp(0.62 + pa.z * 0.2, 0.3, 1.0)
+        let lamp0 = c.light_at(x0, y0)
+        let c0 = Corner {
+            x: x0, y: y0, z: pa.z * scale,
+            ink: Rgb {
+                r: ink.r * (base.r * open0 + lamp0.r * facing + shine) + add_r,
+                g: ink.g * (base.g * open0 + lamp0.g * facing + shine) + add_g,
+                b: ink.b * (base.b * open0 + lamp0.b * facing + shine) + add_b,
+            },
+        }
+        let near1 = 1.0 / (1.0 - pb.z * 0.018)
+        let x1 = p.x + pb.x * scale * near1
+        let y1 = p.y + pb.y * scale * near1
+        let open1 = std.f32.clamp(0.62 + pb.z * 0.2, 0.3, 1.0)
+        let lamp1 = c.light_at(x1, y1)
+        let c1 = Corner {
+            x: x1, y: y1, z: pb.z * scale,
+            ink: Rgb {
+                r: ink.r * (base.r * open1 + lamp1.r * facing + shine) + add_r,
+                g: ink.g * (base.g * open1 + lamp1.g * facing + shine) + add_g,
+                b: ink.b * (base.b * open1 + lamp1.b * facing + shine) + add_b,
+            },
+        }
+        let near2 = 1.0 / (1.0 - pc.z * 0.018)
+        let x2 = p.x + pc.x * scale * near2
+        let y2 = p.y + pc.y * scale * near2
+        let open2 = std.f32.clamp(0.62 + pc.z * 0.2, 0.3, 1.0)
+        let lamp2 = c.light_at(x2, y2)
+        let c2 = Corner {
+            x: x2, y: y2, z: pc.z * scale,
+            ink: Rgb {
+                r: ink.r * (base.r * open2 + lamp2.r * facing + shine) + add_r,
+                g: ink.g * (base.g * open2 + lamp2.g * facing + shine) + add_g,
+                b: ink.b * (base.b * open2 + lamp2.b * facing + shine) + add_b,
+            },
+        }
+        c.triangle(c0, c1, c2)
+    }
+}

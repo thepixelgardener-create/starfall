@@ -1,0 +1,386 @@
+/// GPU host. SDL manages the native window and presents the frames. Game, input
+/// semantics, models, scene composition and sound remain shared Blood code.
+namespace starfall
+
+@derive(Copy)
+@repr(C)
+pub struct NativeInput { key: i32 = 0, down: i32 = 0, x: i32 = 0, y: i32 = 0 }
+
+@derive(Copy)
+@repr(C)
+pub struct VideoFrame {
+    width: i32, height: i32, phase: i32, sector: i32, score: i32, best: i32, lives: i32, shield: i32, gun: i32, bombs: i32,
+    sound: i32, sound_notice: i32, notice: i32, boss: i32, step: i32, ready: i32, music: i32, effects: i32, mix: i32,
+    time: f32, progress: f32, warp: f32, flash: f32, shake: f32, pan: f32, damage: f32,
+}
+
+@derive(Copy)
+@repr(C)
+pub struct Instance {
+    x: f32, y: f32, scale: f32 = 1.0, yaw: f32 = 0.0, pitch: f32 = 0.0, roll: f32 = 0.0,
+    hit: f32 = 0.0, mesh: f32, r: f32 = 1.0, g: f32 = 1.0, b: f32 = 1.0, glow: f32 = 1.0,
+}
+
+@derive(Copy)
+@repr(C)
+pub struct Particle {
+    x: f32, y: f32, w: f32, h: f32, r: f32, g: f32, b: f32, power: f32,
+    kind: f32, angle: f32 = 0.0, age: f32 = 0.0, seed: f32 = 0.0,
+}
+
+/// A HUD annotation anchored in the playfield. Drawn after bloom, so a
+/// supply marker or an escape route remains legible over an explosion.
+@derive(Copy)
+@repr(C)
+pub struct Marker { x: f32, y: f32, kind: i32, value: i32 = 0 }
+
+pub extern service Video {
+    fn open(mode: i32) -> i32 = "sf_open";
+    fn close() = "sf_close";
+    fn width() -> i32 = "sf_width";
+    fn poll(mut event: NativeInput) -> i32 = "sf_poll";
+    fn mesh(id: i32, vertices: [f32]) = "sf_mesh";
+    fn strokes(table: [u8]) = "sf_strokes";
+    fn frame(mut data: VideoFrame, objects: [Instance], particles: [Particle], behind: u64,
+        markers: [Marker], sector: [u8], wave: [u8], notice: [u8]) -> i32 = "sf_frame";
+    fn capture() -> i32 = "sf_capture";
+}
+
+/// Only on startup. GPU vertex buffers are reused throughout the run.
+priv fn upload(id: i32, model: Model) needs { Video } {
+    let v: Vec<f32> = Vec.with_capacity<f32>(model.faces.len() * 30)
+    for f in model.faces {
+        for p in [f.a, f.b, f.c] {
+            v.push(p.x); v.push(p.y); v.push(p.z)
+            v.push(f.normal.x); v.push(f.normal.y); v.push(f.normal.z)
+            v.push(f.ink.r); v.push(f.ink.g); v.push(f.ink.b); v.push(f.shine)
+        }
+    }
+    Video.mesh(id, v.view_of())
+}
+
+priv fn geometry() needs { Video } {
+    let m = Models.new()
+    upload(0, m.ship)
+    upload(1, m.scout)
+    upload(2, m.weaver)
+    upload(3, m.dart)
+    upload(4, m.gunner)
+    for i in 0..4u64 { upload(5 + i.to_i32(), m.rocks[i]) }
+    for i in 0..3u64 { upload(9 + i.to_i32(), m.bosses[i]) }
+    upload(12, m.crystal)
+    let glyphs = Glyphs.new()
+    glyphs.ensure_built()
+    Video.strokes(glyphs.known.view_of())
+}
+
+pub fn Game.native(mut g: Game, ev: NativeInput) -> bool {
+    if ev.key == -1 { g.pause(); return true }
+    if ev.key == -2 {
+        if g.phase == .Playing { g.mouse = .Some((ev.x.to_i64(), ev.y.to_i64())) }
+        if ev.down == 0 { return true }
+    }
+    let code: u32 = if ev.key == -2 { ' ' } else if ev.key == 27 { terminal.KEY_ESCAPE } else { ev.key.to_u32() }
+    let kind = if ev.down == 1 { terminal.KEY_PRESS } else { terminal.KEY_RELEASE }
+    g.on_event(terminal.Event.Key { code, kind, mods: 0 }) != .Quit
+}
+
+pub struct Flight {
+    objects: Vec<Instance> = [], particles: Vec<Particle> = [],
+    old_x: i64 = 0, old_y: i64 = 0, bank: f32 = 0.0, damage: f32 = 0.0,
+    behind: u64 = 0, markers: Vec<Marker> = [],
+}
+
+priv fn Flight.tick(mut f: Flight, mut g: Game) {
+    f.old_x = g.world.ship_x
+    f.old_y = g.world.ship_y
+    let shield = g.world.shield
+    let lives = g.world.lives
+    g.tick()
+    if g.phase == .Playing || g.phase == .Over {
+        f.damage *= 0.90
+        if g.world.shield < shield { f.damage = -1.0 }
+        if g.world.lives < lives { f.damage = 1.0 }
+    }
+    if g.phase == .Playing {
+        f.bank += (g.world.lean.to_f32() * 0.57 - f.bank) * 0.28
+    }
+}
+
+priv fn Flight.fx(mut f: Flight, kind: f32, x: f32, y: f32, w: f32, h: f32, color: u32, power: f32,
+    angle: f32 = 0.0, age: f32 = 0.0, seed: f32 = 0.0) {
+    let c = Rgb.hex(color)
+    f.particles.push(Particle { x, y, w, h, r: c.r, g: c.g, b: c.b, power, kind, angle, age, seed })
+}
+
+priv fn Flight.title(mut f: Flight, width: f32, t: f32) {
+    let yaw = 0.57 + 0.038 * std.f32.sin(t * 0.6)
+    let roll = -0.47 + 0.22 * std.f32.sin(t * 0.83)
+    let pitch = -0.29 + 0.05 * std.f32.sin(t * 0.78)
+    let (sn, cs) = std.f32.sin_cos(yaw)
+    let (sr, cr) = std.f32.sin_cos(roll)
+    let (sp, cp) = std.f32.sin_cos(pitch)
+    let k = std.f32.min(5.3, width * 0.050)
+    let x = width * 0.719 + 0.69 * std.f32.cos(t)
+    let y = 22.7 + 0.75 * std.f32.sin(t * 1.34)
+    f.objects.push(Instance { mesh: 0.0, x, y, scale: k, yaw, roll, pitch, glow: 1.45 })
+    for side in [-0.98f32, 0.98] {
+        let u = (cr * side + sr * 0.12) * k
+        let v = (cp * 2.82 - sp * (cr * 0.12 - sr * side)) * k
+        let px = x + cs * u - sn * v
+        let py = y + sn * u + cs * v
+        let len = k * (3.4 + std.f32.sin(t * 14.0 + side) * 0.31)
+        f.fx(1.0, px - sn * len, py + cs * len, k * 0.94, len, 0x41DAFF, 3.2, yaw)
+        f.fx(1.0, px - sn * len * 1.7, py + cs * len * 1.7, k * 2.8, len * 1.7, 0x324CFF, 1.1, yaw)
+        f.fx(0.0, px, py, k * 2.4, k * 1.8, 0x145AFF, 0.86)
+        f.fx(7.0, px, py, 7.0, 3.0, 0xA9FAFF, 1.5)
+    }
+    for i in 0..60u64 {
+        let z = (i * 43 % 59).to_f32() / 59.0
+        let d = t * (0.32 + z * 0.45) + i.to_f32() * 0.74
+        let s = (d - d.floor()) * 92.0 - 20.0
+        f.fx(2.0, width * (0.44 + 0.94 * z) - s * sn, s * cs, 0.11, z * 1.72 + 0.48, 0x6B96FF, 0.37 * z, yaw)
+    }
+    f.behind = f.particles.len()
+}
+
+priv fn Flight.enemy(mut f: Flight, foe: Foe, lag: f32, level: u64) {
+    let (width, height) = foe.kind.size()
+    let age = foe.age.to_f32() - lag
+    let x = units(foe.x) + width.to_f32() * 0.5 - units(foe.dx) * lag
+    let y = (units(foe.y) - units(foe.dy) * lag) * 2.0 + height.to_f32()
+    if foe.loot {
+        f.markers.push(Marker { x, y: y - height.to_f32() - 0.6, kind: 2 })
+    }
+    let o = Instance { x, y, mesh: 1.0, hit: foe.hurt.to_f32() * 0.18 }
+    match foe.kind {
+        .Scout => {
+            f.fx(1.0, x, y - 3.0, 0.69, 1.42, 0xFF712A, 1.55, 3.14159)
+            f.objects.push(Instance { roll: std.f32.sin(age * 0.06 + units(foe.home)) * 0.36, scale: 1.03, ..o })
+        }
+        .Weaver => f.objects.push(Instance { mesh: 2.0, yaw: age * 0.074, roll: std.f32.sin(age * 0.062) * 0.34, ..o })
+        .Dart => {
+            f.fx(1.0, x, y - 3.91, 0.65, 2.2, 0xFFB822, 2.8, 3.14159)
+            f.objects.push(Instance { mesh: 3.0, roll: age * 0.065, ..o })
+        }
+        .Gunner => {
+            let warm = (foe.age % gunner_reload(level)).to_f32()
+            let charge = std.f32.clamp(1.0 - (warm - 40.0).abs() * 0.055, 0.0, 1.0)
+            for s in [-1.0f32, 1.0] {
+                f.fx(1.0, x + s, y - 3.5, 0.79, 1.2, 0xFF512C, 1.3, 3.14159)
+                if charge > 0.0 { f.fx(7.0, x + s * 2.35, y + 3.0, 2.0, 1.6, 0xFF263D, charge * 3.0) }
+            }
+            f.objects.push(Instance { mesh: 4.0, glow: 1.0 + charge, roll: std.f32.sin(age * 0.034) * 0.16, ..o })
+        }
+        .Rock | .Pebble => {
+            let id = foe.home.to_u64() / 7
+            let spin = age * (0.012 + (id % 5).to_f32() * 0.006)
+            let scale: f32 = if foe.kind == .Rock { 1.08 } else { 0.46 }
+            f.objects.push(Instance { mesh: 5.0 + (id % 4).to_f32(), scale, yaw: spin * 0.6, pitch: spin, roll: spin * 1.3, ..o })
+        }
+        .Boss => {
+            let roll = std.f32.sin(age * 0.025) * 0.157
+            f.objects.push(Instance { mesh: 9.0 + foe.design.to_f32(), pitch: 0.08, roll, hit: o.hit * 0.15, glow: 1.25 + 0.58 * std.f32.sin(age * 0.12), ..o })
+        }
+    }
+}
+
+pub fn Flight.battle(mut f: Flight, w: World, lag: f32, t: f32) {
+    for p in w.prizes {
+        if p.age > 5 {
+            f.markers.push(Marker { x: units(p.x) + 1.5, y: units(p.y) * 2.0, kind: 0, value: p.points.to_i32() })
+        }
+    }
+    for p in w.queue {
+        let (width, _) = p.kind.size()
+        f.markers.push(Marker { x: p.x.to_f32() + width.to_f32() * 0.5, y: 1.8, kind: 1, value: if p.kind == .Dart { 1 } else { 0 } })
+    }
+    if w.lane_left > 0 {
+        f.markers.push(Marker { x: w.lane.to_f32() + 0.5, y: 0.0, kind: 3 })
+    }
+    for foe in w.foes {
+        f.enemy(foe, lag, w.sector)
+        if foe.kind == .Boss && w.charge > 0 {
+            let gain = 1.0 - w.charge.to_f32() / 48.0
+            f.fx(7.0, units(foe.x) + 12.5, units(foe.y) * 2.0 + 13.0, 13.0, 4.0, 0xFF155A, gain * 4.5)
+        }
+    }
+    let x = units(w.ship_x) + 2.5 + units(f.old_x - w.ship_x) * lag
+    let y = units(w.ship_y) * 2.0 + 3.0 + units(f.old_y - w.ship_y) * 2.0 * lag
+    if !w.is_over() {
+        let power = 1.8 + 0.35 * std.f32.sin(t * 43.0)
+        for side in [-1.0f32, 1.0] {
+            let nx = x + side * std.f32.cos(f.bank) * 1.11
+            f.fx(1.0, nx, y + 3.0 + power, 0.88, power, 0x2FCCFF, 2.49)
+            f.fx(0.0, nx, y + 3.5, 2.8, 3.8, 0x145BFF, 0.45)
+        }
+        let aura: f32 = if w.safe > 0 { 0.11 + 0.1 * std.f32.cos(t * 28.0) } else { 0.0 }
+        f.objects.push(Instance { mesh: 0.0, x, y, scale: 1.14, roll: f.bank, hit: aura, glow: 1.62, r: 1.07, g: 1.23, b: 1.35 })
+    }
+    f.behind = f.particles.len()
+    for b in w.blasts {
+        if b.delay > 0 { continue }
+        let bx = units(b.x)
+        let by = 2.0 * units(b.y)
+        let age = b.age.to_f32() / b.life.to_f32()
+        let cool = (1.0 - age) * (1.0 - age)
+        let r = b.size.to_f32() * (0.32 + age.sqrt() * 1.09)
+        if b.kind == .Wave {
+            f.fx(5.0, bx, by, r, r, 0x4FFAFF, cool * 2.5)
+        } else {
+            f.fx(6.0, bx, by, r, r, 0xFF5521, 2.44 * cool, 0.0, age, units(b.x))
+            f.fx(5.0, bx, by, r * 1.32, r * 1.32, 0xFF8934, cool * 0.78)
+            f.fx(7.0, bx, by, r * 2.6, r, 0xFFD476, cool * cool * 2.25)
+        }
+    }
+    for p in w.sparks {
+        if p.delay > 0 { continue }
+        let left = 1.0 - p.age.to_f32() / p.life.to_f32()
+        let yaw = std.f32.atan2(-p.dx.to_f32(), p.dy.to_f32() * 2.0)
+        f.fx(2.0, units(p.x) + 0.5, units(p.y) * 2.0 + 1.0, 0.27, 0.25 + 0.94 * left, 0xFF7C22, left * 1.77, yaw)
+    }
+    for s in w.shots {
+        let px = units(s.x) + 0.5 - units(s.dx) * lag
+        let py = (units(s.y) - units(s.dy) * lag) * 2.0 + 1.0
+        f.fx(2.0, px, py, 0.58, 2.48, 0x21FFE6, 2.2, units(s.dx) * 0.5)
+        f.fx(0.0, px, py, 1.4, 2.4, 0x11BBFF, 0.43)
+    }
+    for d in w.drops {
+        let px = units(d.x) + 1.5
+        let py = units(d.y) * 2.0 + 1.0
+        let color: u32 = match d.kind { .Gun => 0x89FF61, .Shield => 0x37CDFF, .Bomb => 0xFFCB48 }
+        let size = 2.5 + std.f32.sin(t * 6.0) * 0.21
+        f.fx(8.0, px, py, size, size, color, 1.37)
+        let c = Rgb.hex(color)
+        f.objects.push(Instance { mesh: 12.0, x: px, y: py, scale: 0.76, yaw: t * 1.8, pitch: 0.6, r: c.r, g: c.g, b: c.b })
+    }
+    for s in w.foe_shots {
+        let px = units(s.x) + 0.5 - units(s.dx) * lag
+        let py = (units(s.y) - units(s.dy) * lag) * 2.0 + 1.0
+        f.fx(0.0, px, py, 2.4, 2.4, 0xFF0020, 0.84)
+        f.fx(3.0, px, py, 1.29, 1.29, 0xFF2C41, 2.55)
+    }
+    if !w.is_over() {
+        if w.shield > 0 || w.safe > 0 {
+            f.fx(4.0, x, y, 4.93, 4.93, 0x35C7FF, 0.43 + w.shield.to_f32() * 0.23 + w.safe.to_f32() * 0.006)
+        }
+        if w.fired > 0 && w.step - w.fired < 3 {
+            f.fx(7.0, x, y - 3.94, 1.7, 1.67, 0x68FFDE, 1.27)
+        }
+    }
+}
+
+priv fn Flight.render(mut f: Flight, g: Game, alpha: f32) -> bool needs { Video } {
+    let w: view World = g.world
+    let phase: i32 = match g.phase { .Title => 0, .Playing => 1, .Paused => 2, .Over => 3 }
+    let frac = if g.phase == .Paused { 1.0 } else { alpha }
+    let time = ((w.sky / 6).to_f32() + frac) / 60.0
+    f.objects.clear()
+    f.particles.clear()
+    f.markers.clear()
+    if g.phase == .Title { f.title(w.width.to_f32(), time) } else { f.battle(w, 1.0 - frac, time) }
+    let progress = std.f32.min(w.sector_step.to_f32() / SECTOR_STEPS.to_f32(), 1.0)
+    for foe in w.foes { if foe.kind == .Boss { progress = foe.hp.to_f32() / foe.full.to_f32() } }
+    let data = VideoFrame {
+        width: w.width.to_i32(), height: w.height.to_i32(), phase, sector: w.sector.to_i32(),
+        score: w.score.to_i32(), best: g.best.to_i32(), lives: w.lives.to_i32(), shield: w.shield.to_i32(), gun: w.gun.to_i32(), bombs: w.bombs.to_i32(),
+        music: g.music_volume, effects: g.effects_volume, mix: if g.clock < g.mix_until { 1 } else { 0 },
+        sound: match g.sound { .All => 0, .Effects => 1, .Silent => 2 },
+        sound_notice: if g.clock < g.sound_until { 1 } else { 0 },
+        notice: w.notice_left.to_i32(), boss: if w.boss_called { 1 } else { 0 }, step: w.step.to_i32(),
+        ready: if w.sparks.is_empty() { 1 } else { 0 }, time, progress,
+        warp: w.warp.to_f32() * 0.01, flash: w.flash.to_f32() / 14.0, shake: w.shake.to_f32() * 0.011,
+        pan: units(w.ship_x) / w.width.to_f32() - 0.5, damage: f.damage,
+    }
+    Video.frame(mut data, f.objects.view_of(), f.particles.view_of(), f.behind, f.markers.view_of(), sector_name(w.sector), wave_name(w), w.notice) == 1
+}
+
+/// Keep 60 Hz simulation independent of 60/75/144 Hz presentation. Discard
+/// long stalls, e.g. sleep, instead of simulating through unseen hazards.
+priv fn fly(mut g: Game, mut player: Player) -> u8 needs { Video, AudioSys, std.sys.Clock } {
+    let f = Flight {}
+    let previous = std.sys.Clock.now()
+    let accumulator: u64 = 0
+    loop {
+        if g.phase == .Title {
+            let width = Video.width().to_i64()
+            if width != g.world.width { g.fit(Frame { zoom: 1.0, width, height: 30, left: 0.0, top: 0.0 }) }
+        }
+        let ev = NativeInput {}
+        while Video.poll(mut ev) != 0 {
+            let phase = g.phase
+            if !g.native(ev) { return 0 }
+            if g.phase == .Playing && phase != .Playing {
+                if phase == .Over {
+                    let width = Video.width().to_i64()
+                    if width != g.world.width {
+                        g.world = World.new(width, 30, g.seed)
+                        g.world.ship_cue(.Launch)
+                    }
+                }
+                f.old_x = g.world.ship_x
+                f.old_y = g.world.ship_y
+                if phase != .Paused { f.bank = 0.0; f.damage = 0.0 }
+            }
+        }
+        let now = std.sys.Clock.now()
+        let elapsed = now - previous
+        previous = now
+        accumulator += if elapsed > FRAME_NS * 6 { FRAME_NS } else { elapsed }
+        while accumulator >= FRAME_NS {
+            f.tick(mut g)
+            player.pump(mut g)
+            accumulator -= FRAME_NS
+        }
+        if !f.render(g, accumulator.to_f32() / FRAME_NS.to_f32()) { return 1 }
+    }
+}
+
+/// A reproducible and silent path through the same GPU pipeline for profiling.
+priv fn benchmark(mut g: Game) -> u8 needs { Video, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let start = std.num.parse_u64(std.sys.Env.var("STARFALL_STEP") ?? "480") ?? 480
+    let count = std.num.clamp(std.num.parse_u64(std.sys.Env.var("STARFALL_FRAMES") ?? "240") ?? 240, 1, 10000)
+    let f = Flight {}
+    if start > 0 {
+        let _ = g.native(NativeInput { key: 32, down: 1 })
+        g.world.sector = std.num.clamp(std.num.parse_u64(std.sys.Env.var("STARFALL_SECTOR") ?? "1") ?? 1, 1, 9)
+    }
+    g.world.lay_out()
+    g.world.say(sector_name(g.world.sector), 110)
+    for _ in 0..std.num.min(start, 10000) {
+        g.world.safe = 10
+        f.tick(mut g)
+        g.world.sounds.clear()
+    }
+    if !f.render(g, 1.0) { return 1 }
+    let then = std.sys.Clock.now()
+    for i in 0..count {
+        if g.phase == .Playing {
+            g.world.safe = 10
+            g.mouse = .Some(((g.world.width / 2 + (std.f32.sin(i.to_f32() * 0.032) * 21.0).to_i64()) * CELL, 26 * CELL))
+        }
+        f.tick(mut g)
+        g.world.sounds.clear()
+        if !f.render(g, 1.0) { return 1 }
+    }
+    let us = (std.sys.Clock.now() - then) / count / 1000
+    std.sys.Stdio.eprintln("Starfall: ${count} frames, ${us} us/frame, sector ${g.world.sector}, score ${g.world.score}")
+    if Video.capture() == 1 { 0 } else { 1 }
+}
+
+pub fn run_video(arg: str) -> u8 needs { Video, AudioSys, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let bench = arg == "--benchmark"
+    let mode: i32 = if bench { 2 } else if arg == "--windowed" { 1 } else { 0 }
+    // Fork the audio process before SDL or the graphics driver creates threads.
+    let silent = bench || std.sys.Env.var("STARFALL_MUTE") == .Some("1")
+    let player = if silent { Player { bytes: std.bytes.Bytes.with_capacity(48) } } else { Player.open() }
+    if Video.open(mode) == 0 { player.stop(); return 2 }
+    geometry()
+    let g = Game.new(Video.width().to_i64(), 30, if bench { 1987 } else { std.sys.Clock.now() })
+    g.has_releases = true
+    if silent { g.sound = .Silent }
+    let code = if bench { benchmark(mut g) } else { fly(mut g, mut player) }
+    player.stop()
+    Video.close()
+    code
+}

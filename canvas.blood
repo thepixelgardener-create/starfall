@@ -1,0 +1,942 @@
+/// The picture before it becomes text: coloured light in small square pixels, 2 by 4 to a cell.
+///
+/// Drawing happens in linear light, so glows add up the way real light does. `lamps` is a coarse
+/// second picture that holds only things that shine. Blurred, it is both the glow around them and
+/// the light they throw on ships and clouds.
+namespace starfall
+
+pub const PX_COLS: i64 = 2
+pub const PX_ROWS: i64 = 4
+/// Pixels to a side of a square in the coarse picture: two cells by one.
+priv const COARSE: i64 = 4
+priv const NOTHING: f32 = -1000000.0
+
+@derive(Copy)
+pub struct Rgb { r: f32, g: f32, b: f32 }
+
+/// A colour as light. Squaring is close to undoing a screen's gamma.
+pub fn Rgb.hex(ink: u32) -> Rgb {
+    let r = ((ink >> 16) & 255).to_f32() / 255.0
+    let g = ((ink >> 8) & 255).to_f32() / 255.0
+    let b = (ink & 255).to_f32() / 255.0
+    Rgb { r: r * r, g: g * g, b: b * b }
+}
+
+@inline
+pub fn Rgb.times(c: Rgb, k: f32) -> Rgb { Rgb { r: c.r * k, g: c.g * k, b: c.b * k } }
+
+@inline
+pub fn Rgb.plus(c: Rgb, d: Rgb) -> Rgb { Rgb { r: c.r + d.r, g: c.g + d.g, b: c.b + d.b } }
+
+@inline
+pub fn Rgb.mix(c: Rgb, d: Rgb, t: f32) -> Rgb { c.times(1.0 - t).plus(d.times(t)) }
+
+/// A corner of a triangle: where it is in pixels, nearer with a larger `z`, and its light.
+@derive(Copy)
+pub struct Corner { x: f32, y: f32, z: f32, ink: Rgb }
+
+pub struct Canvas {
+    cols: i64,
+    rows: i64,
+    width: i64,
+    height: i64,
+    /// Interleaved per-cell SoA pixel buffer: cell `c` owns 32 contiguous floats (128 B = 2 cache lines)
+    /// at `base = c << 5`: r[0..8], g[8..16], b[16..24], depth[24..32]. Sub-index is `(py&3)*2 + (px&1)`.
+    px: Vec<f32>,
+    /// Equals `gen` when the cell has been written this frame; other cells are open sky.
+    busy: Vec<u32>,
+    gen: u32,
+    /// The coarse picture: its size, what shines, and that light spread out (4 floats: r, g, b, 0 per square).
+    across: i64,
+    down: i64,
+    lamps: Vec<f32>,
+    spread: Vec<f32>,
+    /// The sky, at the coarse size (4 floats: r, g, b, 0 per square).
+    sky: Vec<f32>,
+    /// Shared read-only 64 KB shape->glyph lookup table.
+    glyphs: Glyphs,
+    /// The finished cells, in strips from top to bottom.
+    strips: Vec<Strip>,
+}
+
+/// A few rows of finished cells, ready for the terminal. Strips are worked out side by side on
+/// different processor cores, so each has its own memory.
+pub struct Strip { first: i64, rows: i64, chars: Vec<u64>, inks: Vec<u64> }
+
+/// Rows in each strip but the last.
+priv const STRIP: i64 = 8
+
+pub fn Canvas.new() -> Canvas {
+    Canvas {
+        cols: 0, rows: 0, width: 0, height: 0, px: [], busy: [], gen: 1,
+        across: 0, down: 0, lamps: [], spread: [], sky: [], glyphs: Glyphs.new(), strips: [],
+    }
+}
+
+priv fn zeroes(mut v: Vec<f32>, size: i64, value: f32) {
+    let n = size.to_u64()
+    if v.len() == n {
+        let s = v.view_of_mut()
+        let zv = std.simd.f32x8.splat(value)
+        let i: u64 = 0
+        while i + 8 <= n {
+            std.simd.f32x8.store_slice(zv, mut s, i)
+            i += 8
+        }
+        while i < n { s[i] = value; i += 1 }
+        return
+    }
+    v.clear()
+    v.reserve(n)
+    for _ in 0..size { v.push(value) }
+}
+
+/// Clears the picture, for a window of `cols` by `rows` characters. The sky stays: it's painted
+/// over whole.
+pub fn Canvas.reset(mut c: Canvas, cols: i64, rows: i64) {
+    c.glyphs.ensure_built()
+    if cols == c.cols && rows == c.rows {
+        c.wipe()
+        return
+    }
+    c.cols = cols
+    c.rows = rows
+    c.width = cols * PX_COLS
+    c.height = rows * PX_ROWS
+    c.across = c.width / COARSE + 1
+    c.down = c.height / COARSE
+    let cells = (cols * rows).to_u64()
+    zeroes(mut c.px, (cells * 32).to_i64(), 0.0)
+    zeroes(mut c.lamps, c.across * c.down * 4, 0.0)
+    zeroes(mut c.spread, c.across * c.down * 4, 0.0)
+    zeroes(mut c.sky, c.across * c.down * 4, 0.0)
+    c.busy.clear()
+    c.busy.reserve(cells)
+    for _ in 0..cells { c.busy.push(0) }
+    c.gen = 1
+    c.strips.clear()
+    for i in 0..(rows + STRIP - 1) / STRIP {
+        let first = i * STRIP
+        let strip = Strip { first, rows: std.num.min(STRIP, rows - first), chars: [], inks: [] }
+        let sc = (strip.rows * cols).to_u64()
+        strip.chars.reserve(sc)
+        strip.inks.reserve(sc)
+        for _ in 0..sc {
+            strip.chars.push(0)
+            strip.inks.push(0)
+        }
+        c.strips.push(move strip)
+    }
+}
+
+/// Clears lamps and advances the generation stamp so busy cells reset lazily on first touch.
+priv fn Canvas.wipe(mut c: Canvas) {
+    zeroes(mut c.lamps, c.across * c.down * 4, 0.0)
+    if c.gen == 0xFFFF_FFFF {
+        for b in mut c.busy { b = 0 }
+        c.gen = 1
+    } else {
+        c.gen += 1
+    }
+}
+
+/// Clears one cell's 32 floats (2 contiguous cache lines) in `px`.
+@inline
+pub fn clear_cell_px(mut px: [f32], cell: u64, z8: simd<f32, 8>, d8: simd<f32, 8>) {
+    let base = cell << 5
+    std.simd.f32x8.store_slice(z8, mut px, base)
+    std.simd.f32x8.store_slice(z8, mut px, base + 8)
+    std.simd.f32x8.store_slice(z8, mut px, base + 16)
+    std.simd.f32x8.store_slice(d8, mut px, base + 24)
+}
+
+/// Ensures cell `cell` has been cleared for the current frame.
+@inline
+pub fn Canvas.ensure_cell(mut c: Canvas, cell: u64) {
+    if c.busy[cell] != c.gen {
+        c.busy[cell] = c.gen
+        let px = c.px.view_of_mut()
+        clear_cell_px(mut px, cell, std.simd.f32x8.splat(0.0), std.simd.f32x8.splat(NOTHING))
+    }
+}
+
+/// Adds light to one pixel (bounds checked).
+@inline
+pub fn Canvas.add(mut c: Canvas, x: i64, y: i64, ink: Rgb) {
+    if x < 0 || y < 0 || x >= c.width || y >= c.height { return }
+    let cell = ((y >> 2) * c.cols + (x >> 1)).to_u64()
+    c.ensure_cell(cell)
+    let base = (cell << 5) | (((y & 3) << 1) | (x & 1)).to_u64()
+    c.px[base] += ink.r
+    c.px[base + 8] += ink.g
+    c.px[base + 16] += ink.b
+}
+
+/// Adds light to one pixel known to be in bounds.
+@inline
+pub fn Canvas.add_in_bounds(mut c: Canvas, x: i64, y: i64, ink: Rgb) {
+    let cell = ((y >> 2) * c.cols + (x >> 1)).to_u64()
+    c.ensure_cell(cell)
+    let base = (cell << 5) | (((y & 3) << 1) | (x & 1)).to_u64()
+    c.px[base] += ink.r
+    c.px[base + 8] += ink.g
+    c.px[base + 16] += ink.b
+}
+
+/// A vertical streak upwards from `(x, y0)` of length `len` pixels, brightest at `(x, y0)`.
+pub fn Canvas.vstreak_up(mut c: Canvas, x: f32, y0: f32, len: f32, ink: Rgb) {
+    let ix = x.floor().to_i64()
+    if ix < 0 || ix >= c.width { return }
+    let steps = len.abs().to_i64() + 1
+    let inv = 1.0 / steps.to_f32()
+    let step_y = -len / steps.to_f32()
+    let i_lo: i64 = 0
+    let i_hi: i64 = steps - 1
+    if len > 0.0 {
+        if y0 < 0.0 { return }
+        if y0 >= c.height.to_f32() {
+            i_lo = ((y0 - c.height.to_f32()) / (-step_y)).floor().to_i64()
+            while i_lo < steps && (y0 + step_y * i_lo.to_f32()).floor().to_i64() >= c.height { i_lo += 1 }
+        }
+        let end_y = y0 + step_y * i_hi.to_f32()
+        if end_y < 0.0 {
+            i_hi = (y0 / (-step_y)).floor().to_i64()
+            if i_hi >= steps { i_hi = steps - 1 }
+            while i_hi >= i_lo && (y0 + step_y * i_hi.to_f32()).floor().to_i64() < 0 { i_hi -= 1 }
+        }
+    } else if len < 0.0 {
+        if y0 >= c.height.to_f32() { return }
+        if y0 < 0.0 {
+            i_lo = (-y0 / step_y).floor().to_i64()
+            while i_lo < steps && (y0 + step_y * i_lo.to_f32()).floor().to_i64() < 0 { i_lo += 1 }
+        }
+        let end_y = y0 + step_y * i_hi.to_f32()
+        if end_y >= c.height.to_f32() {
+            i_hi = ((c.height.to_f32() - y0) / step_y).floor().to_i64()
+            if i_hi >= steps { i_hi = steps - 1 }
+            while i_hi >= i_lo && (y0 + step_y * i_hi.to_f32()).floor().to_i64() >= c.height { i_hi -= 1 }
+        }
+    } else {
+        let iy = y0.floor().to_i64()
+        if iy < 0 || iy >= c.height { return }
+        c.add_in_bounds(ix, iy, ink)
+        return
+    }
+    if i_lo > i_hi { return }
+    let cx = ix >> 1
+    let sub_x = (ix & 1).to_u64()
+    let cols = c.cols
+    let gen = c.gen
+    let busy = c.busy.view_of_mut()
+    let px = c.px.view_of_mut()
+    let z8 = std.simd.f32x8.splat(0.0)
+    let d8 = std.simd.f32x8.splat(NOTHING)
+    let yf = y0 + step_y * i_lo.to_f32()
+    let fade = 1.0 - i_lo.to_f32() * inv
+    let last_cell: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    for _ in i_lo..=i_hi {
+        let iy = yf.to_i64()
+        if iy >= 0 && iy < c.height {
+            let cell = ((iy >> 2) * cols + cx).to_u64()
+            if cell != last_cell {
+                last_cell = cell
+                if busy[cell] != gen {
+                    busy[cell] = gen
+                    clear_cell_px(mut px, cell, z8, d8)
+                }
+            }
+            let at = (cell << 5) | (((iy & 3) << 1).to_u64() | sub_x)
+            let k = fade * fade
+            px[at] += ink.r * k
+            px[at + 8] += ink.g * k
+            px[at + 16] += ink.b * k
+        }
+        yf += step_y
+        fade -= inv
+    }
+}
+
+/// Paints one pixel over whatever is further away (bounds checked).
+@inline
+pub fn Canvas.paint(mut c: Canvas, x: i64, y: i64, z: f32, ink: Rgb) {
+    if x < 0 || y < 0 || x >= c.width || y >= c.height { return }
+    let cell = ((y >> 2) * c.cols + (x >> 1)).to_u64()
+    let at = (cell << 5) | (((y & 3) << 1) | (x & 1)).to_u64()
+    if c.busy[cell] != c.gen {
+        if z <= NOTHING { return }
+        c.ensure_cell(cell)
+    } else if z <= c.px[at + 24] {
+        return
+    }
+    c.px[at + 24] = z
+    c.px[at] = ink.r
+    c.px[at + 8] = ink.g
+    c.px[at + 16] = ink.b
+}
+
+/// A soft round glow.
+pub fn Canvas.glow(mut c: Canvas, x: f32, y: f32, radius: f32, ink: Rgb) {
+    let r = std.f32.max(radius, 0.71)
+    let r2 = r * r
+    let k = 1.0 / r2
+    let py0 = std.num.max((y - r).floor().to_i64(), 0)
+    let py1 = std.num.min((y + r).to_i64(), c.height - 1)
+    if py0 > py1 { return }
+    let cols = c.cols
+    let width = c.width
+    let gen = c.gen
+    let busy = c.busy.view_of_mut()
+    let px_buf = c.px.view_of_mut()
+    let z8 = std.simd.f32x8.splat(0.0)
+    let d8 = std.simd.f32x8.splat(NOTHING)
+    for py in py0..=py1 {
+        let dy = py.to_f32() + 0.5 - y
+        let dy2 = dy * dy
+        let rem = r2 - dy2
+        if rem <= 0.0 { continue }
+        let span = rem.sqrt()
+        let px0 = std.num.max((x - span).floor().to_i64(), 0)
+        let px1 = std.num.min((x + span).to_i64(), width - 1)
+        if px0 > px1 { continue }
+        let row_cell = (py >> 2) * cols
+        let sub_y = ((py & 3) << 1).to_u64()
+        for px in px0..=px1 {
+            let dx = px.to_f32() + 0.5 - x
+            let near = 1.0 - (dx * dx + dy2) * k
+            if near > 0.0 {
+                let cell = (row_cell + (px >> 1)).to_u64()
+                if busy[cell] != gen {
+                    busy[cell] = gen
+                    clear_cell_px(mut px_buf, cell, z8, d8)
+                }
+                let at = (cell << 5) | (sub_y | (px & 1).to_u64())
+                let w = near * near
+                px_buf[at] += ink.r * w
+                px_buf[at + 8] += ink.g * w
+                px_buf[at + 16] += ink.b * w
+            }
+        }
+    }
+}
+
+/// A streak of light from one point to another, brightest at the first.
+pub fn Canvas.streak(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32, ink: Rgb) {
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let steps = std.f32.max(dx.abs(), dy.abs()).to_i64() + 1
+    for i in 0..steps {
+        let t = i.to_f32() / steps.to_f32()
+        let fade = 1.0 - t
+        if radius <= 1.0 {
+            c.add((x0 + dx * t).floor().to_i64(), (y0 + dy * t).floor().to_i64(), ink.times(fade * fade))
+        } else {
+            c.glow(x0 + dx * t, y0 + dy * t, radius * (0.4 + 0.6 * fade), ink.times(fade * fade / radius))
+        }
+    }
+}
+
+/// Puts a lamp in the coarse picture. It shows only as glow and as light on other things.
+pub fn Canvas.lamp(mut c: Canvas, x: f32, y: f32, ink: Rgb) {
+    let u = x / COARSE.to_f32() - 0.5
+    let v = y / COARSE.to_f32() - 0.5
+    let left = u.floor()
+    let top = v.floor()
+    let lx = left.to_i64()
+    let ty = top.to_i64()
+    let fx = u - left
+    let fy = v - top
+    let wx0 = 1.0 - fx
+    let wy0 = 1.0 - fy
+    let s = c.lamps.view_of_mut()
+    let across = c.across
+    let down = c.down
+    if ty >= 0 && ty < down {
+        let row = ty * across
+        if lx >= 0 && lx < across {
+            let w = wx0 * wy0
+            let at = ((row + lx) * 4).to_u64()
+            s[at] += ink.r * w; s[at + 1] += ink.g * w; s[at + 2] += ink.b * w
+        }
+        if lx + 1 >= 0 && lx + 1 < across {
+            let w = fx * wy0
+            let at = ((row + lx + 1) * 4).to_u64()
+            s[at] += ink.r * w; s[at + 1] += ink.g * w; s[at + 2] += ink.b * w
+        }
+    }
+    if ty + 1 >= 0 && ty + 1 < down {
+        let row = (ty + 1) * across
+        if lx >= 0 && lx < across {
+            let w = wx0 * fy
+            let at = ((row + lx) * 4).to_u64()
+            s[at] += ink.r * w; s[at + 1] += ink.g * w; s[at + 2] += ink.b * w
+        }
+        if lx + 1 >= 0 && lx + 1 < across {
+            let w = fx * fy
+            let at = ((row + lx + 1) * 4).to_u64()
+            s[at] += ink.r * w; s[at + 1] += ink.g * w; s[at + 2] += ink.b * w
+        }
+    }
+}
+
+/// Spreads the lamps' light: a tight halo (0.48) and a faint wide one (0.82), fused with SIMD.
+pub fn Canvas.spread_light(mut c: Canvas) {
+    let across = c.across.to_u64()
+    let down = c.down.to_u64()
+    if across == 0 || down == 0 { return }
+    let row = across * 4
+    let lamps = c.lamps.view_of_mut()
+    let spread = c.spread.view_of_mut()
+
+    let k1_4 = std.simd.f32x4.splat(0.48)
+    let t1_4 = std.simd.f32x4.splat(0.52)
+    let k2_4 = std.simd.f32x4.splat(0.82)
+    let t2_4 = std.simd.f32x4.splat(0.18)
+
+    // Horizontal passes (tight and wide simultaneously).
+    for y in 0..down {
+        let base = y * row
+        let v0 = std.simd.f32x4.load_slice(lamps, base)
+        let tc = v0
+        let wc = v0
+        std.simd.f32x4.store_slice(wc, mut spread, base)
+        let p = base + 4
+        let end = base + row
+        while p < end {
+            let v = std.simd.f32x4.load_slice(lamps, p)
+            tc = std.simd.f32x4.fma(tc, k1_4, v * t1_4)
+            wc = std.simd.f32x4.fma(wc, k2_4, v * t2_4)
+            std.simd.f32x4.store_slice(tc, mut lamps, p)
+            std.simd.f32x4.store_slice(wc, mut spread, p)
+            p += 4
+        }
+        if across > 1 {
+            let q = end - 4
+            tc = std.simd.f32x4.load_slice(lamps, q)
+            wc = std.simd.f32x4.load_slice(spread, q)
+            while q > base {
+                q -= 4
+                let lt = std.simd.f32x4.load_slice(lamps, q)
+                let lw = std.simd.f32x4.load_slice(spread, q)
+                tc = std.simd.f32x4.fma(tc, k1_4, lt * t1_4)
+                wc = std.simd.f32x4.fma(wc, k2_4, lw * t2_4)
+                std.simd.f32x4.store_slice(tc, mut lamps, q)
+                std.simd.f32x4.store_slice(wc, mut spread, q)
+            }
+        }
+    }
+
+    // Vertical passes with f32x8 (2 coarse cells = 8 floats at a time).
+    let k1_8 = std.simd.f32x8.splat(0.48)
+    let t1_8 = std.simd.f32x8.splat(0.52)
+    let k2_8 = std.simd.f32x8.splat(0.82)
+    let t2_8 = std.simd.f32x8.splat(0.18)
+    let five_8 = std.simd.f32x8.splat(5.0)
+    let five_4 = std.simd.f32x4.splat(5.0)
+
+    for y in 1..down {
+        let cur = y * row
+        let prev = cur - row
+        let off: u64 = 0
+        while off + 8 <= row {
+            let lt = std.simd.f32x8.fma(std.simd.f32x8.load_slice(lamps, prev + off), k1_8, std.simd.f32x8.load_slice(lamps, cur + off) * t1_8)
+            let lw = std.simd.f32x8.fma(std.simd.f32x8.load_slice(spread, prev + off), k2_8, std.simd.f32x8.load_slice(spread, cur + off) * t2_8)
+            std.simd.f32x8.store_slice(lt, mut lamps, cur + off)
+            std.simd.f32x8.store_slice(lw, mut spread, cur + off)
+            off += 8
+        }
+        if off < row {
+            let lt = std.simd.f32x4.fma(std.simd.f32x4.load_slice(lamps, prev + off), k1_4, std.simd.f32x4.load_slice(lamps, cur + off) * t1_4)
+            let lw = std.simd.f32x4.fma(std.simd.f32x4.load_slice(spread, prev + off), k2_4, std.simd.f32x4.load_slice(spread, cur + off) * t2_4)
+            std.simd.f32x4.store_slice(lt, mut lamps, cur + off)
+            std.simd.f32x4.store_slice(lw, mut spread, cur + off)
+        }
+    }
+
+    // Upward vertical pass, fusing `spread = spread * 5.0 + lamps` onto each finished row below.
+    let y = down - 1
+    while y > 0 {
+        y -= 1
+        let cur = y * row
+        let below = cur + row
+        let off: u64 = 0
+        while off + 8 <= row {
+            let bt = std.simd.f32x8.load_slice(lamps, below + off)
+            let bw = std.simd.f32x8.load_slice(spread, below + off)
+            let lt = std.simd.f32x8.fma(bt, k1_8, std.simd.f32x8.load_slice(lamps, cur + off) * t1_8)
+            let lw = std.simd.f32x8.fma(bw, k2_8, std.simd.f32x8.load_slice(spread, cur + off) * t2_8)
+            std.simd.f32x8.store_slice(lt, mut lamps, cur + off)
+            std.simd.f32x8.store_slice(lw, mut spread, cur + off)
+            std.simd.f32x8.store_slice(std.simd.f32x8.fma(bw, five_8, bt), mut spread, below + off)
+            off += 8
+        }
+        if off < row {
+            let bt = std.simd.f32x4.load_slice(lamps, below + off)
+            let bw = std.simd.f32x4.load_slice(spread, below + off)
+            let lt = std.simd.f32x4.fma(bt, k1_4, std.simd.f32x4.load_slice(lamps, cur + off) * t1_4)
+            let lw = std.simd.f32x4.fma(bw, k2_4, std.simd.f32x4.load_slice(spread, cur + off) * t2_4)
+            std.simd.f32x4.store_slice(lt, mut lamps, cur + off)
+            std.simd.f32x4.store_slice(lw, mut spread, cur + off)
+            std.simd.f32x4.store_slice(std.simd.f32x4.fma(bw, five_4, bt), mut spread, below + off)
+        }
+    }
+    // Combine top row (y == 0).
+    let off: u64 = 0
+    while off + 8 <= row {
+        let bt = std.simd.f32x8.load_slice(lamps, off)
+        let bw = std.simd.f32x8.load_slice(spread, off)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(bw, five_8, bt), mut spread, off)
+        off += 8
+    }
+    if off < row {
+        let bt = std.simd.f32x4.load_slice(lamps, off)
+        let bw = std.simd.f32x4.load_slice(spread, off)
+        std.simd.f32x4.store_slice(std.simd.f32x4.fma(bw, five_4, bt), mut spread, off)
+    }
+}
+
+/// The spread light at a pixel, nearest square.
+@inline
+pub fn Canvas.light_at(c: Canvas, x: f32, y: f32) -> Rgb {
+    let gx = std.num.clamp(x.to_i64() / COARSE, 0, c.across - 1)
+    let gy = std.num.clamp(y.to_i64() / COARSE, 0, c.down - 1)
+    let at = ((gy * c.across + gx) * 4).to_u64()
+    Rgb { r: c.spread[at], g: c.spread[at + 1], b: c.spread[at + 2] }
+}
+
+/// Fills a triangle, blending the light of its corners.
+pub fn Canvas.triangle(mut c: Canvas, a: Corner, b: Corner, d: Corner) {
+    let area = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x)
+    if area.abs() < 0.0001 { return }
+    let over = 1.0 / area
+    let left = std.num.max(std.f32.min(a.x, std.f32.min(b.x, d.x)).floor().to_i64(), 0)
+    let right = std.num.min(std.f32.max(a.x, std.f32.max(b.x, d.x)).to_i64(), c.width - 1)
+    let top = std.num.max(std.f32.min(a.y, std.f32.min(b.y, d.y)).floor().to_i64(), 0)
+    let low = std.num.min(std.f32.max(a.y, std.f32.max(b.y, d.y)).to_i64(), c.height - 1)
+    if left > right || top > low { return }
+    let b_x = (d.y - a.y) * over
+    let b_y = -(d.x - a.x) * over
+    let d_x = -(b.y - a.y) * over
+    let d_y = (b.x - a.x) * over
+    let cols = c.cols
+    let gen = c.gen
+    let busy = c.busy.view_of_mut()
+    let px = c.px.view_of_mut()
+    let z8 = std.simd.f32x8.splat(0.0)
+    let d8 = std.simd.f32x8.splat(NOTHING)
+    let dz_b = b.z - a.z
+    let dz_d = d.z - a.z
+    let dr_b = b.ink.r - a.ink.r
+    let dr_d = d.ink.r - a.ink.r
+    let dg_b = b.ink.g - a.ink.g
+    let dg_d = d.ink.g - a.ink.g
+    let db_b = b.ink.b - a.ink.b
+    let db_d = d.ink.b - a.ink.b
+    let dz_dx = dz_b * b_x + dz_d * d_x
+    let dr_dx = dr_b * b_x + dr_d * d_x
+    let dg_dx = dg_b * b_x + dg_d * d_x
+    let db_dx = db_b * b_x + db_d * d_x
+    let s_x = b_x + d_x
+    let inv_bx = if b_x != 0.0 { -1.0 / b_x } else { 0.0 }
+    let inv_dx = if d_x != 0.0 { -1.0 / d_x } else { 0.0 }
+    let inv_sx = if s_x != 0.0 { -1.0 / s_x } else { 0.0 }
+    for y in top..=low {
+        let dy = y.to_f32() + 0.5 - a.y
+        // Clip scanline [left..=right] against u >= 0, v >= 0, and u + v <= 1.
+        let x0 = left.to_f32()
+        let x1 = right.to_f32()
+        let u0 = (0.5 - a.x) * b_x + dy * b_y
+        if b_x > 0.0 { x0 = std.f32.max(x0, (u0 * inv_bx).ceil()) }
+        else if b_x < 0.0 { x1 = std.f32.min(x1, (u0 * inv_bx).floor()) }
+        else if u0 < 0.0 { continue }
+
+        let v0 = (0.5 - a.x) * d_x + dy * d_y
+        if d_x > 0.0 { x0 = std.f32.max(x0, (v0 * inv_dx).ceil()) }
+        else if d_x < 0.0 { x1 = std.f32.min(x1, (v0 * inv_dx).floor()) }
+        else if v0 < 0.0 { continue }
+
+        let s0 = u0 + v0 - 1.0
+        if s_x > 0.0 { x1 = std.f32.min(x1, (s0 * inv_sx).floor()) }
+        else if s_x < 0.0 { x0 = std.f32.max(x0, (s0 * inv_sx).ceil()) }
+        else if s0 > 0.0 { continue }
+
+        let ix0 = x0.to_i64()
+        let ix1 = x1.to_i64()
+        if ix0 > ix1 { continue }
+        let dx = ix0.to_f32() + 0.5 - a.x
+        let u = dx * b_x + dy * b_y
+        let v = dx * d_x + dy * d_y
+        let z = a.z + dz_b * u + dz_d * v
+        let cr = a.ink.r + dr_b * u + dr_d * v
+        let cg = a.ink.g + dg_b * u + dg_d * v
+        let cb = a.ink.b + db_b * u + db_d * v
+        let row_cell = (y >> 2) * cols
+        let sub_y = ((y & 3) << 1).to_u64()
+        for x in ix0..=ix1 {
+            let cell = (row_cell + (x >> 1)).to_u64()
+            let at = (cell << 5) | (sub_y | (x & 1).to_u64())
+            if busy[cell] != gen {
+                if z > NOTHING {
+                    busy[cell] = gen
+                    clear_cell_px(mut px, cell, z8, d8)
+                    px[at + 24] = z
+                    px[at] = cr
+                    px[at + 8] = cg
+                    px[at + 16] = cb
+                }
+            } else if z > px[at + 24] {
+                px[at + 24] = z
+                px[at] = cr
+                px[at + 8] = cg
+                px[at + 16] = cb
+            }
+            z += dz_dx
+            cr += dr_dx
+            cg += dg_dx
+            cb += db_dx
+        }
+    }
+}
+
+/// Squeezes any amount of light into what a screen can show, and restores its gamma.
+@inline
+priv fn develop(x: f32) -> f32 { (x / (x + 0.62) * 1.32).sqrt() }
+
+@inline
+priv fn develop8(x: simd<f32, 8>) -> simd<f32, 8> {
+    std.simd.f32x8.sqrt(x / (x + std.simd.f32x8.splat(0.62)) * std.simd.f32x8.splat(1.32))
+}
+
+/// A cell's two colours. Returns unclamped 8-bit RGB channels packed via `rgb_channels`.
+@inline
+priv fn pack_ch(r: f32, g: f32, b: f32, k: f32) -> (i64, i64, i64) {
+    let grey = (r + g + b) * -0.14
+    (
+        std.f32.clamp((r * 1.42 + grey) * k, 0.0, 255.0).to_i64(),
+        std.f32.clamp((g * 1.42 + grey) * k, 0.0, 255.0).to_i64(),
+        std.f32.clamp((b * 1.42 + grey) * k, 0.0, 255.0).to_i64(),
+    )
+}
+
+@inline
+priv fn quantize_rgb(r: i64, g: i64, b: i64, keep: u64) -> u64 {
+    ((r.to_u64() & keep) << 16) | ((g.to_u64() & keep) << 8) | (b.to_u64() & keep)
+}
+
+@inline
+priv fn color_close(r: i64, g: i64, b: i64, old: u64, max_ch: i64, max_sum: i64) -> bool {
+    let dr = (r - ((old >> 16) & 255).to_i64()).abs()
+    let dg = (g - ((old >> 8) & 255).to_i64()).abs()
+    let db = (b - (old & 255).to_i64()).abs()
+    dr <= max_ch && dg <= max_ch && db <= max_ch && (dr + dg + db) <= max_sum
+}
+
+/// Maps ASCII byte -> index in `SHADES` (`" .':;+=*oxe%#M@"`), or 255 if not a shade char.
+@inline
+priv fn shade_index(ch: u64) -> u64 {
+    match ch {
+        32 => 0, 46 => 1, 39 => 2, 58 => 3, 59 => 4,
+        43 => 5, 61 => 6, 42 => 7, 111 => 8, 120 => 9,
+        101 => 10, 37 => 11, 35 => 12, 77 => 13, 64 => 14,
+        _ => 255,
+    }
+}
+
+/// Picks a shade character with temporal hysteresis so micro-fluctuations don't flicker characters.
+@inline
+priv fn stable_shade(step: f32, max_step: f32, old_ch: u64, ramp: [u8]) -> u64 {
+    let old_idx = shade_index(old_ch)
+    if old_idx < 15 && (step - (old_idx.to_f32() + 0.5)).abs() < 0.72 {
+        return old_ch
+    }
+    ramp[std.f32.clamp(step, 0.0, max_step).to_u64()].to_u64()
+}
+
+/// The numbers 0 to 63 in a jumble.
+priv const GRAIN: [u8; 64] = [
+    11, 48, 26, 5, 59, 33, 17, 42, 62, 8, 37, 21, 50, 2, 29, 55, 14, 45, 60, 31, 6, 39, 24, 52, 1, 35, 19, 57, 47, 12, 63, 28,
+    41, 4, 54, 23, 16, 61, 36, 9, 30, 51, 0, 44, 25, 58, 13, 38, 56, 20, 34, 7, 49, 27, 3, 46, 18, 40, 10, 53, 32, 15, 43, 22,
+]
+
+/// Turns the picture into characters and colours. `flash` is cold light added everywhere.
+pub fn Canvas.finish(mut c: Canvas, flash: f32) needs { std.tasks.Tasks } {
+    let strips = std.mem.replace(mut c.strips, [])
+    std.tasks.par_for_chunks_mut(mut strips.view_of_mut(), 1, { _i: u64, mut part: [Strip] => part[0].finish(c, flash) })
+    c.strips = move strips
+}
+
+/// Commits one cell with perceptual temporal stability and horizontal pen-carry run sharing.
+@inline
+priv fn emit_cell(
+    mut chars_s: [u64], mut inks_s: [u64], cell: u64,
+    ch: u64, fr: i64, fg: i64, fb: i64, br: i64, bg: i64, bb: i64,
+    keep_fg: u64, keep_bg: u64,
+    t_fg_ch: i64, t_fg_sum: i64, t_bg_ch: i64, t_bg_sum: i64,
+    r_fg_ch: i64, r_fg_sum: i64, r_bg_ch: i64, r_bg_sum: i64,
+    plain: u64, solid: u64,
+    mut has_pen: bool, mut pen_fg: u64, mut pen_bg: u64,
+) {
+    let old_a = chars_s[cell]
+    let old_b = inks_s[cell]
+    let old_ch = old_a & 0xFFFF_FFFF
+    let old_fg = old_b & 0xFF_FFFF
+    let old_bg = (old_b >> 32) & 0xFF_FFFF
+    // 1. Temporal stability: if this cell's character and colours are imperceptibly close to what
+    //    is already on screen, keep the exact previous cell so the terminal sends 0 bytes.
+    if old_ch == ch && old_ch != 0 {
+        let bg_ok = color_close(br, bg, bb, old_bg, t_bg_ch, t_bg_sum)
+        let fg_ok = ch == 32 || color_close(fr, fg, fb, old_fg, t_fg_ch, t_fg_sum)
+        if bg_ok && fg_ok { return }
+    }
+    // 2. Cell is changing: share colours with the terminal's current row pen whenever close enough,
+    //    so SGR escapes collapse across runs of cells. Spaces reuse pen_fg (invisible).
+    let out_fg = if ch == 32 {
+        if has_pen { pen_fg } else { 0 }
+    } else if has_pen && color_close(fr, fg, fb, pen_fg, r_fg_ch, r_fg_sum) {
+        pen_fg
+    } else {
+        quantize_rgb(fr, fg, fb, keep_fg)
+    }
+    let out_bg = if has_pen && color_close(br, bg, bb, pen_bg, r_bg_ch, r_bg_sum) {
+        pen_bg
+    } else {
+        quantize_rgb(br, bg, bb, keep_bg)
+    }
+    chars_s[cell] = plain | ch
+    inks_s[cell] = (solid | out_fg) | (solid | out_bg) << 32
+    has_pen = true
+    pen_fg = out_fg
+    pen_bg = out_bg
+}
+
+priv fn Strip.finish(mut s: Strip, c: Canvas, flash: f32) {
+    let solid = terminal.pack_color(terminal.rgb(0, 0, 0)).to_u64()
+    let plain = terminal.pack_cell_a(0, terminal.ATTR_NONE, 1)
+    let ramp: [u8] = SHADES
+    let steps = ramp.len.to_f32()
+    let max_step = steps - 1.0
+    let gen = c.gen
+    let sky_s = c.sky.view_of()
+    let spread_s = c.spread.view_of()
+    let busy_s = c.busy.view_of()
+    let px_s = c.px.view_of()
+    let glyphs_s = c.glyphs.known.view_of()
+    let chars_s = s.chars.view_of_mut()
+    let inks_s = s.inks.view_of_mut()
+    let v_nothing = std.simd.f32x8.splat(NOTHING)
+    let v_zero = std.simd.f32x8.splat(0.0)
+    let v_w35 = std.simd.f32x8.splat(0.35)
+    let v_w50 = std.simd.f32x8.splat(0.50)
+    let v_w15 = std.simd.f32x8.splat(0.15)
+    let v_three = std.simd.f32x8.splat(3.0)
+    let v_075 = std.simd.f32x8.splat(0.75)
+    let v_025 = std.simd.f32x8.splat(0.25)
+    let v_fr = std.simd.f32x8.splat(flash * 0.6)
+    let v_fg = std.simd.f32x8.splat(flash)
+    let v_fb = std.simd.f32x8.splat(flash * 1.7)
+    let v_step_k = std.simd.f32x8.splat(steps * 0.95)
+    let v_m014 = std.simd.f32x8.splat(-0.14)
+    let v_142 = std.simd.f32x8.splat(1.42)
+    let v_310 = std.simd.f32x8.splat(310.0)
+    let v_105 = std.simd.f32x8.splat(105.0)
+    let v_gen = std.simd.u32x8.splat(gen)
+    let cols = c.cols
+    for y in s.first..s.first + s.rows {
+        let coarse = (std.num.min(y, c.down - 1) * c.across).to_u64()
+        let row_cell = (y * cols).to_u64()
+        let out_row = ((y - s.first) * cols).to_u64()
+        let y29 = y * 29
+        let y3 = y / 3
+        let has_pen = false
+        let pen_fg: u64 = 0
+        let pen_bg: u64 = 0
+        let x: i64 = 0
+        while x < cols {
+            // Fast AVX2 path: 8 consecutive open-sky cells starting at even x >= 2.
+            if x >= 2 && (x & 1) == 0 && x + 8 <= cols {
+                let gcell0 = row_cell + x.to_u64()
+                let bv = std.simd.u32x8.load_slice(busy_s, gcell0)
+                if !std.simd.boolx8.any(bv == v_gen) {
+                    let c0 = (coarse + (x >> 1).to_u64()) * 4
+                    let q0 = c0 - 4
+                    let tr0 = sky_s[q0] + spread_s[q0] * 0.30
+                    let tg0 = sky_s[q0 + 1] + spread_s[q0 + 1] * 0.30
+                    let tb0 = sky_s[q0 + 2] + spread_s[q0 + 2] * 0.30
+                    let tr1 = sky_s[c0] + spread_s[c0] * 0.30
+                    let tg1 = sky_s[c0 + 1] + spread_s[c0 + 1] * 0.30
+                    let tb1 = sky_s[c0 + 2] + spread_s[c0 + 2] * 0.30
+                    let tr2 = sky_s[c0 + 4] + spread_s[c0 + 4] * 0.30
+                    let tg2 = sky_s[c0 + 5] + spread_s[c0 + 5] * 0.30
+                    let tb2 = sky_s[c0 + 6] + spread_s[c0 + 6] * 0.30
+                    let tr3 = sky_s[c0 + 8] + spread_s[c0 + 8] * 0.30
+                    let tg3 = sky_s[c0 + 9] + spread_s[c0 + 9] * 0.30
+                    let tb3 = sky_s[c0 + 10] + spread_s[c0 + 10] * 0.30
+                    let tr4 = sky_s[c0 + 12] + spread_s[c0 + 12] * 0.30
+                    let tg4 = sky_s[c0 + 13] + spread_s[c0 + 13] * 0.30
+                    let tb4 = sky_s[c0 + 14] + spread_s[c0 + 14] * 0.30
+                    let tr5 = sky_s[c0 + 16] + spread_s[c0 + 16] * 0.30
+                    let tg5 = sky_s[c0 + 17] + spread_s[c0 + 17] * 0.30
+                    let tb5 = sky_s[c0 + 18] + spread_s[c0 + 18] * 0.30
+
+                    let r = std.simd.f32x8.fma(
+                        std.simd.f32x8.from_array([tr1, tr1, tr2, tr2, tr3, tr3, tr4, tr4]), v_075,
+                        std.simd.f32x8.fma(std.simd.f32x8.from_array([tr0, tr2, tr1, tr3, tr2, tr4, tr3, tr5]), v_025, v_fr),
+                    )
+                    let g = std.simd.f32x8.fma(
+                        std.simd.f32x8.from_array([tg1, tg1, tg2, tg2, tg3, tg3, tg4, tg4]), v_075,
+                        std.simd.f32x8.fma(std.simd.f32x8.from_array([tg0, tg2, tg1, tg3, tg2, tg4, tg3, tg5]), v_025, v_fg),
+                    )
+                    let b = std.simd.f32x8.fma(
+                        std.simd.f32x8.from_array([tb1, tb1, tb2, tb2, tb3, tb3, tb4, tb4]), v_075,
+                        std.simd.f32x8.fma(std.simd.f32x8.from_array([tb0, tb2, tb1, tb3, tb2, tb4, tb3, tb5]), v_025, v_fb),
+                    )
+                    let gv = std.simd.f32x8.from_array([
+                        GRAIN[(((x + 0) * 7 + y29) ^ ((x + 0) * y + y3)).to_u64() & 63].to_f32() * 0.02 - 0.6,
+                        GRAIN[(((x + 1) * 7 + y29) ^ ((x + 1) * y + y3)).to_u64() & 63].to_f32() * 0.02 - 0.6,
+                        GRAIN[(((x + 2) * 7 + y29) ^ ((x + 2) * y + y3)).to_u64() & 63].to_f32() * 0.02 - 0.6,
+                        GRAIN[(((x + 3) * 7 + y29) ^ ((x + 3) * y + y3)).to_u64() & 63].to_f32() * 0.02 - 0.6,
+                        GRAIN[(((x + 4) * 7 + y29) ^ ((x + 4) * y + y3)).to_u64() & 63].to_f32() * 0.02 - 0.6,
+                        GRAIN[(((x + 5) * 7 + y29) ^ ((x + 5) * y + y3)).to_u64() & 63].to_f32() * 0.02 - 0.6,
+                        GRAIN[(((x + 6) * 7 + y29) ^ ((x + 6) * y + y3)).to_u64() & 63].to_f32() * 0.02 - 0.6,
+                        GRAIN[(((x + 7) * 7 + y29) ^ ((x + 7) * y + y3)).to_u64() & 63].to_f32() * 0.02 - 0.6,
+                    ])
+                    let step_a = std.simd.f32x8.to_array(std.simd.f32x8.fma(develop8(r * v_w35 + g * v_w50 + b * v_w15), v_step_k, gv))
+
+                    let dr = develop8(r)
+                    let dg = develop8(g)
+                    let db = develop8(b)
+                    let grey = (dr + dg + db) * v_m014
+                    let sr_c = std.simd.f32x8.fma(dr, v_142, grey)
+                    let sg_c = std.simd.f32x8.fma(dg, v_142, grey)
+                    let sb_c = std.simd.f32x8.fma(db, v_142, grey)
+
+                    let fr = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(std.simd.f32x8.clamp(sr_c * v_310, 0.0, 255.0)))
+                    let fg = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(std.simd.f32x8.clamp(sg_c * v_310, 0.0, 255.0)))
+                    let fb = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(std.simd.f32x8.clamp(sb_c * v_310, 0.0, 255.0)))
+                    let br = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(std.simd.f32x8.clamp(sr_c * v_105, 0.0, 255.0)))
+                    let bg = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(std.simd.f32x8.clamp(sg_c * v_105, 0.0, 255.0)))
+                    let bb = std.simd.i32x8.to_array(std.simd.f32x8.to_i32(std.simd.f32x8.clamp(sb_c * v_105, 0.0, 255.0)))
+
+                    let cell0 = out_row + x.to_u64()
+                    for k in 0..8u64 {
+                        let cell = cell0 + k
+                        let ch = stable_shade(step_a[k], max_step, chars_s[cell] & 0xFFFF_FFFF, ramp)
+                        emit_cell(
+                            mut chars_s, mut inks_s, cell, ch,
+                            fr[k].to_i64(), fg[k].to_i64(), fb[k].to_i64(),
+                            br[k].to_i64() & 0xFC, bg[k].to_i64() & 0xFC, bb[k].to_i64() & 0xFC,
+                            // The sky is so dark that a held or shared background would show as patches, so it is
+                            // rounded the same way everywhere and only kept when it is equal.
+                            0xF8, 0xFC,
+                            16, 28, 0, 0,
+                            14, 22, 0, 0,
+                            plain, solid,
+                            mut has_pen, mut pen_fg, mut pen_bg,
+                        )
+                    }
+                    x += 8
+                    continue
+                }
+            }
+
+            // Scalar / busy cell path.
+            let ahead = (x & 1) == 1
+            let g0 = (coarse + (x >> 1).to_u64()) * 4
+            let g1 = if ahead { g0 + 4 } else if x > 1 { g0 - 4 } else { g0 }
+            let sr = sky_s[g0] * 0.75 + sky_s[g1] * 0.25
+            let sg = sky_s[g0 + 1] * 0.75 + sky_s[g1 + 1] * 0.25
+            let sb = sky_s[g0 + 2] * 0.75 + sky_s[g1 + 2] * 0.25
+            let hr = (spread_s[g0] * 0.75 + spread_s[g1] * 0.25) * 0.30 + flash * 0.6
+            let hg = (spread_s[g0 + 1] * 0.75 + spread_s[g1 + 1] * 0.25) * 0.30 + flash
+            let hb = (spread_s[g0 + 2] * 0.75 + spread_s[g1 + 2] * 0.25) * 0.30 + flash * 1.7
+
+            let cell = out_row + x.to_u64()
+            let gcell = row_cell + x.to_u64()
+            let grain = GRAIN[((x * 7 + y29) ^ (x * y + y3)).to_u64() & 63].to_f32() * 0.02 - 0.6
+            if busy_s[gcell] != gen {
+                let r = sr + hr
+                let g = sg + hg
+                let b = sb + hb
+                let step = develop(r * 0.35 + g * 0.5 + b * 0.15) * steps * 0.95 + grain
+                let (dr, dg, db) = (develop(r), develop(g), develop(b))
+                let (fr, fg, fb) = pack_ch(dr, dg, db, 310.0)
+                let (br, bg, bb) = pack_ch(dr, dg, db, 105.0)
+                let ch = stable_shade(step, max_step, chars_s[cell] & 0xFFFF_FFFF, ramp)
+                emit_cell(
+                    mut chars_s, mut inks_s, cell, ch,
+                    fr, fg, fb, br & 0xFC, bg & 0xFC, bb & 0xFC,
+                    // The sky is so dark that a held or shared background would show as patches, so it is
+                    // rounded the same way everywhere and only kept when it is equal.
+                    0xF8, 0xFC,
+                    16, 28, 0, 0,
+                    14, 22, 0, 0,
+                    plain, solid,
+                    mut has_pen, mut pen_fg, mut pen_bg,
+                )
+                x += 1
+                continue
+            }
+
+            let base = gcell << 5
+            let vd = std.simd.f32x8.load_slice(px_s, base + 24)
+            let open_m = vd == v_nothing
+            let pr = std.simd.f32x8.load_slice(px_s, base) + std.simd.f32x8.splat(hr) + std.simd.f32x8.select(open_m, std.simd.f32x8.splat(sr), v_zero)
+            let pg = std.simd.f32x8.load_slice(px_s, base + 8) + std.simd.f32x8.splat(hg) + std.simd.f32x8.select(open_m, std.simd.f32x8.splat(sg), v_zero)
+            let pb = std.simd.f32x8.load_slice(px_s, base + 16) + std.simd.f32x8.splat(hb) + std.simd.f32x8.select(open_m, std.simd.f32x8.splat(sb), v_zero)
+            let bright = develop8(pr * v_w35 + pg * v_w50 + pb * v_w15)
+            let most = std.simd.f32x8.reduce_max(bright)
+            let least = std.simd.f32x8.reduce_min(bright)
+            let r = std.simd.f32x8.reduce_add(pr)
+            let g = std.simd.f32x8.reduce_add(pg)
+            let b = std.simd.f32x8.reduce_add(pb)
+
+            let lit: f32 = 8.0
+            let r1 = r
+            let g1 = g
+            let b1 = b
+            let ch: u64 = if most - least < 0.10 + most * 0.12 {
+                let g_use = if px_s[base + 24] == NOTHING { grain } else { 0.0 }
+                let step = (most + least) * 0.5 * steps * 0.95 + g_use
+                stable_shade(step, max_step, chars_s[cell] & 0xFFFF_FFFF, ramp)
+            } else {
+                let middle = (most + least) * 0.5
+                let hi_m = bright >= std.simd.f32x8.splat(middle)
+                lit = hi_m.bitmask().popcount().to_f32()
+                r1 = std.simd.f32x8.reduce_add(std.simd.f32x8.select(hi_m, pr, v_zero))
+                g1 = std.simd.f32x8.reduce_add(std.simd.f32x8.select(hi_m, pg, v_zero))
+                b1 = std.simd.f32x8.reduce_add(std.simd.f32x8.select(hi_m, pb, v_zero))
+                let floor = least * 0.6
+                let scale = 3.6 / (most - floor)
+                let lv = std.simd.f32x8.min((bright - std.simd.f32x8.splat(floor)) * std.simd.f32x8.splat(scale), v_three)
+                let arr = std.simd.u32x8.to_array(std.simd.f32x8.to_u32(lv))
+                let shape: u64 = arr[0].to_u64()
+                    | (arr[1].to_u64() << 2)
+                    | (arr[2].to_u64() << 4)
+                    | (arr[3].to_u64() << 6)
+                    | (arr[4].to_u64() << 8)
+                    | (arr[5].to_u64() << 10)
+                    | (arr[6].to_u64() << 12)
+                    | (arr[7].to_u64() << 14)
+                glyphs_s[shape].to_u64()
+            }
+            let over = 1.0 / lit
+            let (dr1, dg1, db1) = (develop(r1 * over), develop(g1 * over), develop(b1 * over))
+            let (fr, fg, fb) = pack_ch(dr1, dg1, db1, 310.0)
+            let (br, bg, bb) = if lit > 7.5 {
+                pack_ch(dr1, dg1, db1, 105.0)
+            } else {
+                let rest = 1.0 / (8.0 - lit)
+                pack_ch(develop((r - r1) * rest), develop((g - g1) * rest), develop((b - b1) * rest), 105.0)
+            }
+            emit_cell(
+                mut chars_s, mut inks_s, cell, ch,
+                fr, fg, fb, br, bg, bb,
+                0xF8, 0xFC,
+                12, 20, 7, 11,
+                11, 18, 6, 10,
+                plain, solid,
+                mut has_pen, mut pen_fg, mut pen_bg,
+            )
+            x += 1
+        }
+    }
+}

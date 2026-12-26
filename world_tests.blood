@@ -1,0 +1,232 @@
+/// The rules, checked by hand-made scenes and by a simple pilot that plays whole games.
+namespace starfall
+
+priv const FOES: [FoeKind; 7] = [FoeKind.Scout, .Weaver, .Dart, .Gunner, .Rock, .Pebble, .Boss]
+
+priv fn quiet() -> World {
+    let w = World.new(60, 24, 1)
+    w.warp = 0
+    w.safe = 0
+    w.shield = 0
+    w
+}
+
+priv fn foe(kind: FoeKind, x: i64, y: i64, hp: i64) -> Foe {
+    Foe { kind, x: x * CELL, y: y * CELL, dx: 0, dy: 0, home: x * CELL, hp, full: hp }
+}
+
+priv fn aimed(w: World) -> Shot { Shot { x: w.ship_x + 2 * CELL, y: w.ship_y + CELL, dx: 0, dy: 0 } }
+
+/// Dodges the nearest thing coming down on the ship, else lines up with a foe.
+pub fn pilot(w: World) -> Steer {
+    let x = cell_of(w.ship_x) + 2
+    let y = cell_of(w.ship_y)
+    for s in w.foe_shots {
+        let gap = cell_of(s.x) - x
+        let above = y - cell_of(s.y)
+        if above > -3 && above < 8 && gap.abs() < 3 {
+            let away: i64 = if x < 5 { 1 } else if x > w.width - 6 { -1 } else if gap >= 0 { -1 } else { 1 }
+            return Steer { x: away }
+        }
+    }
+    for f in w.foes {
+        let (width, height) = f.kind.size()
+        let gap = cell_of(f.x) + width / 2 - x
+        let above = y - cell_of(f.y) - height
+        if above > -5 && above < 8 && gap.abs() < width / 2 + 5 {
+            let away: i64 = if x < 8 { 1 } else if x > w.width - 9 { -1 } else if gap >= 0 { -1 } else { 1 }
+            return Steer { x: away }
+        }
+    }
+    for f in w.foes {
+        let (width, _) = f.kind.size()
+        let gap = cell_of(f.x) + width / 2 - x
+        if gap > 1 { return Steer { x: 1 } }
+        if gap < -1 { return Steer { x: -1 } }
+        return Steer {}
+    }
+    Steer {}
+}
+
+test "speeds divide a cell evenly, so nothing stutters" {
+    for sector in 1..=12u64 {
+        for kind in FOES {
+            for height in [20i64, 40] {
+                let w = World.new(80, height, 1)
+                w.sector = sector
+                w.spawn(kind, 20, 10)
+                let f = w.foes[0]
+                assert f.dy == 0 || CELL % f.dy == 0
+                if kind == .Boss { assert CELL % f.dx == 0 }
+            }
+        }
+    }
+}
+
+test "a held key moves the ship by the same amount every frame" {
+    let w = World.new(96, 40, 1)
+    w.ship_x = 0
+    for _ in 0..8 { w.advance(Steer { x: 1 }) }
+    for _ in 0..60 {
+        let from = cell_of(w.ship_x)
+        w.advance(Steer { x: 1 })
+        assert cell_of(w.ship_x) == from + 1
+    }
+}
+
+test "whole games stay in bounds, and reach a boss" {
+    let bosses: u64 = 0
+    for seed in 1..=10u64 {
+        let w = World.new(76, 40, seed)
+        for _ in 0..15_000 {
+            if w.is_over() { break }
+            let steer = pilot(w)
+            w.advance(steer)
+            if w.step % 1400 == 0 { let _ = w.bomb() }
+            if w.step % 60 == 0 {
+                assert w.ship_x >= 0 && w.ship_x <= (w.width - SHIP_WIDTH) * CELL
+                assert w.ship_y >= 0 && w.ship_y < w.height * CELL
+                assert w.lives <= MAX_LIVES && w.gun >= 1 && w.gun <= MAX_GUN && w.shield <= MAX_SHIELD
+                assert w.foes.len() < 120 && w.shots.len() < 200 && w.foe_shots.len() < 300 && w.sparks.len() < 3000
+                for f in w.foes {
+                    let (width, _) = f.kind.size()
+                    assert f.x >= 0 && f.x <= (w.width - width) * CELL
+                }
+            }
+        }
+        if w.boss_called || w.sector > 1 { bosses += 1 }
+    }
+    assert bosses >= 5
+}
+
+test "effects don't change how a run plays out" {
+    let a = World.new(76, 40, 9)
+    let b = World.new(76, 40, 9)
+    b.fx = std.rand.seeded(12345)
+    for _ in 0..4000 {
+        a.advance(Steer {})
+        b.advance(Steer {})
+    }
+    assert a.score == b.score && a.lives == b.lives && a.foes.len() == b.foes.len()
+}
+
+test "sprites are ASCII and as big as they say" {
+    for kind in FOES {
+        let (width, height) = kind.size()
+        for design in 0..BOSS_DESIGNS {
+            for frame in 0..kind.frames() {
+                let rows = kind.sprite(frame, design)
+                assert rows.len().to_i64() == height
+                for row in rows {
+                    assert row.len().to_i64() == width
+                    for i in 0..row.len() { assert row.byte(i) >= 32 && row.byte(i) < 127 }
+                }
+            }
+        }
+    }
+    for lean in -1..=1i64 {
+        let rows = ship_sprite(lean)
+        assert rows.len().to_i64() == SHIP_HEIGHT
+        for row in rows { assert row.len().to_i64() == SHIP_WIDTH }
+    }
+}
+
+test "a dart never slips through a shot" {
+    for start in 0..CELL {
+        let w = quiet()
+        let f = foe(.Dart, 0, 0, 1)
+        f.x = w.ship_x + CELL
+        f.y = 2 * CELL + start
+        f.dy = CELL / 3
+        w.foes.push(f)
+        for _ in 0..40 { w.advance(Steer {}) }
+        assert w.foes.is_empty()
+        assert w.score == 40 && w.lives == 3
+    }
+}
+
+test "steering stops at the walls" {
+    let w = quiet()
+    w.safe = 9999
+    for _ in 0..80 { w.advance(Steer { x: -1 }) }
+    assert w.ship_x == 0
+    for _ in 0..80 { w.advance(Steer { x: 1, y: -1 }) }
+    assert w.ship_x == 55 * CELL && w.ship_y == 8 * CELL
+}
+
+test "the ship flies to the mouse and settles there" {
+    let w = quiet()
+    for _ in 0..40 { w.advance(Steer { target: .Some((10 * CELL + CELL / 2, 15 * CELL + CELL / 2)) }) }
+    assert cell_of(w.ship_x) + 2 == 10 && cell_of(w.ship_y) + 1 == 15 && w.lean == 0
+}
+
+test "a shot costs the shield first, then a ship, and then it is safe for a while" {
+    let w = quiet()
+    w.shield = 1
+    w.foe_shots.push(aimed(w))
+    w.advance(Steer {})
+    assert w.shield == 0 && w.lives == 3 && w.safe > 0
+    w.safe = 0
+    w.gun = 3
+    w.foe_shots.push(aimed(w))
+    w.advance(Steer {})
+    assert w.lives == 2 && w.gun == 2
+    w.foe_shots.push(aimed(w))
+    w.advance(Steer {})
+    assert w.lives == 2
+}
+
+test "a shot past the wing tip misses" {
+    let w = quiet()
+    w.foe_shots.push(Shot { x: w.ship_x, y: w.ship_y + 2 * CELL, dx: 0, dy: 0 })
+    w.advance(Steer {})
+    assert w.lives == 3
+}
+
+test "a rock breaks into three pebbles" {
+    let w = quiet()
+    w.foes.push(foe(.Rock, 30, 5, 5))
+    assert w.bomb()
+    assert w.foes.len() == 3
+    for f in w.foes { assert f.kind == .Pebble && f.hp == 1 }
+}
+
+test "a bomb clears small foes and shots but only hurts a boss" {
+    let w = quiet()
+    w.foes.push(foe(.Scout, 5, 5, 1))
+    w.foes.push(foe(.Gunner, 20, 5, 4))
+    w.foes.push(foe(.Boss, 30, 2, 75))
+    w.foe_shots.push(aimed(w))
+    assert w.bomb()
+    assert w.foes.len() == 1 && w.foes[0].hp == 57
+    assert w.foe_shots.is_empty() && w.bombs == 1
+}
+
+test "extra ships come at scores that double" {
+    let w = quiet()
+    w.lives = 1
+    for score in [4990u64, 9990, 19_990] {
+        w.score = score
+        w.foes.push(foe(.Scout, 30, 5, 1))
+        w.bombs = 1
+        assert w.bomb()
+    }
+    assert w.lives == 4 && w.next_ship == 40_000
+}
+
+test "beating the boss opens the next sector" {
+    let w = quiet()
+    w.boss_called = true
+    w.foes.push(foe(.Boss, 30, 2, 10))
+    assert w.bomb()
+    // Nothing hit the ship all sector, so it pays a flawless bonus too.
+    assert w.sector == 2 && !w.boss_called && w.score == 1500 && w.bombs == 2 && w.warp > 0
+    assert w.later == "FLAWLESS +500" && w.notice == "SHARD BELT"
+}
+
+test "drops are caught and used" {
+    let w = quiet()
+    for kind in [DropKind.Gun, .Shield, .Bomb] { w.drops.push(Drop { kind, x: w.ship_x, y: w.ship_y }) }
+    w.advance(Steer {})
+    assert w.gun == 2 && w.shield == 1 && w.bombs == 3 && w.drops.is_empty()
+}

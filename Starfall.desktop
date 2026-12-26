@@ -1,0 +1,20 @@
+[Desktop Entry]
+Version=1.0
+Name=Starfall
+Comment=Fly through three sectors in a GPU-powered ASCII space shooter
+Exec=/home/frueh/.local/bin/starfall
+Terminal=false
+Type=Application
+Icon=starfall
+Categories=Game;ArcadeGame;
+StartupWMClass=org.starfall.Arcade
+StartupNotify=true
+Actions=Windowed;Terminal;
+
+[Desktop Action Windowed]
+Name=Play in a window
+Exec=/home/frueh/.local/bin/starfall --windowed
+
+[Desktop Action Terminal]
+Name=Play in Ghostty
+Exec=ghostty --class=TUI.tile --title=Starfall --font-size=6.5 --window-padding-x=0 --window-padding-y=0 --fullscreen=true -e /home/frueh/.local/bin/starfall --terminal

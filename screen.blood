@@ -1,0 +1,54 @@
+/// A grid of ASCII characters, each with a colour, and the few ways to draw on it.
+namespace starfall
+
+pub const NIGHT: u32 = 0x07080F
+
+pub struct Screen { width: i64, height: i64, chars: Vec<u8>, inks: Vec<u32> }
+
+pub fn Screen.new() -> Screen { Screen { width: 0, height: 0, chars: [], inks: [] } }
+
+/// Fills the screen with `blank`, reusing its memory when the size hasn't changed.
+pub fn Screen.reset(mut s: Screen, width: i64, height: i64, blank: u8 = ' ') {
+    let cells = (width * height).to_u64()
+    s.width = width
+    s.height = height
+    if s.chars.len() != cells {
+        s.chars.clear()
+        s.inks.clear()
+        for _ in 0..cells {
+            s.chars.push(blank)
+            s.inks.push(NIGHT)
+        }
+    } else {
+        for c in mut s.chars { c = blank }
+        for i in mut s.inks { i = NIGHT }
+    }
+}
+
+pub fn Screen.put(mut s: Screen, x: i64, y: i64, char: u8, ink: u32) {
+    if x < 0 || y < 0 || x >= s.width || y >= s.height { return }
+    let at = (y * s.width + x).to_u64()
+    s.chars[at] = char
+    s.inks[at] = ink
+}
+
+/// Writes text. Spaces are see-through.
+pub fn Screen.write(mut s: Screen, x: i64, y: i64, text: str, ink: u32) {
+    for i in 0..text.len() {
+        if text.byte(i) != ' ' { s.put(x + i.to_i64(), y, text.byte(i), ink) }
+    }
+}
+
+pub fn Screen.line(s: Screen, y: i64) -> str {
+    let from = (y * s.width).to_u64()
+    std.text.from_utf8_slice(s.chars.view_of()[from..from + s.width.to_u64()]) ?? ""
+}
+
+/// `ink` at `percent` of its brightness.
+pub fn dim(ink: u32, percent: i64) -> u32 {
+    let p = std.num.clamp(percent, 0, 100).to_u32()
+    let r = ((ink >> 16) & 255) * p / 100
+    let g = ((ink >> 8) & 255) * p / 100
+    let b = (ink & 255) * p / 100
+    (r << 16) | (g << 8) | b
+}

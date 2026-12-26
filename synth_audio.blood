@@ -1,0 +1,1196 @@
+/// Dedicated zero-allocation synthwave DSP engines for Starfall:
+/// - Calibrated analog patches for pads and leads (`AnalogPolySynth`).
+/// - 80s synthwave drum engine (`SynthDrums`): punchy sub kick, iconic gated-reverb snare,
+///   stereo Simmons/LinnDrum toms, metallic 6-partial hi-hats, and shimmer crash.
+/// - Sparkling stereo resonant arpeggiator / pluck synth (`ArpSynth`).
+/// - Sculpted stereo SFX engine (`SfxSynth`) + short stereo early-reflection space (`SfxSpace`).
+namespace starfall
+
+// =============================================================================
+// Analog Synthwave Patches (for audio.AnalogPolySynth)
+// =============================================================================
+
+/// Lush Juno-106 PWM pulse + saw pad tailored for EnsembleChorus (JunoII).
+pub fn patch_pad_juno() -> audio.AnalogPatch {
+    audio.AnalogPatch {
+        osc1_shape: audio.OscShape.Pulse
+        osc1_level: 0.56
+        osc1_pw: 0.36
+        osc2_shape: audio.OscShape.Saw
+        osc2_level: 0.54
+        osc2_detune: 7.5
+        sub_oct: 1u8
+        sub_shape: audio.OscShape.Sine
+        sub_level: 0.22
+        noise_level: 0.012
+        noise_pink: 0.70
+        unison: 1u8
+        unison_detune: 0.0
+        unison_spread: 0.55
+        hpf_cutoff_hz: 205.0
+        hpf_res: 0.14
+        lpf_cutoff_hz: 1320.0
+        lpf_res: 0.22
+        lpf_drive: 1.24
+        lpf_keytrack: 0.58
+        lpf_vel_oct: 0.95
+        lpf_env_oct: 1.55
+        amp_attack_ms: 95.0
+        amp_decay_ms: 480.0
+        amp_sustain: 0.80
+        amp_release_ms: 560.0
+        mod_attack_ms: 210.0
+        mod_decay_ms: 720.0
+        mod_sustain: 0.48
+        mod_release_ms: 480.0
+        lfo1_shape: audio.LfoShape.Tri
+        lfo1_rate_hz: 0.68
+        lfo1_pwm: 0.26
+        lfo1_cutoff_oct: 0.14
+        lfo2_shape: audio.LfoShape.Sine
+        lfo2_rate_hz: 0.23
+        lfo2_pitch_cents: 3.5
+        mod_wheel_pitch_cents: 10.0
+        mod_wheel_cutoff_oct: 1.35
+        glide_ms: 0.0
+        drift: 0.42
+        drift_cents: 4.5
+        pan_spread: 0.68
+        vel_amp: 0.65
+        gain: 0.34
+    }
+}
+
+/// Majestic CS-80 brass-string pad for Title and Solar Citadel horizons.
+pub fn patch_pad_cs80() -> audio.AnalogPatch {
+    audio.AnalogPatch {
+        osc1_shape: audio.OscShape.Saw
+        osc1_level: 0.62
+        osc2_shape: audio.OscShape.Pulse
+        osc2_level: 0.50
+        osc2_pw: 0.44
+        osc2_detune: -9.5
+        sub_oct: 1u8
+        sub_shape: audio.OscShape.Sine
+        sub_level: 0.22
+        noise_level: 0.022
+        noise_pink: 0.72
+        unison: 1u8
+        unison_detune: 0.0
+        unison_spread: 0.60
+        hpf_cutoff_hz: 180.0
+        hpf_res: 0.22
+        hpf_env_oct: -0.25
+        lpf_cutoff_hz: 940.0
+        lpf_res: 0.25
+        lpf_drive: 1.38
+        lpf_keytrack: 0.52
+        lpf_vel_oct: 1.20
+        lpf_env_oct: 2.25
+        amp_attack_ms: 150.0
+        amp_decay_ms: 620.0
+        amp_sustain: 0.78
+        amp_release_ms: 780.0
+        mod_attack_ms: 340.0
+        mod_decay_ms: 850.0
+        mod_sustain: 0.42
+        mod_release_ms: 650.0
+        lfo1_shape: audio.LfoShape.Sine
+        lfo1_rate_hz: 4.6
+        lfo1_delay_ms: 480.0
+        lfo1_pitch_cents: 5.5
+        lfo2_shape: audio.LfoShape.Sine
+        lfo2_rate_hz: 0.42
+        lfo2_pwm: 0.16
+        lfo2_cutoff_oct: 0.20
+        mod_wheel_pitch_cents: 16.0
+        mod_wheel_cutoff_oct: 1.50
+        glide_ms: 0.0
+        drift: 0.55
+        drift_cents: 5.5
+        pan_spread: 0.72
+        vel_amp: 0.68
+        gain: 0.34
+    }
+}
+
+/// Dark ominous driven saw pad for Boss battles.
+pub fn patch_pad_boss() -> audio.AnalogPatch {
+    audio.AnalogPatch {
+        osc1_shape: audio.OscShape.Saw
+        osc1_level: 0.66
+        osc2_shape: audio.OscShape.Saw
+        osc2_level: 0.56
+        osc2_detune: 13.5
+        sub_oct: 1u8
+        sub_shape: audio.OscShape.Pulse
+        sub_level: 0.18
+        noise_level: 0.020
+        noise_pink: 0.78
+        unison: 1u8
+        unison_detune: 0.0
+        unison_spread: 0.62
+        hpf_cutoff_hz: 230.0
+        hpf_res: 0.22
+        lpf_cutoff_hz: 1080.0
+        lpf_res: 0.36
+        lpf_drive: 1.88
+        lpf_keytrack: 0.48
+        lpf_vel_oct: 1.10
+        lpf_env_oct: 1.90
+        amp_attack_ms: 55.0
+        amp_decay_ms: 340.0
+        amp_sustain: 0.74
+        amp_release_ms: 360.0
+        mod_attack_ms: 95.0
+        mod_decay_ms: 420.0
+        mod_sustain: 0.36
+        mod_release_ms: 300.0
+        lfo1_shape: audio.LfoShape.Tri
+        lfo1_rate_hz: 1.35
+        lfo1_cutoff_oct: 0.28
+        lfo2_shape: audio.LfoShape.Sine
+        lfo2_rate_hz: 0.45
+        lfo2_pitch_cents: 4.5
+        mod_wheel_pitch_cents: 12.0
+        mod_wheel_cutoff_oct: 1.65
+        glide_ms: 0.0
+        drift: 0.48
+        drift_cents: 5.5
+        pan_spread: 0.74
+        vel_amp: 0.65
+        gain: 0.31
+    }
+}
+
+/// Iconic singing Prophet-5 / Outrun synthwave lead with glide and delayed vibrato.
+pub fn patch_lead_outrun() -> audio.AnalogPatch {
+    audio.AnalogPatch {
+        osc1_shape: audio.OscShape.Saw
+        osc1_level: 0.70
+        osc2_shape: audio.OscShape.Pulse
+        osc2_level: 0.54
+        osc2_pw: 0.36
+        osc2_detune: 7.5
+        sub_oct: 1u8
+        sub_shape: audio.OscShape.Pulse
+        sub_level: 0.22
+        noise_level: 0.014
+        noise_pink: 0.45
+        unison: 1u8
+        unison_detune: 0.0
+        unison_spread: 0.28
+        hpf_cutoff_hz: 210.0
+        hpf_res: 0.12
+        lpf_cutoff_hz: 1650.0
+        lpf_res: 0.30
+        lpf_drive: 1.62
+        lpf_keytrack: 0.68
+        lpf_vel_oct: 1.00
+        lpf_env_oct: 2.50
+        amp_attack_ms: 7.0
+        amp_decay_ms: 280.0
+        amp_sustain: 0.72
+        amp_release_ms: 210.0
+        mod_attack_ms: 6.0
+        mod_decay_ms: 290.0
+        mod_sustain: 0.32
+        mod_release_ms: 190.0
+        lfo1_shape: audio.LfoShape.Sine
+        lfo1_rate_hz: 5.4
+        lfo1_sync: true
+        lfo1_delay_ms: 260.0
+        lfo1_pitch_cents: 11.5
+        lfo2_shape: audio.LfoShape.Tri
+        lfo2_rate_hz: 0.85
+        lfo2_pwm: 0.14
+        mod_wheel_pitch_cents: 14.0
+        mod_wheel_cutoff_oct: 1.15
+        glide_ms: 26.0
+        drift: 0.30
+        drift_cents: 3.5
+        pan_spread: 0.24
+        vel_amp: 0.65
+        gain: 0.44
+    }
+}
+
+/// Snappy, resonant pulse+saw cyber-funk lead for Sector 2 ("Cobalt Nebula").
+pub fn patch_lead_funk() -> audio.AnalogPatch {
+    audio.AnalogPatch {
+        osc1_shape: audio.OscShape.Pulse
+        osc1_level: 0.70
+        osc1_pw: 0.28
+        osc2_shape: audio.OscShape.Saw
+        osc2_level: 0.56
+        osc2_detune: -6.5
+        sub_oct: 1u8
+        sub_shape: audio.OscShape.Sine
+        sub_level: 0.24
+        noise_level: 0.015
+        noise_pink: 0.40
+        unison: 1u8
+        unison_detune: 0.0
+        unison_spread: 0.26
+        hpf_cutoff_hz: 220.0
+        hpf_res: 0.14
+        lpf_cutoff_hz: 1220.0
+        lpf_res: 0.44
+        lpf_drive: 1.82
+        lpf_keytrack: 0.70
+        lpf_vel_oct: 1.25
+        lpf_env_oct: 3.10
+        amp_attack_ms: 3.5
+        amp_decay_ms: 185.0
+        amp_sustain: 0.52
+        amp_release_ms: 145.0
+        mod_attack_ms: 2.5
+        mod_decay_ms: 195.0
+        mod_sustain: 0.18
+        mod_release_ms: 140.0
+        lfo1_shape: audio.LfoShape.Sine
+        lfo1_rate_hz: 5.8
+        lfo1_sync: true
+        lfo1_delay_ms: 220.0
+        lfo1_pitch_cents: 9.0
+        lfo2_shape: audio.LfoShape.Tri
+        lfo2_rate_hz: 1.4
+        lfo2_pwm: 0.20
+        mod_wheel_pitch_cents: 12.0
+        mod_wheel_cutoff_oct: 1.25
+        glide_ms: 18.0
+        drift: 0.25
+        drift_cents: 3.0
+        pan_spread: 0.26
+        vel_amp: 0.72
+        gain: 0.44
+    }
+}
+
+/// Soaring space-opera brass/saw anthem lead for Sector 3 ("Solar Citadel").
+pub fn patch_lead_solar() -> audio.AnalogPatch {
+    audio.AnalogPatch {
+        osc1_shape: audio.OscShape.Saw
+        osc1_level: 0.72
+        osc2_shape: audio.OscShape.Saw
+        osc2_level: 0.62
+        osc2_semi: 12.0
+        osc2_detune: 9.0
+        sub_oct: 1u8
+        sub_shape: audio.OscShape.Pulse
+        sub_level: 0.20
+        noise_level: 0.016
+        noise_pink: 0.50
+        unison: 1u8
+        unison_detune: 0.0
+        unison_spread: 0.35
+        hpf_cutoff_hz: 220.0
+        hpf_res: 0.14
+        lpf_cutoff_hz: 1750.0
+        lpf_res: 0.28
+        lpf_drive: 1.70
+        lpf_keytrack: 0.68
+        lpf_vel_oct: 1.10
+        lpf_env_oct: 2.55
+        amp_attack_ms: 11.0
+        amp_decay_ms: 320.0
+        amp_sustain: 0.76
+        amp_release_ms: 250.0
+        mod_attack_ms: 14.0
+        mod_decay_ms: 340.0
+        mod_sustain: 0.38
+        mod_release_ms: 220.0
+        lfo1_shape: audio.LfoShape.Sine
+        lfo1_rate_hz: 5.2
+        lfo1_sync: true
+        lfo1_delay_ms: 280.0
+        lfo1_pitch_cents: 12.0
+        lfo2_shape: audio.LfoShape.Sine
+        lfo2_rate_hz: 0.6
+        lfo2_cutoff_oct: 0.14
+        mod_wheel_pitch_cents: 16.0
+        mod_wheel_cutoff_oct: 1.25
+        glide_ms: 28.0
+        drift: 0.35
+        drift_cents: 4.0
+        pan_spread: 0.30
+        vel_amp: 0.65
+        gain: 0.41
+    }
+}
+
+/// Cutting darksynth boss lead with aggressive ladder drive, octave power, and fierce bite.
+pub fn patch_lead_boss() -> audio.AnalogPatch {
+    audio.AnalogPatch {
+        osc1_shape: audio.OscShape.Saw
+        osc1_level: 0.76
+        osc2_shape: audio.OscShape.Saw
+        osc2_level: 0.64
+        osc2_detune: 15.0
+        sub_oct: 1u8
+        sub_shape: audio.OscShape.Pulse
+        sub_level: 0.34
+        noise_level: 0.020
+        noise_pink: 0.35
+        unison: 1u8
+        unison_detune: 0.0
+        unison_spread: 0.32
+        hpf_cutoff_hz: 235.0
+        hpf_res: 0.18
+        lpf_cutoff_hz: 1850.0
+        lpf_res: 0.40
+        lpf_drive: 2.40
+        lpf_keytrack: 0.66
+        lpf_vel_oct: 1.15
+        lpf_env_oct: 2.75
+        amp_attack_ms: 3.5
+        amp_decay_ms: 220.0
+        amp_sustain: 0.72
+        amp_release_ms: 170.0
+        mod_attack_ms: 2.5
+        mod_decay_ms: 240.0
+        mod_sustain: 0.36
+        mod_release_ms: 150.0
+        lfo1_shape: audio.LfoShape.Sine
+        lfo1_rate_hz: 6.2
+        lfo1_sync: true
+        lfo1_delay_ms: 190.0
+        lfo1_pitch_cents: 13.5
+        lfo2_shape: audio.LfoShape.Tri
+        lfo2_rate_hz: 2.1
+        lfo2_cutoff_oct: 0.16
+        mod_wheel_pitch_cents: 18.0
+        mod_wheel_cutoff_oct: 1.40
+        glide_ms: 16.0
+        drift: 0.38
+        drift_cents: 4.5
+        pan_spread: 0.28
+        vel_amp: 0.62
+        gain: 0.42
+    }
+}
+
+/// Dreamy slow-bloom Title lead (nostalgic CS-80/Prophet melody).
+pub fn patch_lead_title() -> audio.AnalogPatch {
+    audio.AnalogPatch {
+        osc1_shape: audio.OscShape.Saw
+        osc1_level: 0.64
+        osc2_shape: audio.OscShape.Pulse
+        osc2_level: 0.52
+        osc2_pw: 0.44
+        osc2_detune: -8.0
+        sub_oct: 1u8
+        sub_shape: audio.OscShape.Sine
+        sub_level: 0.20
+        noise_level: 0.016
+        noise_pink: 0.65
+        unison: 1u8
+        unison_detune: 0.0
+        unison_spread: 0.30
+        hpf_cutoff_hz: 195.0
+        hpf_res: 0.12
+        lpf_cutoff_hz: 1220.0
+        lpf_res: 0.24
+        lpf_drive: 1.38
+        lpf_keytrack: 0.64
+        lpf_vel_oct: 0.95
+        lpf_env_oct: 2.20
+        amp_attack_ms: 28.0
+        amp_decay_ms: 420.0
+        amp_sustain: 0.74
+        amp_release_ms: 360.0
+        mod_attack_ms: 42.0
+        mod_decay_ms: 480.0
+        mod_sustain: 0.35
+        mod_release_ms: 320.0
+        lfo1_shape: audio.LfoShape.Sine
+        lfo1_rate_hz: 4.9
+        lfo1_sync: true
+        lfo1_delay_ms: 340.0
+        lfo1_pitch_cents: 13.0
+        lfo2_shape: audio.LfoShape.Sine
+        lfo2_rate_hz: 0.55
+        lfo2_pwm: 0.16
+        mod_wheel_pitch_cents: 16.0
+        mod_wheel_cutoff_oct: 1.25
+        glide_ms: 42.0
+        drift: 0.45
+        drift_cents: 4.5
+        pan_spread: 0.28
+        vel_amp: 0.62
+        gain: 0.42
+    }
+}
+
+// =============================================================================
+// 80s Synthwave Drum Machine (Zero-Alloc, Choked Kick/Hats, Gated Snare, Toms)
+// =============================================================================
+
+@derive(Copy, Eq)
+pub enum DrumKind {
+    Kick, Snare, GhostSnare, Clap, ClosedHat, OpenHat, TomHi, TomMid, TomLow, Crash
+}
+
+@derive(Copy)
+priv struct DrumHit {
+    active: bool = false
+    kind: DrumKind = .Kick
+    choke_group: u8 = 0u8
+    choking: bool = false
+    choke_gain: f32 = 1.0
+    age: u32 = 0u32
+    max_frames: u32 = 0u32
+    vel: f32 = 1.0
+    pan_l: f32 = 1.0
+    pan_r: f32 = 1.0
+    rev_send: f32 = 0.0
+    phase: f32 = 0.0
+    phase2: f32 = 0.0
+    freq: f32 = 50.0
+    freq_end: f32 = 46.0
+    pitch_env: f32 = 1.0
+    pitch_decay: f32 = 0.996
+    amp_env: f32 = 1.0
+    amp_decay: f32 = 0.999
+    snap_env: f32 = 1.0
+    snap_decay: f32 = 0.992
+    gate_frames: u32 = 0u32
+    gate_rel: f32 = 0.998
+    gate_env: f32 = 1.0
+    // 6-partial metallic cymbal/hat oscillators
+    ph_m: [f32; 6] = [0.0; 6]
+    rng_l: u64 = 12345u64
+    rng_r: u64 = 67891u64
+    flt_l: audio.CytomicSvf = audio.CytomicSvf {}
+    flt_r: audio.CytomicSvf = audio.CytomicSvf {}
+    flt2: audio.CytomicSvf = audio.CytomicSvf {}
+}
+
+pub const SYNTH_DRUM_VOICES: u64 = 14
+
+pub struct SynthDrums {
+    voices: Vec<DrumHit>
+    rr: u64 = 0
+}
+
+pub fn SynthDrums.new() -> SynthDrums {
+    SynthDrums { voices: Vec.filled(SYNTH_DRUM_VOICES, DrumHit {}) }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn SynthDrums.reset(mut d: SynthDrums) {
+    for i in 0..SYNTH_DRUM_VOICES { d.voices[i].active = false }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn SynthDrums.trigger(mut d: SynthDrums, kind: DrumKind, vel: f32, pan: f32, pitch_scale: f32, bright: f32) {
+    let choke: u8 = match kind {
+        .Kick => 1u8
+        .ClosedHat | .OpenHat => 2u8
+        _ => 0u8
+    }
+    if choke != 0u8 {
+        for i in 0..SYNTH_DRUM_VOICES {
+            if d.voices[i].active && d.voices[i].choke_group == choke {
+                d.voices[i].choking = true
+            }
+        }
+    }
+    // Pick free voice or oldest active
+    let slot: u64 = 0
+    let best_age: u32 = 0u32
+    for i in 0..SYNTH_DRUM_VOICES {
+        if !d.voices[i].active { slot = i; break }
+        if d.voices[i].age >= best_age { best_age = d.voices[i].age; slot = i }
+    }
+    d.rr += 1
+    let s_l = audio.hash_event_seed(0x57AF_D001u64, d.rr.to_u32(), slot.to_u32())
+    let s_r = audio.hash_event_seed(0x57AF_D002u64, d.rr.to_u32(), (slot + 17).to_u32())
+    let micro = 1.0 + audio.rng_bipolar(mut s_l) * 0.012
+    let p_sc = audio.clamp_f32(pitch_scale, 0.5, 2.0) * (if kind == .Kick { 1.0 } else { micro })
+    let br = audio.clamp_f32(bright, 0.0, 1.0)
+    let v = audio.clamp_f32(vel, 0.05, 1.3)
+    let (pl, pr) = audio.equal_power_pan(audio.clamp_f32(pan, -0.9, 0.9))
+
+    let h = DrumHit {
+        active: true, kind, choke_group: choke, vel: v, pan_l: pl, pan_r: pr,
+        rng_l: s_l, rng_r: s_r,
+    }
+    match kind {
+        .Kick => {
+            // Punchy 80s synthwave sub kick: fast 225 -> 48 Hz sweep + crisp 2.8 kHz beater click
+            h.freq = 228.0 * p_sc
+            h.freq_end = 48.0 * p_sc
+            h.pitch_decay = audio.fast_exp(-1.0 / (0.015 * audio.SR_F32))
+            h.amp_decay = audio.fast_exp(-1.0 / (0.095 * audio.SR_F32))
+            h.snap_decay = audio.fast_exp(-1.0 / (0.0042 * audio.SR_F32))
+            h.flt_l = audio.CytomicSvf.new(2800.0 + 1300.0 * br, 1.05)
+            h.rev_send = 0.0
+            h.max_frames = 18000u32
+        }
+        .Snare => {
+            // Iconic 80s Gated-Reverb Synthwave Snare!
+            // Tuned shell body + crisp wire crack + wide bright stereo gated noise plate!
+            h.freq = 250.0 * p_sc
+            h.freq_end = 168.0 * p_sc
+            h.pitch_decay = audio.fast_exp(-1.0 / (0.013 * audio.SR_F32))
+            h.amp_decay = audio.fast_exp(-1.0 / (0.064 * audio.SR_F32))
+            h.snap_decay = audio.fast_exp(-1.0 / (0.022 * audio.SR_F32))
+            h.gate_frames = (0.145 * audio.SR_F32).to_u32()
+            h.gate_rel = audio.fast_exp(-1.0 / (0.025 * audio.SR_F32))
+            h.flt_l = audio.CytomicSvf.new(2050.0 + 1500.0 * br, 0.68)
+            h.flt_r = audio.CytomicSvf.new(2550.0 + 1600.0 * br, 0.68)
+            h.flt2 = audio.CytomicSvf.new(4400.0 + 1800.0 * br, 0.80)
+            h.rev_send = 0.42
+            h.max_frames = 18500u32
+        }
+        .GhostSnare => {
+            h.freq = 230.0 * p_sc
+            h.freq_end = 175.0 * p_sc
+            h.pitch_decay = audio.fast_exp(-1.0 / (0.012 * audio.SR_F32))
+            h.amp_decay = audio.fast_exp(-1.0 / (0.035 * audio.SR_F32))
+            h.snap_decay = audio.fast_exp(-1.0 / (0.018 * audio.SR_F32))
+            h.flt_l = audio.CytomicSvf.new(2200.0, 0.9)
+            h.flt_r = audio.CytomicSvf.new(2350.0, 0.9)
+            h.rev_send = 0.16
+            h.max_frames = 8000u32
+        }
+        .Clap => {
+            // Classic 80s 4-burst stereo synthwave handclap
+            h.amp_decay = audio.fast_exp(-1.0 / (0.088 * audio.SR_F32))
+            h.flt_l = audio.CytomicSvf.new(1380.0 + 600.0 * br, 1.55)
+            h.flt_r = audio.CytomicSvf.new(1520.0 + 600.0 * br, 1.55)
+            h.rev_send = 0.34
+            h.max_frames = 16000u32
+        }
+        .ClosedHat => {
+            // Crisp 6-partial metallic hat (no harsh white hiss)
+            h.amp_decay = audio.fast_exp(-1.0 / ((0.022 + 0.014 * br) * audio.SR_F32))
+            h.flt_l = audio.CytomicSvf.new(7200.0 + 1800.0 * br, 0.85)
+            h.flt2 = audio.CytomicSvf.new(10500.0, 1.2)
+            h.rev_send = 0.06
+            h.max_frames = 7000u32
+        }
+        .OpenHat => {
+            h.amp_decay = audio.fast_exp(-1.0 / (0.165 * audio.SR_F32))
+            h.flt_l = audio.CytomicSvf.new(6600.0 + 1600.0 * br, 0.85)
+            h.flt2 = audio.CytomicSvf.new(9800.0, 1.15)
+            h.rev_send = 0.18
+            h.max_frames = 28000u32
+        }
+        .TomHi => {
+            h.freq = 275.0 * p_sc
+            h.freq_end = 138.0 * p_sc
+            h.pitch_decay = audio.fast_exp(-1.0 / (0.042 * audio.SR_F32))
+            h.amp_decay = audio.fast_exp(-1.0 / (0.125 * audio.SR_F32))
+            h.snap_decay = audio.fast_exp(-1.0 / (0.008 * audio.SR_F32))
+            h.flt_l = audio.CytomicSvf.new(1800.0, 0.9)
+            h.rev_send = 0.32
+            h.max_frames = 22000u32
+        }
+        .TomMid => {
+            h.freq = 195.0 * p_sc
+            h.freq_end = 96.0 * p_sc
+            h.pitch_decay = audio.fast_exp(-1.0 / (0.052 * audio.SR_F32))
+            h.amp_decay = audio.fast_exp(-1.0 / (0.155 * audio.SR_F32))
+            h.snap_decay = audio.fast_exp(-1.0 / (0.009 * audio.SR_F32))
+            h.flt_l = audio.CytomicSvf.new(1400.0, 0.9)
+            h.rev_send = 0.34
+            h.max_frames = 26000u32
+        }
+        .TomLow => {
+            h.freq = 135.0 * p_sc
+            h.freq_end = 64.0 * p_sc
+            h.pitch_decay = audio.fast_exp(-1.0 / (0.064 * audio.SR_F32))
+            h.amp_decay = audio.fast_exp(-1.0 / (0.195 * audio.SR_F32))
+            h.snap_decay = audio.fast_exp(-1.0 / (0.010 * audio.SR_F32))
+            h.flt_l = audio.CytomicSvf.new(1050.0, 0.9)
+            h.rev_send = 0.34
+            h.max_frames = 32000u32
+        }
+        .Crash => {
+            // Silky metallic FM shimmer crash (not raw static!)
+            h.amp_decay = audio.fast_exp(-1.0 / (0.520 * audio.SR_F32))
+            h.flt_l = audio.CytomicSvf.new(5400.0 + 1600.0 * br, 0.80)
+            h.flt_r = audio.CytomicSvf.new(5800.0 + 1600.0 * br, 0.80)
+            h.flt2 = audio.CytomicSvf.new(8600.0, 0.95)
+            h.rev_send = 0.42
+            h.max_frames = 78000u32
+        }
+    }
+    d.voices[slot] = h
+}
+
+/// 6-partial inharmonic TR-808 style metallic square cluster for crisp hats & crashes.
+@inline
+@budget(max_heap_allocs: 0)
+priv fn metallic_cluster(mut ph: [f32; 6], scale: f32) -> f32 {
+    let freqs: [f32; 6] = [205.3, 304.4, 369.6, 522.7, 540.0, 800.0]
+    let sum: f32 = 0.0
+    for k in 0..6 {
+        let dt = (freqs[k] * scale) / audio.SR_F32
+        let p = ph[k]
+        ph[k] = audio.wrap01(p + dt)
+        sum += if p < 0.5 { 1.0 } else { -1.0 }
+    }
+    sum * 0.16667
+}
+
+/// Steps all active synthwave drums for one frame: returns `(dry_l, dry_r, rev_l, rev_r)`.
+@budget(max_heap_allocs: 0)
+pub fn SynthDrums.step(mut d: SynthDrums) -> (f32, f32, f32, f32) {
+    let dl: f32 = 0.0
+    let dr: f32 = 0.0
+    let rl: f32 = 0.0
+    let rr: f32 = 0.0
+    for i in 0..SYNTH_DRUM_VOICES {
+        if !d.voices[i].active { continue }
+        let v = d.voices[i]
+        v.age += 1u32
+        if v.age >= v.max_frames {
+            v.active = false
+            d.voices[i] = v
+            continue
+        }
+        if v.choking {
+            v.choke_gain -= 1.0 / 110.0
+            if v.choke_gain <= 0.0 {
+                v.active = false
+                d.voices[i] = v
+                continue
+            }
+        }
+        let sl: f32 = 0.0
+        let sr: f32 = 0.0
+        match v.kind {
+            .Kick => {
+                let f = v.freq_end + (v.freq - v.freq_end) * v.pitch_env
+                v.pitch_env = audio.denorm_guard(v.pitch_env * v.pitch_decay)
+                let att = audio.clamp_f32(v.age.to_f32() * (1.0 / 16.0), 0.0, 1.0)
+                v.phase = audio.wrap01(v.phase + f / audio.SR_F32)
+                let body = audio.fast_sin01(v.phase) + 0.16 * audio.fast_sin01(audio.wrap01(v.phase * 2.0))
+                let click_n = audio.rng_bipolar(mut v.rng_l)
+                let click = v.flt_l.step(audio.SvfMode.BandPass, click_n) * v.snap_env * 0.72
+                v.snap_env = audio.denorm_guard(v.snap_env * v.snap_decay)
+                let raw = audio.tanh7((body * v.amp_env + click) * 1.48) * 0.66 * att
+                v.amp_env = audio.denorm_guard(v.amp_env * v.amp_decay)
+                sl = raw
+                sr = raw
+            }
+            .Snare => {
+                // 1. Punchy tuned shell body
+                let f = v.freq_end + (v.freq - v.freq_end) * v.pitch_env
+                v.pitch_env = audio.denorm_guard(v.pitch_env * v.pitch_decay)
+                v.phase = audio.wrap01(v.phase + f / audio.SR_F32)
+                v.phase2 = audio.wrap01(v.phase2 + (f * 1.62) / audio.SR_F32)
+                let shell = (audio.fast_sin01(v.phase) * 0.85 + audio.fast_sin01(v.phase2) * 0.25) * v.amp_env
+                v.amp_env = audio.denorm_guard(v.amp_env * v.amp_decay)
+                // 2. Crisp snare wire crack
+                let nl = audio.rng_bipolar(mut v.rng_l)
+                let nr = audio.rng_bipolar(mut v.rng_r)
+                let crack = v.flt2.step(audio.SvfMode.BandPass, 0.5 * (nl + nr)) * v.snap_env * 1.15
+                v.snap_env = audio.denorm_guard(v.snap_env * v.snap_decay)
+                // 3. Wide stereo 80s gated-reverb tail (stays open ~145 ms, then gates tightly!)
+                if v.age > v.gate_frames {
+                    v.gate_env = audio.denorm_guard(v.gate_env * v.gate_rel)
+                }
+                let gate_att = audio.clamp_f32(v.age.to_f32() * (1.0 / 88.0), 0.0, 1.0)
+                let g_l = v.flt_l.step(audio.SvfMode.BandPass, nl) * v.gate_env * gate_att * 0.68
+                let g_r = v.flt_r.step(audio.SvfMode.BandPass, nr) * v.gate_env * gate_att * 0.68
+                let att = audio.clamp_f32(v.age.to_f32() * (1.0 / 16.0), 0.0, 1.0)
+                sl = audio.tanh7((shell * 0.66 + crack + g_l) * 1.28) * 0.78 * att
+                sr = audio.tanh7((shell * 0.66 + crack + g_r) * 1.28) * 0.78 * att
+            }
+            .GhostSnare => {
+                let f = v.freq_end + (v.freq - v.freq_end) * v.pitch_env
+                v.pitch_env = audio.denorm_guard(v.pitch_env * v.pitch_decay)
+                v.phase = audio.wrap01(v.phase + f / audio.SR_F32)
+                let nl = audio.rng_bipolar(mut v.rng_l)
+                let nr = audio.rng_bipolar(mut v.rng_r)
+                let body = audio.fast_sin01(v.phase) * v.amp_env * 0.45
+                v.amp_env = audio.denorm_guard(v.amp_env * v.amp_decay)
+                let wl = v.flt_l.step(audio.SvfMode.BandPass, nl) * v.snap_env * 0.52
+                let wr = v.flt_r.step(audio.SvfMode.BandPass, nr) * v.snap_env * 0.52
+                v.snap_env = audio.denorm_guard(v.snap_env * v.snap_decay)
+                sl = (body + wl) * 0.55
+                sr = (body + wr) * 0.55
+            }
+            .Clap => {
+                // 4 staggered micro-bursts (~11 ms apart) + stereo bandpass tail
+                let a = v.age
+                let burst: f32 = if a < 360u32 { 0.95 }
+                    else if a >= 500u32 && a < 860u32 { 0.85 }
+                    else if a >= 1020u32 && a < 1380u32 { 0.92 }
+                    else if a >= 1540u32 { v.amp_env }
+                    else { 0.25 }
+                if a >= 1540u32 { v.amp_env = audio.denorm_guard(v.amp_env * v.amp_decay) }
+                let nl = audio.rng_bipolar(mut v.rng_l)
+                let nr = audio.rng_bipolar(mut v.rng_r)
+                sl = v.flt_l.step(audio.SvfMode.BandPass, nl) * burst * 0.65
+                sr = v.flt_r.step(audio.SvfMode.BandPass, nr) * burst * 0.65
+            }
+            .ClosedHat | .OpenHat => {
+                let metal = metallic_cluster(mut v.ph_m, 1.0)
+                let air = audio.rng_bipolar(mut v.rng_l) * 0.30
+                let src = metal * 0.78 + air
+                let hp = v.flt_l.step(audio.SvfMode.HighPass, src)
+                let bp = v.flt2.step(audio.SvfMode.BandPass, hp)
+                let att = audio.clamp_f32(v.age.to_f32() * (1.0 / 20.0), 0.0, 1.0)
+                let out = (hp * 0.62 + bp * 0.85) * v.amp_env * att * 0.58
+                v.amp_env = audio.denorm_guard(v.amp_env * v.amp_decay)
+                sl = out
+                sr = out
+            }
+            .TomHi | .TomMid | .TomLow => {
+                let f = v.freq_end + (v.freq - v.freq_end) * v.pitch_env
+                v.pitch_env = audio.denorm_guard(v.pitch_env * v.pitch_decay)
+                v.phase = audio.wrap01(v.phase + f / audio.SR_F32)
+                v.phase2 = audio.wrap01(v.phase2 + (f * 1.48) / audio.SR_F32)
+                let head = audio.fast_sin01(v.phase) + 0.22 * audio.fast_sin01(v.phase2) * v.pitch_env
+                let stick = v.flt_l.step(audio.SvfMode.BandPass, audio.rng_bipolar(mut v.rng_l)) * v.snap_env * 0.35
+                v.snap_env = audio.denorm_guard(v.snap_env * v.snap_decay)
+                let att = audio.clamp_f32(v.age.to_f32() * (1.0 / 24.0), 0.0, 1.0)
+                let out = audio.tanh7((head * v.amp_env + stick) * 1.32) * 0.64 * att
+                v.amp_env = audio.denorm_guard(v.amp_env * v.amp_decay)
+                sl = out
+                sr = out
+            }
+            .Crash => {
+                let m = metallic_cluster(mut v.ph_m, 1.13)
+                let nl = audio.rng_bipolar(mut v.rng_l)
+                let nr = audio.rng_bipolar(mut v.rng_r)
+                let att = audio.clamp_f32(v.age.to_f32() * (1.0 / 260.0), 0.0, 1.0)
+                let fl = v.flt_l.step(audio.SvfMode.HighPass, m * 0.62 + nl * 0.38)
+                let fr = v.flt_r.step(audio.SvfMode.HighPass, m * 0.62 + nr * 0.38)
+                let sh = v.flt2.step(audio.SvfMode.BandPass, 0.5 * (fl + fr)) * 0.48
+                let e = v.amp_env * att * 0.42
+                v.amp_env = audio.denorm_guard(v.amp_env * v.amp_decay)
+                sl = (fl * 0.74 + sh) * e
+                sr = (fr * 0.74 - sh * 0.85) * e
+            }
+        }
+        let g = v.vel * v.choke_gain
+        let ol = sl * v.pan_l * g
+        let or_s = sr * v.pan_r * g
+        dl += ol
+        dr += or_s
+        if v.rev_send > 0.0 {
+            rl += ol * v.rev_send
+            rr += or_s * v.rev_send
+        }
+        d.voices[i] = v
+    }
+    (dl, dr, rl, rr)
+}
+
+// =============================================================================
+// Sparkling Stereo Synthwave Arpeggiator / Pluck Bank (Zero-Alloc)
+// =============================================================================
+
+@derive(Copy)
+priv struct ArpVoice {
+    active: bool = false
+    age: u32 = 0u32
+    max_frames: u32 = 0u32
+    dt1: f32 = 0.01
+    dt2: f32 = 0.01
+    ph1: f32 = 0.0
+    ph2: f32 = 0.0
+    fm_ph: f32 = 0.0
+    fm_ratio: f32 = 2.0
+    fm_amt: f32 = 0.0
+    pulse_mode: bool = false
+    pw: f32 = 0.35
+    amp_env: f32 = 0.0
+    amp_att: f32 = 0.02
+    amp_dec: f32 = 0.9994
+    flt_env: f32 = 1.0
+    flt_dec: f32 = 0.9990
+    fc_base: f32 = 520.0
+    fc_span: f32 = 3400.0
+    q: f32 = 1.25
+    ctl_rem: u32 = 0u32
+    pan_l: f32 = 0.7
+    pan_r: f32 = 0.7
+    gain: f32 = 0.1
+    svf: audio.CytomicSvf = audio.CytomicSvf {}
+}
+
+pub const ARP_VOICES: u64 = 10
+
+pub struct ArpSynth {
+    voices: Vec<ArpVoice>
+}
+
+pub fn ArpSynth.new() -> ArpSynth {
+    ArpSynth { voices: Vec.filled(ARP_VOICES, ArpVoice {}) }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ArpSynth.reset(mut a: ArpSynth) {
+    for i in 0..ARP_VOICES { a.voices[i].active = false }
+}
+
+/// Triggers a resonant analog-pluck or FM-bell arpeggio note.
+@budget(max_heap_allocs: 0)
+pub fn ArpSynth.trigger(
+    mut a: ArpSynth,
+    freq_hz: f32,
+    gain: f32,
+    pan: f32,
+    decay_ms: f32,
+    fc_base: f32,
+    fc_span: f32,
+    q: f32,
+    pulse_mode: bool,
+    fm_bell: f32,
+) {
+    let slot: u64 = 0
+    let best_age: u32 = 0u32
+    for i in 0..ARP_VOICES {
+        if !a.voices[i].active { slot = i; break }
+        if a.voices[i].age >= best_age { best_age = a.voices[i].age; slot = i }
+    }
+    let f = audio.clamp_f32(freq_hz, 40.0, 8000.0)
+    let dt1 = f / audio.SR_F32
+    let dt2 = (f * 1.0042) / audio.SR_F32
+    let dec_s = audio.clamp_f32(decay_ms * 0.001, 0.03, 1.4)
+    let (pl, pr) = audio.equal_power_pan(audio.clamp_f32(pan, -0.88, 0.88))
+    let svf = audio.CytomicSvf.new(audio.clamp_f32(fc_base + fc_span, 180.0, 14000.0), q)
+    a.voices[slot] = ArpVoice {
+        active: true, age: 0u32, max_frames: (dec_s * 3.8 * audio.SR_F32).to_u32() + 512u32,
+        dt1, dt2, ph1: 0.0, ph2: 0.27, fm_ph: 0.0, fm_ratio: 3.0, fm_amt: fm_bell,
+        pulse_mode, pw: 0.34,
+        amp_env: 0.0, amp_att: 1.0 / (0.0025 * audio.SR_F32),
+        amp_dec: audio.fast_exp(-1.0 / (dec_s * audio.SR_F32)),
+        flt_env: 1.0, flt_dec: audio.fast_exp(-1.0 / (dec_s * 0.55 * audio.SR_F32)),
+        fc_base, fc_span, q, ctl_rem: 0u32,
+        pan_l: pl, pan_r: pr, gain: audio.clamp_f32(gain, 0.0, 0.6), svf,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ArpSynth.step(mut a: ArpSynth) -> (f32, f32) {
+    let l: f32 = 0.0
+    let r: f32 = 0.0
+    for i in 0..ARP_VOICES {
+        if !a.voices[i].active { continue }
+        let v = a.voices[i]
+        v.age += 1u32
+        if v.age >= v.max_frames {
+            v.active = false
+            a.voices[i] = v
+            continue
+        }
+        if v.ctl_rem == 0u32 {
+            let fc = audio.clamp_f32(v.fc_base + v.fc_span * v.flt_env, 140.0, 14500.0)
+            v.svf.set_params(fc, v.q)
+            v.svf.flush_denorm()
+            v.ctl_rem = 32u32
+        } else {
+            v.ctl_rem -= 1u32
+        }
+        // Fast attack then exponential decay
+        let env: f32 = if v.age < 120u32 {
+            v.amp_env = audio.clamp_f32(v.amp_env + v.amp_att, 0.0, 1.0)
+            v.amp_env
+        } else {
+            v.amp_env = audio.denorm_guard(v.amp_env * v.amp_dec)
+            v.amp_env
+        }
+        v.flt_env = audio.denorm_guard(v.flt_env * v.flt_dec)
+        let t1 = v.ph1
+        let t2 = v.ph2
+        v.ph1 = audio.wrap01(t1 + v.dt1)
+        v.ph2 = audio.wrap01(t2 + v.dt2)
+        let o1: f32 = if v.pulse_mode {
+            let w = v.pw
+            let n = if t1 < w { 1.0 } else { -1.0 }
+            let u = if t1 < w { t1 - w + 1.0 } else { t1 - w }
+            n + audio.poly_blep(t1, v.dt1) - audio.poly_blep(u, v.dt1) - (2.0 * w - 1.0)
+        } else {
+            (2.0 * t1 - 1.0) - audio.poly_blep(t1, v.dt1)
+        }
+        let o2 = (2.0 * t2 - 1.0) - audio.poly_blep(t2, v.dt2)
+        let raw = 0.56 * o1 + 0.44 * o2
+        let flt = v.svf.step(audio.SvfMode.LowPass, raw)
+        let bell: f32 = if v.fm_amt > 0.005 {
+            v.fm_ph = audio.wrap01(v.fm_ph + v.dt1 * v.fm_ratio)
+            audio.fast_sin01(audio.wrap01(t1 + v.fm_amt * v.flt_env * audio.fast_sin01(v.fm_ph))) * 0.48
+        } else {
+            0.0
+        }
+        let out = (flt + bell) * env * v.gain
+        l += out * v.pan_l
+        r += out * v.pan_r
+        a.voices[i] = v
+    }
+    (l, r)
+}
+
+// =============================================================================
+// Sculpted Stereo SFX Engine + Short Stereo SFX Space (Zero-Alloc)
+// =============================================================================
+
+@derive(Copy, Eq)
+pub enum SfxWave { Sine, Tri, Saw, Pulse, Noise }
+
+@derive(Copy, Eq)
+pub enum SfxFilter { Bypass, LowPass, BandPass, HighPass }
+
+@derive(Copy)
+pub struct SfxVoice {
+    active: bool = false
+    delay: u32 = 0u32
+    age: u32 = 0u32
+    length: u32 = 1u32
+    att_frames: u32 = 48u32
+    wave: SfxWave = .Sine
+    flt_mode: SfxFilter = .LowPass
+    phase: f32 = 0.0
+    fm_phase: f32 = 0.0
+    freq: f32 = 440.0
+    freq_end: f32 = 440.0
+    pitch_env: f32 = 1.0
+    pitch_decay: f32 = 0.998
+    fm_ratio: f32 = 2.0
+    fm_index: f32 = 0.0
+    noise_mix: f32 = 0.0
+    crackle: f32 = 0.0
+    drive: f32 = 1.0
+    fc_start: f32 = 2400.0
+    fc_end: f32 = 600.0
+    q: f32 = 0.9
+    ctl_rem: u32 = 0u32
+    exp_decay: f32 = 0.9995
+    env: f32 = 1.0
+    is_riser: bool = false
+    pan_l: f32 = 0.7
+    pan_r: f32 = 0.7
+    gain: f32 = 0.1
+    rev_send: f32 = 0.12
+    rng: u64 = 997u64
+    svf: audio.CytomicSvf = audio.CytomicSvf {}
+}
+
+pub const SFX_VOICES_MAX: u64 = 40
+
+pub struct SfxSynth {
+    voices: Vec<SfxVoice>
+    seed: u64 = 0x57AF_5F01u64
+}
+
+pub fn SfxSynth.new() -> SfxSynth {
+    SfxSynth { voices: Vec.filled(SFX_VOICES_MAX, SfxVoice {}) }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn SfxSynth.spawn(mut s: SfxSynth, v_in: SfxVoice) {
+    let slot: u64 = 0
+    let best_age: u32 = 0u32
+    for i in 0..SFX_VOICES_MAX {
+        if !s.voices[i].active { slot = i; break }
+        if s.voices[i].age >= best_age { best_age = s.voices[i].age; slot = i }
+    }
+    let v = v_in
+    v.active = true
+    s.seed = audio.hash_event_seed(s.seed, slot.to_u32(), v.length)
+    v.rng = s.seed
+    v.svf = audio.CytomicSvf.new(audio.clamp_f32(v.fc_start, 45.0, 16000.0), audio.clamp_f32(v.q, 0.5, 8.0))
+    s.voices[slot] = v
+}
+
+/// Convenience helper for spawning a sculpted SFX layer with millisecond timings.
+@budget(max_heap_allocs: 0)
+pub fn SfxSynth.layer(
+    mut s: SfxSynth,
+    wave: SfxWave,
+    flt_mode: SfxFilter,
+    f_start: f32,
+    f_end: f32,
+    pitch_ms: f32,
+    fc_start: f32,
+    fc_end: f32,
+    q: f32,
+    gain: f32,
+    pan: f32,
+    dur_ms: f32,
+    att_ms: f32,
+    delay_ms: f32,
+    fm_ratio: f32,
+    fm_index: f32,
+    noise_mix: f32,
+    drive: f32,
+    rev_send: f32,
+    is_riser: bool = false,
+) {
+    let (pl, pr) = audio.equal_power_pan(audio.clamp_f32(pan, -0.92, 0.92))
+    let len = std.num.max(64u32, (dur_ms * 0.001 * audio.SR_F32).to_u32())
+    let att = std.num.max(24u32, (att_ms * 0.001 * audio.SR_F32).to_u32())
+    let dly = (audio.clamp_f32(delay_ms, 0.0, 2500.0) * 0.001 * audio.SR_F32).to_u32()
+    let p_tau = audio.clamp_f32(pitch_ms * 0.001, 0.003, 2.0)
+    let e_tau = audio.clamp_f32(dur_ms * 0.00038, 0.005, 1.5)
+    s.spawn(SfxVoice {
+        delay: dly, length: len, att_frames: att, wave, flt_mode,
+        freq: audio.clamp_f32(f_start, 18.0, 16000.0),
+        freq_end: audio.clamp_f32(f_end, 18.0, 16000.0),
+        pitch_env: 1.0, pitch_decay: audio.fast_exp(-1.0 / (p_tau * audio.SR_F32)),
+        fm_ratio, fm_index, noise_mix: audio.clamp_f32(noise_mix, 0.0, 1.0),
+        drive: audio.clamp_f32(drive, 0.5, 4.0),
+        fc_start, fc_end, q, exp_decay: audio.fast_exp(-1.0 / (e_tau * audio.SR_F32)),
+        env: 1.0, is_riser, pan_l: pl, pan_r: pr, gain, rev_send,
+    })
+}
+
+/// Steps all SFX voices: returns `(dry_l, dry_r, space_l, space_r)`.
+@budget(max_heap_allocs: 0)
+pub fn SfxSynth.step(mut s: SfxSynth) -> (f32, f32, f32, f32) {
+    let dl: f32 = 0.0
+    let dr: f32 = 0.0
+    let sl: f32 = 0.0
+    let sr: f32 = 0.0
+    for i in 0..SFX_VOICES_MAX {
+        if !s.voices[i].active { continue }
+        let v = s.voices[i]
+        if v.delay > 0u32 {
+            v.delay -= 1u32
+            s.voices[i] = v
+            continue
+        }
+        v.age += 1u32
+        if v.age >= v.length {
+            v.active = false
+            s.voices[i] = v
+            continue
+        }
+        let u = v.age.to_f32() / v.length.to_f32()
+        let rem = 1.0 - u
+        if v.ctl_rem == 0u32 && v.flt_mode != .Bypass {
+            let curve = if v.is_riser { u * u } else { 1.0 - rem * rem }
+            let fc = audio.clamp_f32(v.fc_start + (v.fc_end - v.fc_start) * curve, 45.0, 16500.0)
+            v.svf.set_params(fc, v.q)
+            v.svf.flush_denorm()
+            v.ctl_rem = 32u32
+        } else if v.ctl_rem > 0u32 {
+            v.ctl_rem -= 1u32
+        }
+
+        let hz: f32 = if v.is_riser {
+            v.freq + (v.freq_end - v.freq) * u * u
+        } else {
+            v.freq_end + (v.freq - v.freq_end) * v.pitch_env
+        }
+        v.pitch_env = audio.denorm_guard(v.pitch_env * v.pitch_decay)
+        let dt = audio.clamp_f32(hz / audio.SR_F32, 0.0001, 0.45)
+        let t = v.phase
+        v.phase = audio.wrap01(t + dt)
+
+        let osc: f32 = match v.wave {
+            .Sine => {
+                if v.fm_index > 0.005 {
+                    v.fm_phase = audio.wrap01(v.fm_phase + dt * v.fm_ratio)
+                    audio.fast_sin01(audio.wrap01(t + v.fm_index * rem * audio.fast_sin01(v.fm_phase)))
+                } else {
+                    audio.fast_sin01(t)
+                }
+            }
+            .Tri => {
+                if t < 0.25 { 4.0 * t } else if t < 0.75 { 2.0 - 4.0 * t } else { 4.0 * t - 4.0 }
+            }
+            .Saw => (2.0 * t - 1.0) - audio.poly_blep(t, dt)
+            .Pulse => {
+                let w: f32 = 0.36
+                let n = if t < w { 1.0 } else { -1.0 }
+                let t2 = if t < w { t - w + 1.0 } else { t - w }
+                n + audio.poly_blep(t, dt) - audio.poly_blep(t2, dt) - (2.0 * w - 1.0)
+            }
+            .Noise => audio.rng_bipolar(mut v.rng)
+        }
+        let src: f32 = if v.wave != .Noise && v.noise_mix > 0.005 {
+            let n = audio.rng_bipolar(mut v.rng)
+            osc * (1.0 - v.noise_mix) + n * v.noise_mix
+        } else {
+            osc
+        }
+        let flt: f32 = match v.flt_mode {
+            .Bypass => src
+            .LowPass => v.svf.step(audio.SvfMode.LowPass, src)
+            .BandPass => v.svf.step(audio.SvfMode.BandPass, src)
+            .HighPass => v.svf.step(audio.SvfMode.HighPass, src)
+        }
+        let driven: f32 = if v.drive > 1.05 { audio.tanh7(flt * v.drive) / audio.tanh7(v.drive) } else { flt }
+        let env: f32 = if v.is_riser {
+            let fade_out = audio.clamp_f32(rem * 18.0, 0.0, 1.0)
+            u * u * fade_out
+        } else {
+            let att = audio.clamp_f32(v.age.to_f32() / v.att_frames.to_f32(), 0.0, 1.0)
+            let tail = audio.clamp_f32(rem * 8.0, 0.0, 1.0)
+            let e = v.env * att * tail
+            v.env = audio.denorm_guard(v.env * v.exp_decay)
+            e
+        }
+        let x = driven * env * v.gain
+        let ol = x * v.pan_l
+        let or_s = x * v.pan_r
+        dl += ol
+        dr += or_s
+        if v.rev_send > 0.0 {
+            sl += ol * v.rev_send
+            sr += or_s * v.rev_send
+        }
+        s.voices[i] = v
+    }
+    (dl, dr, sl, sr)
+}
+
+// =============================================================================
+// Lightweight Stereo Short Space for SFX (Crisp 3D Depth, Zero Mud)
+// =============================================================================
+
+priv const SFX_SPACE_CAP: u64 = 4096
+priv const SFX_SPACE_MASK: u64 = 4095
+
+pub struct SfxSpace {
+    buf_l: Vec<f32>
+    buf_r: Vec<f32>
+    head: u64 = 0
+    lp_l: f32 = 0.0
+    lp_r: f32 = 0.0
+}
+
+pub fn SfxSpace.new() -> SfxSpace {
+    SfxSpace {
+        buf_l: Vec.filled(SFX_SPACE_CAP, 0.0)
+        buf_r: Vec.filled(SFX_SPACE_CAP, 0.0)
+    }
+}
+
+/// 4-tap decorrelated stereo early-reflection micro-space (~12..46 ms, gentle dark damping).
+@budget(max_heap_allocs: 0)
+pub fn SfxSpace.step(mut sp: SfxSpace, l: f32, r: f32) -> (f32, f32) {
+    let h = sp.head
+    let w = h & SFX_SPACE_MASK
+    let fl = sp.lp_l + 0.34 * (l - sp.lp_l)
+    let fr = sp.lp_r + 0.34 * (r - sp.lp_r)
+    sp.lp_l = audio.denorm_guard(fl)
+    sp.lp_r = audio.denorm_guard(fr)
+
+    // Cross-tapped short early reflections with gentle feedback for natural room bloom
+    let t1_l = sp.buf_r[(h + SFX_SPACE_CAP - 587) & SFX_SPACE_MASK]
+    let t2_l = sp.buf_l[(h + SFX_SPACE_CAP - 1123) & SFX_SPACE_MASK]
+    let t3_l = sp.buf_r[(h + SFX_SPACE_CAP - 1789) & SFX_SPACE_MASK]
+    let t4_l = sp.buf_l[(h + SFX_SPACE_CAP - 2371) & SFX_SPACE_MASK]
+
+    let t1_r = sp.buf_l[(h + SFX_SPACE_CAP - 641) & SFX_SPACE_MASK]
+    let t2_r = sp.buf_r[(h + SFX_SPACE_CAP - 1217) & SFX_SPACE_MASK]
+    let t3_r = sp.buf_l[(h + SFX_SPACE_CAP - 1877) & SFX_SPACE_MASK]
+    let t4_r = sp.buf_r[(h + SFX_SPACE_CAP - 2473) & SFX_SPACE_MASK]
+
+    let out_l = 0.42 * t1_l - 0.31 * t2_l + 0.22 * t3_l - 0.14 * t4_l
+    let out_r = 0.42 * t1_r - 0.31 * t2_r + 0.22 * t3_r - 0.14 * t4_r
+
+    sp.buf_l[w] = audio.denorm_guard(fl + out_r * 0.26)
+    sp.buf_r[w] = audio.denorm_guard(fr + out_l * 0.26)
+    sp.head = h + 1
+    (out_l, out_r)
+}

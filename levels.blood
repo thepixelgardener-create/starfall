@@ -1,0 +1,597 @@
+/// The level design: three named sectors, each a script of waves with lulls between them, then a
+/// boss that fights in three phases. Later loops through the three remix the scripts.
+///
+/// A sector lasts `SECTOR_STEPS` steps of `sector_step`, laid out as waves. Each wave is a pattern,
+/// how long it runs, and which way it leans. Foes keep the number of the wave that sent them, so a
+/// wave whose foes are all destroyed, none slipping past, pays a bonus.
+namespace starfall
+
+@derive(Copy, Eq)
+pub enum Pattern { Lull, Patrol, Vee, Wall, Weave, Shower, Swarm, Dive, Battery, Supply, Pincer }
+
+/// One stretch of a sector. `flip` mirrors it left to right.
+@derive(Copy)
+pub struct Wave { pattern: Pattern, steps: u64, flip: bool = false }
+
+/// How a wave went: foes sent, foes that got past, and whether it is settled.
+@derive(Copy)
+pub struct Tally { sent: u64 = 0, lost: u64 = 0, settled: bool = false }
+
+/// A foe that is announced before it comes: marks flash where it will appear, then it spawns at
+/// `at`, a `sector_step`. `dx` replaces its sideways speed when `steer` is set.
+@derive(Copy)
+pub struct Pending {
+    kind: FoeKind, x: i64, y: i64 = 0, at: u64, wave: u64 = 0, loot: bool = false,
+    hold: i64 = 0, stay: u64 = 0, dx: i64 = 0, steer: bool = false,
+}
+
+/// Steps a boss gathers itself before a big attack.
+priv const CHARGE: u64 = 48
+/// Steps of warning before an announced foe comes.
+priv const HERALD: u64 = 42
+priv const SECTOR_NAMES: [str; 3] = ["EMBER REACH", "SHARD BELT", "IRON VEIL"]
+priv const BOSS_NAMES: [str; 3] = ["WARDEN", "LASHER", "BASTION"]
+
+/// Which of the three sectors `sector` is, from 0.
+pub fn sector_kind(sector: u64) -> u64 { (sector - 1) % 3 }
+
+/// How many times the player has been through all three, from 0.
+pub fn sector_loop(sector: u64) -> u64 { (sector - 1) / 3 }
+
+priv fn numeral(n: u64) -> str {
+    match n { 0 => "", 1 => " II", 2 => " III", 3 => " IV", 4 => " V", _ => " ${n + 1}" }
+}
+
+/// The sector's name, with a numeral from the second loop on: "SHARD BELT", "SHARD BELT II".
+pub fn sector_name(sector: u64) -> str {
+    let s = std.num.max(sector, 1)
+    "${SECTOR_NAMES[sector_kind(s)]}${numeral(sector_loop(s))}"
+}
+
+pub fn boss_name(design: u64) -> str { BOSS_NAMES[design % 3].clone() }
+
+pub fn Pattern.name(p: Pattern) -> str {
+    match p {
+        .Lull => "LULL"
+        .Patrol => "PATROL"
+        .Vee => "V FLIGHT"
+        .Wall => "SCOUT WALL"
+        .Weave => "WEAVERS"
+        .Shower => "ROCK SHOWER"
+        .Swarm => "PEBBLE SWARM"
+        .Dive => "DART DIVE"
+        .Battery => "GUN LINE"
+        .Supply => "SUPPLY RUN"
+        .Pincer => "PINCER"
+    }
+}
+
+/// What is happening now, for the HUD: a wave, the warp, the boss on its way, or the boss and its phase.
+pub fn wave_name(w: World) -> str {
+    if w.boss_called {
+        for f in w.foes {
+            if f.kind == .Boss { return "${boss_name(f.design)} ${std.num.max(w.boss_phase, 1)}/3" }
+        }
+        return "BOSS"
+    }
+    if w.warp > 0 { return "WARP" }
+    if w.sector_step >= SECTOR_STEPS { return "INBOUND" }
+    if w.wave_at < w.plan.len() { return w.plan[w.wave_at].pattern.name() }
+    ""
+}
+
+priv fn wave(pattern: Pattern, steps: u64, flip: bool) -> Wave { Wave { pattern, steps, flip } }
+
+/// The authored script for each sector. Every script fills `SECTOR_STEPS` and ends in a lull, so
+/// the sky is clear for the boss.
+pub fn script(kind: u64) -> Vec<Wave> {
+    if kind == 0 {
+        // Ember Reach: scouts and weavers, a gun on the way, then a wall to thread.
+        [wave(.Patrol, 240, false), wave(.Vee, 360, false), wave(.Lull, 90, false), wave(.Weave, 360, false),
+         wave(.Supply, 240, true), wave(.Wall, 480, false), wave(.Lull, 90, false), wave(.Pincer, 420, false),
+         wave(.Patrol, 300, true), wave(.Lull, 120, false)]
+    } else if kind == 1 {
+        // Shard Belt: a swarm to clean up for a prize, rocks across the field, and darts that are seen coming.
+        [wave(.Swarm, 240, false), wave(.Shower, 360, false), wave(.Lull, 90, false), wave(.Dive, 270, false),
+         wave(.Patrol, 300, false), wave(.Supply, 240, false), wave(.Shower, 360, true), wave(.Pincer, 300, false),
+         wave(.Lull, 60, false), wave(.Dive, 270, true), wave(.Lull, 210, false)]
+    } else {
+        // Iron Veil: gunners that hold the line, and everything else at once.
+        [wave(.Battery, 420, false), wave(.Lull, 60, false), wave(.Weave, 300, true), wave(.Dive, 300, false),
+         wave(.Supply, 240, true), wave(.Battery, 420, true), wave(.Wall, 420, false), wave(.Pincer, 300, false),
+         wave(.Lull, 240, false)]
+    }
+}
+
+/// What a wave may turn into on a later loop, so a sector is never quite the same twice.
+priv fn remix(kind: u64, p: Pattern, pick: i64) -> Pattern {
+    let pool: Vec<Pattern> = if kind == 0 { [.Vee, .Wall, .Weave, .Pincer, .Dive] }
+        else if kind == 1 { [.Shower, .Swarm, .Dive, .Vee, .Pincer] }
+        else { [.Battery, .Dive, .Wall, .Weave, .Shower] }
+    match p {
+        .Lull | .Supply => p
+        _ => pool[(pick % pool.len().to_i64()).to_u64()]
+    }
+}
+
+/// Lays out the current sector. The first time through is always the authored script; later loops
+/// swap about half the waves and mirror some at random, from the run's seed.
+pub fn World.lay_out(mut w: World) {
+    let kind = sector_kind(w.sector)
+    let plan = script(kind)
+    if sector_loop(w.sector) > 0 {
+        for wv in mut plan {
+            if w.roll(2) == 0 { wv.pattern = remix(kind, wv.pattern, w.roll(5)) }
+            wv.flip = w.roll(2) == 0
+        }
+    }
+    w.tallies.clear()
+    for _ in 0..plan.len() { w.tallies.push(Tally {}) }
+    w.plan = plan
+    w.wave_at = 0
+    w.queue.clear()
+    w.boss_phase = 0
+    w.charge = 0
+    w.volley = 0
+    w.lane_left = 0
+    w.hits = 0
+}
+
+/// The wave running at this step of the sector, and how far into it. `direct` counts `sector_step`
+/// up first, so the first step of a sector is step 0.
+priv fn wave_now(w: World) -> (u64, u64) {
+    let now = if w.sector_step > 0 { w.sector_step - 1 } else { 0 }
+    let start: u64 = 0
+    for i in 0..w.plan.len() {
+        let end = start + w.plan[i].steps
+        if now < end { return (i, now - start) }
+        start = end
+    }
+    (w.plan.len(), 0)
+}
+
+/// Says `text` now, or after the message on screen if that one is fresh.
+pub fn World.announce(mut w: World, text: str, steps: u64) {
+    if w.notice_left > 30 { w.later = text.clone() } else { w.say(text, steps) }
+}
+
+/// Sends in the next foes, by the sector's script, and then its boss.
+pub fn World.direct(mut w: World) {
+    if w.notice_left == 0 && !w.later.is_empty() {
+        let text = w.later.clone()
+        w.later = ""
+        w.say(text, 70)
+    }
+    if w.warp > 0 { return }
+    w.sector_step += 1
+    w.release()
+    w.settle()
+    if w.boss_called {
+        w.watch_boss()
+        return
+    }
+    if w.sector_step >= SECTOR_STEPS {
+        if w.foes.is_empty() && w.queue.is_empty() {
+            w.boss_called = true
+            w.cue(.Warning, w.width * CELL / 2)
+            w.say("!! ${boss_name(sector_kind(w.sector))} !!", 120)
+            w.spawn(.Boss, (w.width - 25) / 2, 0)
+        }
+        return
+    }
+    let (at, t) = wave_now(w)
+    if at >= w.plan.len() { return }
+    if at != w.wave_at || w.sector_step == 1 {
+        w.wave_at = at
+        let p = w.plan[at].pattern
+        if p != .Lull && p != .Patrol { w.announce(p.name(), 70) }
+    }
+    run_wave(mut w, at, t)
+}
+
+/// Spawns a foe for wave `tag` (0 for none) and returns where it is in the list.
+priv fn World.send(mut w: World, kind: FoeKind, x: i64, y: i64, tag: u64) -> u64 {
+    w.spawn(kind, x, y)
+    let at = w.foes.len() - 1
+    w.foes[at].wave = tag
+    if tag > 0 && tag <= w.tallies.len() { w.tallies[tag - 1].sent += 1 }
+    at
+}
+
+/// Announces a foe now and sends it `HERALD` steps later.
+priv fn World.herald(mut w: World, p: Pending) {
+    let (width, _) = p.kind.size()
+    w.blasts.push(Blast { kind: .Wave, x: (p.x + width / 2) * CELL, y: CELL, size: 4, life: 30 })
+    w.queue.push(Pending { at: w.sector_step + HERALD, ..p })
+}
+
+/// Flashes marks over announced foes and sends those that are due.
+priv fn World.release(mut w: World) {
+    if w.queue.is_empty() { return }
+    let due: Vec<Pending> = []
+    for p in w.queue {
+        if p.at <= w.sector_step { due.push(p); continue }
+        if (p.at - w.sector_step) % 6 == 0 {
+            let (width, _) = p.kind.size()
+            let x = std.num.clamp(p.x + width / 2, 0, w.width - 1) * CELL + CELL / 2
+            w.sparks.push(Spark { x, y: CELL, dx: 0, dy: CELL / 12, char: '!', life: 10 })
+        }
+    }
+    w.queue.retain { p => p.at > w.sector_step }
+    for p in due {
+        let at = w.send(p.kind, p.x, p.y, p.wave)
+        w.foes[at].loot = p.loot
+        w.foes[at].hold = p.hold
+        w.foes[at].stay = p.stay
+        if p.steer { w.foes[at].dx = p.dx }
+        // An announced dart keeps to its mark, unless it was sent to chase.
+        if p.kind == .Dart { w.foes[at].straight = !p.steer }
+    }
+}
+
+/// Pays for waves that are over and were wiped out with nothing slipping past.
+priv fn World.settle(mut w: World) {
+    let (now, _) = wave_now(w)
+    for i in 0..std.num.min(now, w.tallies.len()) {
+        if w.tallies[i].settled { continue }
+        let tag = i + 1
+        let alive = false
+        for f in w.foes { if f.wave == tag { alive = true } }
+        for p in w.queue { if p.wave == tag { alive = true } }
+        if alive { continue }
+        w.tallies[i].settled = true
+        let t = w.tallies[i]
+        let p = w.plan[i].pattern
+        if t.sent < 4 || t.lost > 0 || p == .Lull || p == .Patrol { continue }
+        let points = t.sent * 20 * w.sector
+        w.prizes.push(Prize { x: (w.width / 2 - 2) * CELL, y: (w.height / 3) * CELL, points })
+        w.earn(points)
+        w.cue(.ShieldUp, w.width * CELL / 2)
+        w.announce("PERFECT +$points", 70)
+        // A cleared swarm leaves something behind.
+        if p == .Swarm {
+            w.drops.push(Drop { kind: w.needed(), x: (w.width / 2 - 1) * CELL, y: CELL })
+        }
+    }
+}
+
+/// The pickup the ship is shortest of.
+pub fn World.needed(w: World) -> DropKind {
+    if w.gun < MAX_GUN { .Gun } else if w.shield < MAX_SHIELD { .Shield } else { .Bomb }
+}
+
+/// A column across the sky, `num / den` of the way over, mirrored when `flip`.
+priv fn World.across(w: World, num: i64, den: i64, flip: bool, width: i64) -> i64 {
+    let room = w.width - width
+    let x = room * num / den
+    if flip { room - x } else { x }
+}
+
+/// Steps between foes in a trickle: closer in later sectors and in wider skies.
+priv fn World.pace(w: World, base: u64) -> u64 {
+    let shorter = std.num.min(w.sector * 6, base / 2)
+    std.num.max((base - shorter) * 80 / std.num.max(w.width.to_u64(), 40), 12)
+}
+
+/// One step of wave `at`, `t` steps in.
+priv fn run_wave(mut w: World, at: u64, t: u64) {
+    let wave = w.plan[at]
+    let tag = at + 1
+    let flip = wave.flip
+    let room = w.foes.len() < FOE_LIMIT
+    let looped = sector_loop(w.sector)
+    let ends_soon = t + 120 > wave.steps
+    match wave.pattern {
+        .Lull => {}
+        .Patrol => {
+            // A central target and two wingmen make the first salvo readable.
+            if t == 42 && w.sector == 1 && at == 0 {
+                for side in [-1i64, 0, 1] {
+                    let _ = w.send(.Scout, (w.width - 5) / 2 + side * 8, -side.abs() * 3, tag)
+                }
+                return
+            }
+            if t == 0 || t % w.pace(76) != 0 || !room || ends_soon { return }
+            let x = w.roll(w.width - 6)
+            let pick = w.roll(100)
+            let kind = sector_kind(w.sector)
+            let foe: FoeKind = if kind == 0 {
+                if pick < 60 { .Scout } else if pick < 85 { .Weaver } else { .Gunner }
+            } else if kind == 1 {
+                if pick < 40 { .Rock } else if pick < 85 { .Scout } else { .Dart }
+            } else {
+                if pick < 35 { .Scout } else if pick < 60 { .Weaver } else if pick < 80 { .Gunner } else { .Dart }
+            }
+            let _ = w.send(foe, if foe == .Weaver { std.num.clamp(x, 8, w.width - 13) } else { x }, 0, tag)
+        }
+        .Vee => {
+            let every = 100 - std.num.min(looped * 15, 40)
+            if t % every != 0 || !room || ends_soon { return }
+            let n = t / every
+            let wing: i64 = if w.width < 70 { 1 } else { 2 }
+            let side = (n % 2 == 1) != flip
+            let mid = if looped > 0 { w.roll(w.width - 30) + 12 } else { w.across(1, 4, side, 5) + 2 }
+            let mid = std.num.clamp(mid, 6 * wing, w.width - 5 - 6 * wing)
+            for i in -wing..=wing { let _ = w.send(.Scout, mid + i * 6, -2 * i.abs(), tag) }
+        }
+        .Wall => {
+            let every: u64 = 150
+            if t % every != 0 || ends_soon || w.foes.len() + 16 > FOE_LIMIT { return }
+            // The gap walks from side to side, so each row means a move.
+            let spots: [i64; 5] = [1, 3, 2, 0, 4]
+            let n = t / every
+            let gap = w.across(spots[n % 5] * 2 + 1, 10, flip, 0)
+            let step: i64 = if looped > 0 { 6 } else { 7 }
+            let x: i64 = 1
+            while x + 5 <= w.width {
+                if (x + 2 - gap).abs() >= 7 { let _ = w.send(.Scout, x, 0, tag) }
+                x += step
+            }
+        }
+        .Weave => {
+            let every: u64 = if looped > 0 { 55 } else { 70 }
+            if t % every != 0 || !room || ends_soon { return }
+            let n = (t / every).to_i64()
+            let lane = n % 3
+            let x = w.across(lane * 2 + 1, 6, flip, 5)
+            let _ = w.send(.Weaver, std.num.clamp(x, 8, w.width - 13), 0, tag)
+        }
+        .Shower => {
+            let every: u64 = if looped > 0 { 60 } else { 75 }
+            if t % every != 0 || !room || ends_soon { return }
+            let n = t / every
+            let from_right = (n % 3 == 2) != flip
+            let x = if from_right { w.width - 8 - w.roll(w.width / 4) } else { 1 + w.roll(w.width / 4) }
+            let speed = 4 + w.roll(7)
+            w.herald(Pending { kind: .Rock, x, at: 0, wave: tag, dx: if from_right { -speed } else { speed }, steer: true })
+            if looped > 0 && n % 2 == 1 {
+                let x2 = w.width - 8 - x
+                w.herald(Pending { kind: .Rock, x: x2, at: 0, wave: tag, dx: if from_right { speed } else { -speed }, steer: true })
+            }
+        }
+        .Swarm => {
+            // A ribbon of pebbles that sways across the sky: easy pickings, and a prize for chasing
+            // down every one. Later loops send them in pairs.
+            let every: u64 = 15
+            if t % every != 0 || !room || ends_soon { return }
+            let n = (t / every).to_i64()
+            let sway: [i64; 16] = [0, 1, 2, 3, 4, 5, 6, 6, 6, 5, 4, 3, 2, 1, 0, 0]
+            let x = w.across(sway[(n % 16).to_u64()] + 1, 8, flip, 3)
+            let k = w.send(.Pebble, x, 0, tag)
+            w.foes[k].dx = 0
+            if looped > 0 {
+                let k = w.send(.Pebble, w.width - 3 - x, 0, tag)
+                w.foes[k].dx = 0
+            }
+        }
+        .Dive => {
+            // Darts drop straight onto marked columns near the ship; on later loops some chase it.
+            let every: u64 = if looped > 0 { 50 } else { 65 }
+            if t % every != 0 || !room || ends_soon { return }
+            let n = t / every
+            let near = cell_of(w.ship_x) + 1 + w.roll(13) - 6
+            let x = std.num.clamp(near, 0, w.width - 3)
+            w.herald(Pending { kind: .Dart, x, at: 0, wave: tag })
+            if looped > 0 { w.herald(Pending { kind: .Dart, x: w.width - 3 - x, at: 0, wave: tag, steer: n % 3 == 2 }) }
+        }
+        .Battery => {
+            if (t != 0 && t != wave.steps / 2) || w.foes.len() + 4 > FOE_LIMIT { return }
+            let guns: i64 = if w.width >= 80 { 3 } else { 2 }
+            let second = t > 0
+            for i in 0..guns {
+                let x = w.across(i * 2 + 1, guns * 2, flip != second, 7)
+                let hold = (w.height / 5 + (if i % 2 == 1 { 2 } else { 0 })) * CELL
+                w.herald(Pending { kind: .Gunner, x, at: 0, wave: tag, hold, stay: wave.steps / 2 - 60, loot: second && i == 1 })
+            }
+            // Scouts to keep the ship moving while the guns line up.
+            if second || looped > 0 { let _ = w.send(.Scout, w.across(1, 2, false, 5), 0, tag) }
+        }
+        .Supply => {
+            if t == 20 {
+                let x = w.across(2, 5, flip, 7)
+                let k = w.send(.Gunner, x, 0, tag)
+                w.foes[k].loot = true
+                let _ = w.send(.Scout, x - 6, -2, tag)
+                let _ = w.send(.Scout, x + 8, -2, tag)
+            } else if t == 140 && room {
+                let mid = w.across(3, 4, flip, 0)
+                for i in -1..=1i64 { let _ = w.send(.Scout, mid + i * 6, -2 * i.abs(), tag) }
+            }
+        }
+        .Pincer => {
+            let every: u64 = if looped > 0 { 80 } else { 100 }
+            if t % every != 0 || !room || ends_soon { return }
+            let _ = w.send(.Weaver, 8, 0, tag)
+            let _ = w.send(.Weaver, w.width - 13, 0, tag)
+            if (t / every) % 2 == 1 {
+                let x = w.across(1, 2, flip, 3)
+                w.herald(Pending { kind: .Dart, x, at: 0, wave: tag })
+            }
+        }
+    }
+}
+
+/// Which third of its strength a boss is in: 1 when whole, 3 at the end.
+pub fn boss_phase_of(f: Foe) -> u64 {
+    if f.hp * 3 > f.full * 2 { 1 } else if f.hp * 3 > f.full { 2 } else { 3 }
+}
+
+/// A faster speed from the list a boss uses, so it still divides a cell.
+priv fn quicker(dx: i64) -> i64 {
+    let fast = if dx.abs() <= CELL / 5 { CELL / 4 } else if dx.abs() <= CELL / 4 { CELL / 3 } else { CELL / 2 }
+    if dx < 0 { -fast } else { fast }
+}
+
+/// Starts a new phase when the boss has lost another third: it shrugs off the shots in the air,
+/// calls in help (one of them carrying a pickup), and fights harder.
+priv fn World.watch_boss(mut w: World) {
+    for i in 0..w.foes.len() {
+        let f = w.foes[i]
+        if f.kind != .Boss { continue }
+        let phase = boss_phase_of(f)
+        if w.boss_phase == 0 { w.boss_phase = 1 }
+        if phase <= w.boss_phase { return }
+        w.boss_phase = phase
+        w.charge = 0
+        w.lane_left = 0
+        w.foe_shots.clear()
+        w.cue(.Warning, f.x + 12 * CELL)
+        w.say("!! PHASE $phase !!", 80)
+        w.shake = 16
+        w.blasts.push(Blast { kind: .Wave, x: f.x + 12 * CELL, y: f.y + 4 * CELL, size: 40, life: 40 })
+        if phase == 3 { w.foes[i].dx = quicker(f.dx) }
+        w.summon(f.design, phase)
+        return
+    }
+}
+
+priv fn World.summon(mut w: World, design: u64, phase: u64) {
+    let left: i64 = 1
+    let right = w.width - 8
+    let y = (w.height / 3) * CELL
+    if design == 0 {
+        if phase == 2 {
+            let at = w.send(.Weaver, 8, 0, 0)
+            w.foes[at].loot = true
+            let _ = w.send(.Weaver, w.width - 13, 0, 0)
+        } else {
+            w.herald(Pending { kind: .Gunner, x: left, at: 0, hold: y, stay: 600, loot: true })
+            w.herald(Pending { kind: .Gunner, x: right, at: 0, hold: y, stay: 600 })
+        }
+    } else if design == 1 {
+        if phase == 2 {
+            w.herald(Pending { kind: .Rock, x: left, at: 0, dx: 9, steer: true, loot: true })
+            w.herald(Pending { kind: .Rock, x: right, at: 0, dx: -9, steer: true })
+        } else {
+            for i in 0..3i64 {
+                w.herald(Pending { kind: .Dart, x: w.across(i * 2 + 1, 6, false, 3), at: 0, loot: i == 1 })
+            }
+        }
+    } else {
+        if phase == 2 {
+            w.herald(Pending { kind: .Gunner, x: left, at: 0, hold: y, stay: 500, loot: true })
+            w.herald(Pending { kind: .Gunner, x: right, at: 0, hold: y, stay: 500 })
+        } else {
+            let at = w.send(.Weaver, 8, 0, 0)
+            w.foes[at].loot = true
+            let _ = w.send(.Weaver, w.width - 13, 0, 0)
+            w.herald(Pending { kind: .Dart, x: w.width / 2 - 1, at: 0 })
+        }
+    }
+}
+
+/// Steps between a boss's big attacks in phases 2 and 3.
+priv fn special_every(w: World) -> u64 {
+    let base: u64 = if w.boss_phase >= 3 { 300 } else { 420 }
+    base - std.num.min(sector_loop(w.sector) * 30, 100)
+}
+
+/// Fire from a boss. Each kind has its own way of shooting, which gets thicker with each phase;
+/// from phase 2 it also gathers itself, still and glowing, before a big attack.
+pub fn World.boss_fire(mut w: World, f: Foe) {
+    let x = f.x + 12 * CELL
+    let y = f.y + 6 * CELL
+    w.mark_lane()
+    if w.charge > 0 {
+        w.charge -= 1
+        w.gather(x, y)
+        if w.charge == 0 { w.unleash(f, x, y) }
+        return
+    }
+    // No other fire while a curtain is coming down, so its lane is safe.
+    if w.lane_left > 0 { return }
+    let phase = std.num.max(w.boss_phase, 1)
+    if phase >= 2 && f.age % special_every(w) == 0 {
+        w.charge = CHARGE
+        w.volley += 1
+        // A curtain needs a lane through it, shown from the start.
+        if w.curtain_next(f.design) { w.pick_lane() }
+        return
+    }
+    let every = (if w.height < 24 { 120 } else { 90 }) - std.num.min(w.sector * 5, 40)
+    if f.design == 0 {
+        // A fan of shots, wider in each phase.
+        if f.age % every == 0 {
+            for lean in [-24i64, 0, 24] { w.aim(x, y, lean) }
+            if phase >= 2 || w.sector >= 4 { for lean in [-48i64, 48] { w.aim(x, y, lean) } }
+        }
+    } else if f.design == 1 {
+        // A stream that sweeps from side to side, with gaps to slip through; a mirrored one joins it.
+        let rate: u64 = if phase >= 3 { 8 } else { 9 }
+        if f.age % rate == 0 && f.age % 180 < 130 {
+            let t = (f.age / rate % 24).to_i64()
+            let dx = ((if t < 12 { t } else { 24 - t }) - 6) * 7
+            w.foe_shots.push(Shot { x, y, dx, dy: w.foe_shot_speed() })
+            if phase >= 2 && f.age % (rate * 2) == 0 { w.foe_shots.push(Shot { x, y, dx: -dx, dy: w.foe_shot_speed() }) }
+        }
+    } else {
+        // Two side cannons and an aimed burst from the eye; the cannons quicken.
+        let cannons: u64 = if phase >= 2 { 40 } else { 50 }
+        if f.age % cannons == 0 {
+            for side in [6i64, 18] { w.foe_shots.push(Shot { x: f.x + side * CELL, y: y + CELL, dx: 0, dy: w.foe_shot_speed() }) }
+        }
+        if f.age % (every * 2) < 24 && f.age % 8 == 0 { w.aim(x, y, 0) }
+    }
+}
+
+/// Whether the next big attack is a curtain: the Warden's in phase 2, every other one in phase 3.
+priv fn World.curtain_next(w: World, design: u64) -> bool {
+    if w.boss_phase >= 3 { w.volley % 2 == 1 } else { design == 0 }
+}
+
+/// Sparks drawn in towards the boss's gun as it charges.
+priv fn World.gather(mut w: World, x: i64, y: i64) {
+    if w.charge % 3 != 0 { return }
+    let side = w.jitter(8) * CELL
+    let up = w.jitter(3) * CELL
+    w.sparks.push(Spark { x: x + side, y: y + up, dx: -side / 12, dy: -up / 12, char: '*', life: 12 })
+    if w.charge % 12 == 0 { w.blasts.push(Blast { kind: .Wave, x, y, size: 3 + (CHARGE - w.charge).to_i64() / 8, life: 14 }) }
+}
+
+/// A safe lane through the next curtain, well away from the ship.
+priv fn World.pick_lane(mut w: World) {
+    let ship = cell_of(w.ship_x) + 2
+    let span = std.num.max(w.width - 14, 1)
+    let lane = 7 + w.roll(span)
+    if (lane - ship).abs() < w.width / 4 { lane = if ship < w.width / 2 { ship + w.width / 3 } else { ship - w.width / 3 } }
+    // Even from the upper edge of the playfield, a keyboard pilot has
+    // enough time to see the warning and cross to the opening.
+    let reach = 39 + std.num.max(cell_of(w.ship_y) - 7, 0) * 2
+    lane = std.num.clamp(lane, ship - reach, ship + reach)
+    w.lane = std.num.clamp(lane, 7, w.width - 8)
+    w.lane_left = CHARGE + 1
+}
+
+/// Marks the edges of the lane at the ship's height while a curtain is on its way.
+priv fn World.mark_lane(mut w: World) {
+    if w.lane_left == 0 { return }
+    w.lane_left -= 1
+    if w.lane_left % 6 != 0 { return }
+    let y = w.ship_y + CELL
+    for side in [-5i64, 5] {
+        w.sparks.push(Spark { x: (w.lane + side) * CELL + CELL / 2, y, dx: 0, dy: -CELL / 24, char: '|', life: 10 })
+    }
+    w.sparks.push(Spark { x: w.lane * CELL + CELL / 2, y: y + CELL, dx: 0, dy: -CELL / 12, char: '^', life: 10 })
+}
+
+/// The big attack, after the charge: a curtain of shots with one lane through it, or a ring.
+priv fn World.unleash(mut w: World, f: Foe, x: i64, y: i64) {
+    w.cue(.Enemy, x)
+    w.blasts.push(Blast { kind: .Wave, x, y, size: 12, life: 24 })
+    if w.curtain_next(f.design) {
+        // Keep the lane marked until the curtain is past the ship.
+        let speed = w.foe_shot_speed()
+        w.lane_left = (std.num.max(w.ship_y + SHIP_HEIGHT * CELL - y, 0) / speed).to_u64() + 12
+        let col: i64 = 0
+        while col < w.width {
+            if (col - w.lane).abs() > 4 {
+                w.foe_shots.push(Shot { x: col * CELL, y: y + CELL, dx: 0, dy: w.foe_shot_speed() })
+            }
+            col += 3
+        }
+    } else {
+        for lean in [-64i64, -48, -32, -16, 0, 16, 32, 48, 64] {
+            w.foe_shots.push(Shot { x, y, dx: lean, dy: w.foe_shot_speed() })
+        }
+    }
+}

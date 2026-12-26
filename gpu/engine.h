@@ -1,0 +1,57 @@
+#pragma once
+#define GL_GLEXT_PROTOTYPES
+#include <SDL3/SDL.h>
+#include <GL/gl.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// The game passes only render data, in units of one ship cell across.
+// A vertical cell is two units high. All scene coordinates grow downwards.
+typedef struct {
+    int width, height, phase, sector, score, best, lives, shield, gun, bombs;
+    int sound, sound_notice, notice, boss, step, ready, music, effects, mix;
+    float time, progress, warp, flash, shake, pan, damage;
+} FrameData;
+typedef struct {
+    float x, y, scale, yaw, pitch, roll, hit, mesh, r, g, b, glow;
+} Instance;
+typedef struct {
+    float x, y, w, h, r, g, b, power, kind, angle, age, seed;
+} Particle;
+typedef struct {
+    float x, y;
+    int kind, value;
+} Marker;
+typedef struct {
+    int key, down, x, y;
+} Input;
+static_assert(sizeof(FrameData) == 104 && sizeof(Instance) == 48 && sizeof(Particle) == 48 &&
+                  sizeof(Input) == 16 && sizeof(Marker) == 16,
+              "Blood video ABI mismatch");
+typedef struct {
+    int w, h;                          // physical drawable size
+    float left, top, wide, tall, unit; // playable rectangle and pixels per world unit
+    int style, density, info;
+    float fps;
+} Display;
+extern Display screen;
+extern bool diagnostic;
+bool renderer_open(void);
+void renderer_close(void);
+void draw_hud(const FrameData *s, const char *sector, const char *wave, const char *notice,
+              const Instance *objects, size_t count, const Marker *marks, size_t total);
+// Score, sector and gauges get a second line in narrow windows.
+static inline bool compact_hud(void) { return screen.w < 840 && screen.h * 3 > screen.w; }
+static inline float header_height(void) {
+    return compact_hud() ? fminf(screen.h * .15f, screen.w * .123f)
+                         : fminf(screen.h * .115f, screen.w * .046f);
+}
+void build_letters(void);
+void viewport_fit(int width, int height);
+void present(void);
+GLuint program(const char *vert, const char *frag);
+void hud_open(void);
+void hud_close(void);

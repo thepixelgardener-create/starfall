@@ -1,0 +1,281 @@
+/// The game played through its real keys and screen, without a terminal.
+namespace starfall
+
+/// A game and what it draws on.
+priv struct Rig { game: Game, stage: Stage, cols: i64, rows: i64 }
+
+priv fn Rig.new(cols: i64, rows: i64) -> Rig needs { std.tasks.Tasks } {
+    let r = Rig { game: Game.new(MIN_WIDTH, MIN_HEIGHT, 3), stage: Stage.new(), cols, rows }
+    r.game.classic = true
+    r.game.picked = true
+    r.draw()
+    r
+}
+
+priv fn Rig.draw(mut r: Rig) needs { std.tasks.Tasks } { r.stage.draw(mut r.game, r.cols, r.rows) }
+
+priv fn Rig.shows(r: Rig, text: str) -> bool {
+    for y in 0..r.rows { if r.stage.text.line(y).contains(text) { return true } }
+    false
+}
+
+priv fn Rig.send(mut r: Rig, code: u32, kind: u8) -> tui.Action {
+    r.game.on_event(terminal.Event.Key { code, mods: 0, kind })
+}
+
+priv fn Rig.press(mut r: Rig, code: u32) -> tui.Action { r.send(code, terminal.KEY_PRESS) }
+
+test "everything on screen is ASCII, through two sectors and a boss" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(100, 50)
+        let _ = r.press(' ')
+        let bosses: u64 = 0
+        for i in 0..9000u64 {
+            r.game.world.lives = 3
+            r.game.tick()
+            if i % 40 != 0 { continue }
+            if r.game.world.boss_called { bosses += 1 }
+            r.draw()
+            for c in r.stage.text.chars { assert c >= 32 && c < 127 }
+        }
+        assert bosses > 0
+    }
+}
+
+test "the title, a game, a pause and game over each show" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(80, 24)
+        assert r.shows("SPACE to launch") && r.shows("SCORE 000000") && r.shows("####")
+        let _ = r.press(' ')
+        r.draw()
+        assert r.game.phase == .Playing && r.shows("<=A=>") && r.shows("SECTOR 1") && r.shows("SHIPS A A A")
+        let _ = r.press('p')
+        let step = r.game.world.step
+        for _ in 0..5 { r.game.tick() }
+        r.draw()
+        assert r.shows("PAUSED") && r.game.world.step == step
+        let _ = r.press('p')
+        r.game.world.lives = 1
+        r.game.world.shield = 0
+        r.game.world.safe = 0
+        r.game.world.foe_shots.push(Shot { x: r.game.world.ship_x + 2 * CELL, y: r.game.world.ship_y, dx: 0, dy: 0 })
+        for _ in 0..4 { r.game.tick() }
+        r.draw()
+        assert r.game.phase == .Over && r.shows("GAME OVER")
+        for _ in 0..200 { r.game.tick() }
+        let _ = r.press(' ')
+        assert r.game.phase == .Playing && r.game.world.lives == 3
+    }
+}
+
+test "with key releases, a held key steers until it is let go" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(80, 30)
+        let _ = r.game.on_event(terminal.Event.KittyFlags { flags: 31 })
+        let _ = r.press(' ')
+        let _ = r.press(terminal.KEY_LEFT)
+        for _ in 0..30 { r.game.tick() }
+        assert r.game.steer().x == -1
+        let _ = r.press(terminal.KEY_RIGHT)
+        assert r.game.steer().x == 0
+        let _ = r.send(terminal.KEY_LEFT, terminal.KEY_RELEASE)
+        assert r.game.steer().x == 1
+        let _ = r.send(terminal.KEY_RIGHT, terminal.KEY_RELEASE)
+        assert r.game.steer().x == 0
+    }
+}
+
+test "without key releases, a press steers for a moment" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(80, 30)
+        let _ = r.press(' ')
+        let _ = r.press('A')
+        let from = r.game.world.ship_x
+        for _ in 0..30 { r.game.tick() }
+        assert r.game.steer().x == 0
+        let moved = (from - r.game.world.ship_x) / CELL
+        assert moved >= 3 && moved <= 6
+    }
+}
+
+test "losing focus pauses" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(80, 30)
+        let _ = r.press(' ')
+        let _ = r.game.on_event(terminal.Event.Focus { gained: false })
+        assert r.game.phase == .Paused
+    }
+}
+
+test "q and ctrl-c quit, and escape pauses before it quits" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(80, 30)
+        assert r.press('q') == tui.Action.Quit
+        assert r.press(terminal.KEY_ESCAPE) == tui.Action.Quit
+        let _ = r.press(' ')
+        assert r.press(terminal.KEY_ESCAPE) == tui.Action.Redraw
+        assert r.game.phase == .Paused
+        assert r.game.on_event(terminal.Event.Key { code: 'c', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }) == tui.Action.Quit
+    }
+}
+
+test "a small window pauses and asks for more room, and any size draws" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(90, 40)
+        let _ = r.press(' ')
+        for size in [(200i64, 70i64), (60, 22), (61, 25), (40, 10), (80, 24)] {
+            r.cols = size.0
+            r.rows = size.1
+            r.draw()
+            assert r.shows("bigger window") == (size.0 < 60)
+            if size.0 >= 60 { assert r.shows("SCORE") && r.shows("+---") && r.shows("BOMBS 2") }
+        }
+        assert r.game.phase == .Paused
+    }
+}
+
+test "the terminal gets what the screen shows" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(80, 30)
+        let app = tui.TestApp.new<()>(80, 30)
+        show(mut app.rt, r.stage, 1)
+        for y in 0..30i64 { assert app.row(y.to_u64()) == r.stage.text.line(y).trim_end() }
+    }
+}
+
+test "the rendered look draws a whole game in ASCII, and lights what it draws" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(130, 44)
+        r.game.classic = false
+        let _ = r.press(' ')
+        r.game.world.sector_step = SECTOR_STEPS - 200
+        let bosses: u64 = 0
+        for i in 0..2400u64 {
+            r.game.world.lives = 3
+            r.game.tick()
+            if i == 700 { let _ = r.game.world.bomb() }
+            if i % 40 != 0 { continue }
+            if r.game.world.boss_called { bosses += 1 }
+            r.draw()
+            assert r.shows("SCORE") && r.shows("SHIPS A A A")
+            let cells: u64 = 0
+            let bright: u64 = 0
+            for strip in r.stage.scene.canvas.strips {
+                for c in strip.chars {
+                    let char = c & 0xFFFFFFFF
+                    assert char >= 32 && char < 127
+                }
+                for ink in strip.inks { if (ink >> 8) & 255 > 200 { bright += 1 } }
+                cells += strip.chars.len()
+            }
+            assert cells == 130 * 44 && bright > 20 && bright < cells
+        }
+        assert bosses > 0
+    }
+}
+
+test "the window picks the look until the player does" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(80, 24)
+        r.game.picked = false
+        r.draw()
+        assert r.game.classic
+        r.cols = 160
+        r.rows = 50
+        r.draw()
+        assert !r.game.classic && r.shows("V: plain look")
+        let _ = r.press('V')
+        r.draw()
+        assert r.game.classic && r.shows("V: rendered look")
+        let _ = r.press('v')
+        r.cols = 80
+        r.rows = 24
+        r.draw()
+        assert !r.game.classic
+    }
+}
+
+test "the playfield fits any window in both looks, and the ship goes to the mouse" {
+    provide { std.tasks.PoolTasks } {
+        for size in [(60i64, 22i64), (61, 90), (400, 23), (169, 51), (364, 86), (97, 35), (640, 200)] {
+            for classic in [false, true] {
+                let .Some(f) = frame_for(size.0, size.1, classic) else {
+                    assert false
+                    return
+                }
+                assert f.width >= MIN_WIDTH && f.height >= MIN_HEIGHT
+                assert f.left >= 0.0 && f.left + f.width.to_f32() * f.zoom <= size.0.to_f32() + 0.01
+                assert f.top >= 1.0 && f.top + f.height.to_f32() * f.zoom <= size.1.to_f32() - 0.99
+            }
+        }
+        let r = Rig.new(364, 86)
+        r.game.classic = false
+        r.draw()
+        let _ = r.press(' ')
+        let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_MOVE, button: 0, col: 200, row: 60, mods: 0 })
+        for _ in 0..90 { r.game.tick() }
+        let f = r.game.frame
+        let x = f.left + (r.game.world.ship_x.to_f32() / CELL.to_f32() + 2.5) * f.zoom
+        let y = f.top + (r.game.world.ship_y.to_f32() / CELL.to_f32() + 1.5) * f.zoom
+        assert (x - 200.5).abs() < 0.1 && (y - 60.5).abs() < 0.1
+    }
+}
+
+test "big letters cover every message, and no two look alike" {
+    let seen: Vec<str> = []
+    for code in 33..127u32 {
+        let shape = big_letter(code.to_u8())
+        if shape.len() == 0 { continue }
+        assert shape.len() == 9
+        for i in 0..9u64 { assert shape.byte(i) >= 32 && shape.byte(i) < 127 }
+        for other in seen { assert other != shape }
+        seen.push(shape)
+    }
+    let used = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:,!+=()[]"
+    for i in 0..used.len() { assert big_letter(used.byte(i)).len() == 9 }
+}
+
+test "a full screen of small characters gets big letters and a wider, closer playfield" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(480, 120)
+        r.game.classic = false
+        r.draw()
+        // The top row of "SCORE" in big letters.
+        assert r.shows(".-- .-- .-. |-. |--") && !r.shows("SCORE")
+        let near = r.game.frame
+        assert near.zoom * near.width.to_f32() > 440.0 && near.width <= 116
+        r.cols = 299
+        r.draw()
+        assert r.shows("SCORE") && r.game.frame.width <= 96
+        // Everything stays inside the window, in every phase.
+        r.cols = 300
+        r.rows = 80
+        let _ = r.press(' ')
+        r.game.world.sector_step = SECTOR_STEPS - 1
+        for _ in 0..400 {
+            r.game.world.lives = 3
+            r.game.tick()
+        }
+        r.draw()
+        assert r.shows("####")
+        r.game.world.lives = 5
+        let _ = r.press('p')
+        r.draw()
+        for c in r.stage.text.chars { assert c == 0 || (c >= 32 && c < 127) }
+    }
+}
+
+test "M goes through the sound settings and says which one is on" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(100, 40)
+        let _ = r.press(' ')
+        for text in ["SOUND: EFFECTS ONLY", "SOUND: OFF", "SOUND: ALL"] {
+            let _ = r.press('m')
+            r.draw()
+            assert r.shows(text)
+        }
+        for _ in 0..400 { r.game.tick() }
+        r.draw()
+        assert !r.shows("SOUND:")
+    }
+}

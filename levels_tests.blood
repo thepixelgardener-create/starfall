@@ -1,0 +1,363 @@
+/// The sectors, their waves and the bosses' phases.
+namespace starfall
+
+priv const PATTERNS: [Pattern; 11] = [Pattern.Lull, .Patrol, .Vee, .Wall, .Weave, .Shower, .Swarm, .Dive, .Battery, .Supply, .Pincer]
+
+/// A world with no warp, no safety and no shield, at the start of its first wave.
+priv fn calm(width: i64, height: i64, seed: u64) -> World {
+    let w = World.new(width, height, seed)
+    w.warp = 0
+    w.safe = 0
+    w.shield = 0
+    w.notice_left = 0
+    w
+}
+
+/// Where wave `i` of the plan starts.
+priv fn start_of(w: World, i: u64) -> u64 {
+    let at: u64 = 0
+    for j in 0..i { at += w.plan[j].steps }
+    at
+}
+
+priv fn index_of(w: World, p: Pattern) -> u64 {
+    for i in 0..w.plan.len() { if w.plan[i].pattern == p { return i } }
+    9999
+}
+
+priv fn boss(hp: i64, design: u64) -> Foe {
+    Foe { kind: .Boss, x: 30 * CELL, y: 2 * CELL, dx: CELL / 5, dy: 0, home: 30 * CELL, hp, full: 90, design }
+}
+
+/// Dodges shots, foes and curtains by moving to the marked lane when there is one.
+priv fn ace(w: World) -> Steer {
+    if w.lane_left > 0 {
+        let x = cell_of(w.ship_x) + 2
+        if x < w.lane - 1 { return Steer { x: 1 } }
+        if x > w.lane + 1 { return Steer { x: -1 } }
+        return Steer {}
+    }
+    // Keep out from under the marks of what is about to come.
+    let x = cell_of(w.ship_x) + 2
+    for p in w.queue {
+        let (width, _) = p.kind.size()
+        let gap = p.x + width / 2 - x
+        if gap.abs() < width / 2 + 3 {
+            return Steer { x: if x < 6 { 1 } else if x > w.width - 7 { -1 } else if gap >= 0 { -1 } else { 1 } }
+        }
+    }
+    pilot(w)
+}
+
+test "the three sectors have names, and later loops number them" {
+    assert sector_name(1) == "EMBER REACH" && sector_name(2) == "SHARD BELT" && sector_name(3) == "IRON VEIL"
+    assert sector_name(4) == "EMBER REACH II" && sector_name(9) == "IRON VEIL III" && sector_name(13) == "EMBER REACH V"
+    assert sector_name(0) == "EMBER REACH"
+    for s in 1..=40u64 { assert sector_name(s).len() <= 16 }
+    for p in PATTERNS { assert p.name().len() <= 12 }
+    for d in 0..BOSS_DESIGNS { assert boss_name(d).len() <= 8 }
+}
+
+test "every script fills the sector, ends in a lull and has variety" {
+    for kind in 0..3u64 {
+        let plan = script(kind)
+        let total: u64 = 0
+        let kinds: Vec<Pattern> = []
+        for wv in plan {
+            total += wv.steps
+            if !kinds.contains(wv.pattern) { kinds.push(wv.pattern) }
+        }
+        assert total == SECTOR_STEPS
+        assert plan[plan.len() - 1].pattern == .Lull && plan[plan.len() - 1].steps >= 120
+        assert kinds.len() >= 6
+    }
+    // Each sector leads with something different.
+    assert script(0)[0].pattern != script(1)[0].pattern && script(1)[0].pattern != script(2)[0].pattern
+}
+
+test "the first loop plays as written, later loops are remixed but stay the same for a seed" {
+    let remixed: u64 = 0
+    for seed in 1..=12u64 {
+        let w = World.new(96, 30, seed)
+        let plan = script(0)
+        for i in 0..plan.len() { assert w.plan[i].pattern == plan[i].pattern && w.plan[i].flip == plan[i].flip }
+        let a = World.new(96, 30, seed)
+        let b = World.new(96, 30, seed)
+        a.sector = 4
+        b.sector = 4
+        a.lay_out()
+        b.lay_out()
+        let differs = false
+        let total: u64 = 0
+        for i in 0..plan.len() {
+            assert a.plan[i].pattern == b.plan[i].pattern && a.plan[i].flip == b.plan[i].flip
+            if a.plan[i].pattern != plan[i].pattern || a.plan[i].flip != plan[i].flip { differs = true }
+            if plan[i].pattern == .Lull { assert a.plan[i].pattern == .Lull }
+            total += a.plan[i].steps
+        }
+        assert total == SECTOR_STEPS
+        if differs { remixed += 1 }
+    }
+    assert remixed >= 10
+}
+
+test "the HUD names the wave, the warp, the wait for the boss and the boss's phase" {
+    let w = World.new(96, 30, 2)
+    assert wave_name(w) == "WARP"
+    w.warp = 0
+    w.advance(Steer {})
+    assert wave_name(w) == "PATROL"
+    let seen: Vec<str> = []
+    w.safe = 99999
+    for _ in 0..SECTOR_STEPS {
+        w.advance(Steer {})
+        let name = wave_name(w)
+        assert !name.is_empty()
+        if !seen.contains(name) { seen.push(name) }
+    }
+    assert seen.contains("V FLIGHT") && seen.contains("SCOUT WALL") && seen.contains("SUPPLY RUN") && seen.contains("LULL")
+    w.foes.clear()
+    w.queue.clear()
+    w.sector_step = SECTOR_STEPS + 1
+    w.boss_called = false
+    assert wave_name(w) == "INBOUND"
+    w.advance(Steer {})
+    assert w.boss_called && wave_name(w) == "WARDEN 1/3" && w.notice == "!! WARDEN !!"
+}
+
+test "a new wave is announced, unless a fresher message is showing" {
+    let w = calm(96, 30, 3)
+    w.sector_step = start_of(w, 1)
+    w.notice_left = 0
+    w.advance(Steer {})
+    assert w.notice == "V FLIGHT" && w.later.is_empty()
+    w.sector_step = start_of(w, 3)
+    w.say("GUN UP", 60)
+    w.advance(Steer {})
+    assert w.notice == "GUN UP" && w.later == "WEAVERS"
+    for _ in 0..60 { w.advance(Steer {}) }
+    assert w.notice == "WEAVERS"
+}
+
+test "darts and rocks are marked before they come" {
+    let w = calm(96, 30, 4)
+    w.sector = 2
+    w.lay_out()
+    w.safe = 99999
+    let dive = index_of(w, .Dive)
+    w.sector_step = start_of(w, dive)
+    w.advance(Steer {})
+    assert w.queue.len() == 1 && w.foes.is_empty()
+    let marked = false
+    for _ in 0..40 {
+        w.advance(Steer {})
+        for s in w.sparks { if s.char == '!' { marked = true } }
+        for f in w.foes { assert f.kind != .Dart }
+    }
+    assert marked
+    for _ in 0..4 { w.advance(Steer {}) }
+    assert w.queue.is_empty()
+    let darts: u64 = 0
+    for f in w.foes { if f.kind == .Dart { darts += 1; assert f.wave == dive + 1 } }
+    assert darts == 1
+}
+
+test "a scout wall always leaves a gap the ship fits through" {
+    for width in [50i64, 76, 96, 140] {
+        let w = calm(width, 30, 5)
+        let wall = index_of(w, .Wall)
+        for row in 0..3u64 {
+            w.foes.clear()
+            w.sector_step = start_of(w, wall) + row * 150 + 1
+            let (at, t) = wave_now(w)
+            run_wave(mut w, at, t)
+            assert w.foes.len() >= 4
+            // Columns that no scout covers.
+            let open: i64 = 0
+            let best: i64 = 0
+            for col in 0..width {
+                let hit = false
+                for f in w.foes { if col >= cell_of(f.x) && col < cell_of(f.x) + 5 { hit = true } }
+                open = if hit { 0 } else { open + 1 }
+                best = std.num.max(best, open)
+            }
+            assert best >= SHIP_WIDTH + 2
+        }
+    }
+}
+
+test "a wave wiped out with nothing slipping past pays a bonus" {
+    let w = calm(96, 30, 6)
+    w.tallies[1].sent = 5
+    w.sector_step = start_of(w, 2)
+    w.advance(Steer {})
+    assert w.tallies[1].settled && w.score == 100 && w.notice == "PERFECT +100"
+    // One that got past spoils it.
+    let w = calm(96, 30, 6)
+    w.tallies[1].sent = 5
+    w.foes.push(Foe { kind: .Scout, x: 40 * CELL, y: 29 * CELL + 100, dx: 0, dy: CELL / 6, home: 40 * CELL, hp: 1, full: 1, wave: 2 })
+    w.sector_step = start_of(w, 2)
+    w.advance(Steer {})
+    w.advance(Steer {})
+    assert w.tallies[1].lost == 1 && w.tallies[1].settled && w.score == 0
+}
+
+test "a cleared swarm leaves the pickup the ship needs" {
+    let w = calm(96, 30, 7)
+    w.sector = 2
+    w.lay_out()
+    let swarm = index_of(w, .Swarm)
+    w.tallies[swarm].sent = 12
+    w.gun = MAX_GUN
+    w.sector_step = start_of(w, swarm + 1)
+    w.advance(Steer {})
+    assert w.drops.len() == 1 && w.drops[0].kind == .Shield
+}
+
+test "a supply carrier always drops what the ship lacks" {
+    let w = calm(96, 30, 8)
+    let carrier = Foe { kind: .Gunner, x: 30 * CELL, y: 5 * CELL, dx: 0, dy: 0, home: 30 * CELL, hp: 1, full: 1, loot: true }
+    w.foes.push(carrier)
+    assert w.bomb()
+    assert w.drops.len() == 1 && w.drops[0].kind == .Gun
+    w.gun = MAX_GUN
+    w.shield = MAX_SHIELD
+    w.foes.push(carrier)
+    w.bombs = 1
+    assert w.bomb()
+    assert w.drops.len() == 2 && w.drops[1].kind == .Bomb
+}
+
+test "a gun line stops, holds and moves on" {
+    let w = calm(96, 30, 9)
+    w.sector = 3
+    w.lay_out()
+    w.safe = 99999
+    w.sector_step = 0
+    w.advance(Steer {})
+    assert w.queue.len() == 3
+    for _ in 0..HERALD { w.advance(Steer {}) }
+    let guns: u64 = 0
+    for f in w.foes { if f.kind == .Gunner { guns += 1; assert f.hold > 0 && f.stay > 0 } }
+    assert guns == 3
+    // Wait until they have all reached their places.
+    for _ in 0..400 {
+        let all = true
+        for f in w.foes { if f.kind == .Gunner && f.y < f.hold { all = false } }
+        if all { break }
+        w.advance(Steer {})
+    }
+    let places: Vec<i64> = []
+    for f in w.foes { if f.kind == .Gunner { assert f.y >= f.hold && f.y < f.hold + CELL; places.push(f.y) } }
+    for _ in 0..30 { w.advance(Steer {}) }
+    let i: u64 = 0
+    for f in w.foes { if f.kind == .Gunner { assert f.y == places[i]; i += 1 } }
+    for _ in 0..400 { w.advance(Steer {}) }
+    for f in w.foes { if f.kind == .Gunner && f.wave == 1 { assert f.y > f.hold + CELL } }
+}
+
+test "a boss fights in three phases, each starting with a shockwave and help" {
+    for design in 0..BOSS_DESIGNS {
+        let w = calm(96, 30, 10)
+        w.boss_called = true
+        w.foes.push(boss(90, design))
+        w.advance(Steer {})
+        assert w.boss_phase == 1
+        w.foes[0].hp = 59
+        w.foe_shots.push(Shot { x: 5 * CELL, y: 5 * CELL, dx: 0, dy: 0 })
+        w.advance(Steer {})
+        assert w.boss_phase == 2 && w.notice == "!! PHASE 2 !!" && w.foe_shots.is_empty()
+        assert w.foes.len() + w.queue.len() >= 3
+        assert wave_name(w) == "${boss_name(design)} 2/3"
+        let loot = false
+        for f in w.foes { if f.loot { loot = true } }
+        for p in w.queue { if p.loot { loot = true } }
+        assert loot
+        w.foes[0].hp = 20
+        w.advance(Steer {})
+        assert w.boss_phase == 3 && w.foes[0].dx.abs() > CELL / 5 && CELL % w.foes[0].dx == 0
+    }
+}
+
+test "a boss charges before a curtain, and the curtain has a marked lane away from the ship" {
+    for seed in 1..=8u64 {
+        let w = calm(96, 30, seed)
+        w.boss_phase = 2
+        let f = boss(50, 0)
+        f.y = 0
+        f.age = special_every(w)
+        w.boss_fire(f)
+        assert w.charge == CHARGE && w.lane_left > 0
+        let ship = cell_of(w.ship_x) + 2
+        assert (w.lane - ship).abs() >= 96 / 4 - 1
+        assert w.foe_shots.is_empty()
+        let marks = false
+        for i in 0..CHARGE {
+            f.age += 1
+            w.boss_fire(f)
+            for s in w.sparks { if s.char == '|' { marks = true } }
+            if i + 1 < CHARGE { assert w.foe_shots.is_empty() }
+        }
+        assert marks && w.charge == 0
+        assert w.foe_shots.len() >= 20
+        for s in w.foe_shots { assert (cell_of(s.x) - w.lane).abs() > 4 }
+    }
+}
+
+test "a ship that follows the marks gets through every curtain" {
+    for design in 0..BOSS_DESIGNS {
+        let w = calm(96, 30, 11 + design)
+        w.boss_called = true
+        w.foes.push(boss(50, design))
+        w.boss_phase = 2
+        w.lives = 5
+        w.shield = 3
+        let hits_from_curtains: u64 = 0
+        for _ in 0..1500 {
+            let before = w.shield + w.lives
+            let curtain = w.lane_left > 0
+            w.advance(ace(w))
+            if curtain && w.shield + w.lives < before { hits_from_curtains += 1 }
+            w.foes[0].hp = 50
+        }
+        assert w.lives > 0 && w.volley >= 2
+        assert hits_from_curtains <= 1
+    }
+}
+
+test "whole games through all three sectors stay sane, in small and large skies" {
+    let furthest: u64 = 0
+    for size in [(50i64, 18i64), (96, 30), (140, 40)] {
+        for seed in 1..=4u64 {
+            let w = World.new(size.0, size.1, seed)
+            for _ in 0..20_000 {
+                if w.is_over() { break }
+                w.advance(ace(w))
+                if w.step % 1200 == 0 { let _ = w.bomb() }
+                if w.step % 30 == 0 {
+                    assert w.foes.len() <= 60 && w.queue.len() < 20 && w.foe_shots.len() < 300
+                    assert w.notice.len() <= 16 && w.later.len() <= 16
+                    assert w.wave_at <= w.plan.len() && w.boss_phase <= 3
+                    for f in w.foes {
+                        let (width, _) = f.kind.size()
+                        assert f.x >= 0 && f.x <= (w.width - width) * CELL && f.design < BOSS_DESIGNS
+                    }
+                }
+            }
+            furthest = std.num.max(furthest, w.sector)
+        }
+    }
+    assert furthest >= 3
+}
+
+test "a bomb killing the boss and its escorts pays once and leaves the warp clear" {
+    let w = calm(116, 30, 43)
+    w.boss_called = true
+    w.foes.push(boss(10, 0))
+    w.spawn(.Gunner, 16, 5)
+    w.foes[1].loot = true
+    w.spawn(.Rock, 27, 8)
+    assert w.bomb()
+    assert w.foes.is_empty() && w.sector == 2 && w.drops.len() >= 1
+    assert w.score == 1000 + 500 + 60 + 30
+}

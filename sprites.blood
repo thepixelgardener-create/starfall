@@ -1,0 +1,128 @@
+/// The ships and rocks of Starfall. Every sprite is plain ASCII; a space is see-through and can't
+/// be hit.
+namespace starfall
+
+@derive(Copy, Eq)
+pub enum FoeKind { Scout, Weaver, Dart, Gunner, Rock, Pebble, Boss }
+
+pub const BOSS_DESIGNS: u64 = 3
+
+/// `(width, height)` in cells.
+pub fn FoeKind.size(kind: FoeKind) -> (i64, i64) {
+    match kind {
+        .Scout | .Weaver => (5, 2)
+        .Dart | .Pebble => (3, 2)
+        .Gunner => (7, 3)
+        .Rock => (7, 4)
+        .Boss => (25, 7)
+    }
+}
+
+/// How many pictures the sprite cycles through.
+pub fn FoeKind.frames(kind: FoeKind) -> u64 {
+    match kind { .Weaver | .Pebble => 2, .Rock => 3, _ => 1 }
+}
+
+pub fn FoeKind.sprite(kind: FoeKind, frame: u64, design: u64) -> Vec<str> {
+    match kind {
+        .Scout => ["\\=^=/", " \\V/ "]
+        .Weaver => if frame == 0 { ["/-@-\\", "v   v"] } else { ["--@--", " v v "] }
+        .Dart => ["|#|", "\\V/"]
+        .Gunner => [" _===_ ", "[#(O)#]", " |V V| "]
+        .Rock => if frame == 0 {
+            [" .-=-. ", "/:%#.:\\", "\\.:#%:/", " '-=-' "]
+        } else if frame == 1 {
+            [" .--=. ", "/.:%#:\\", "\\:#%:./", " '=--' "]
+        } else {
+            [" .=--. ", "/#.:%:\\", "\\:%:.#/", " '--=' "]
+        }
+        .Pebble => if frame == 0 { ["/#\\", "\\%/"] } else { ["/%\\", "\\#/"] }
+        .Boss => boss_sprite(design)
+    }
+}
+
+priv fn boss_sprite(design: u64) -> Vec<str> {
+    if design == 0 {
+        [
+            "      ___/=====\\___      ",
+            "____/#[]#\\|===|/#[]#\\____",
+            "<=##==|##(--@--)##|==##=>",
+            "\\_\\##\\__\\#\\_=_/#/__/##/_/",
+            "   |V|###\\|VVV|/###|V|   ",
+            "       V   \\_/   V       ",
+            "            V            ",
+        ]
+    } else if design == 1 {
+        [
+            "      /\\__/^^^\\__/\\      ",
+            "    /##\\=(o)=(o)=/##\\    ",
+            "  {###}=|:::::::|={###}  ",
+            "    \\##/=\\:(O):/=\\##/    ",
+            "     // \\\\_:::_// \\\\     ",
+            "     v   v \\V/ v   v     ",
+            "            v            ",
+        ]
+    } else {
+        [
+            "       .-=======-.       ",
+            "     .-=#########=-.     ",
+            "    /##/-=======-\\##\\    ",
+            "   <==|##(<{@}>)##|==>   ",
+            "    \\##\\-=======-/##/    ",
+            "     '-=#########=-'     ",
+            "     |V|  '-V-'  |V|     ",
+        ]
+    }
+}
+
+pub const SHIP_WIDTH: i64 = 5
+pub const SHIP_HEIGHT: i64 = 3
+
+/// The player's ship. It tips into a turn: `lean` is -1, 0 or 1.
+pub fn ship_sprite(lean: i64) -> Vec<str> {
+    if lean < 0 {
+        ["  ^  ", " /#| ", "<=A> "]
+    } else if lean > 0 {
+        ["  ^  ", " |#\\ ", " <A=>"]
+    } else {
+        ["  ^  ", " /#\\ ", "<=A=>"]
+    }
+}
+
+/// Whether a sprite has something at a cell counted from its top left corner.
+pub fn is_solid(rows: Vec<str>, col: i64, row: i64) -> bool {
+    if col < 0 || row < 0 || row >= rows.len().to_i64() { return false }
+    let line: view str = rows[row.to_u64()]
+    col < line.len().to_i64() && line.byte(col.to_u64()) != ' '
+}
+
+/// The colours a sprite is shaded with, by what each character stands for.
+@derive(Copy)
+pub struct Paint { edge: u32, hull: u32, light: u32, core: u32, gun: u32 }
+
+pub fn Paint.of(p: Paint, char: u8) -> u32 {
+    if char == '@' || char == 'O' || char == 'o' || char == '^' { return p.core }
+    if char == 'V' || char == 'v' { return p.gun }
+    if char == '=' || char == '-' || char == '%' { return p.light }
+    if char == '#' || char == ':' || char == 'A' { return p.hull }
+    p.edge
+}
+
+pub const SHIP_PAINT: Paint = Paint { edge: 0x5FA8FF, hull: 0xCFE6FF, light: 0x3F7FD8, core: 0xFFFFFF, gun: 0x9FE8FF }
+
+pub fn FoeKind.paint(kind: FoeKind, design: u64) -> Paint {
+    match kind {
+        .Scout => Paint { edge: 0xE07A3C, hull: 0xB0582E, light: 0xFFB070, core: 0xFFE08A, gun: 0xFF6A3C }
+        .Weaver => Paint { edge: 0xA66BE0, hull: 0x7C4DB8, light: 0xC79BFF, core: 0xF4DDFF, gun: 0xE07BFF }
+        .Dart => Paint { edge: 0xE8E06A, hull: 0xFFF7B0, light: 0xD8C840, core: 0xFFFFFF, gun: 0xFFB020 }
+        .Gunner => Paint { edge: 0xC84848, hull: 0x8E3038, light: 0xFF7A6A, core: 0xFFD75F, gun: 0xFF4040 }
+        .Rock | .Pebble => Paint { edge: 0x9A836C, hull: 0x7A6552, light: 0xC2AB90, core: 0xC2AB90, gun: 0xC2AB90 }
+        .Boss => if design == 0 {
+            Paint { edge: 0xB84A6A, hull: 0x7E3450, light: 0xFF8FA8, core: 0xFFF08A, gun: 0xFF5050 }
+        } else if design == 1 {
+            Paint { edge: 0x6FBF4A, hull: 0x3F7A3A, light: 0xB6F07A, core: 0xFF6BD0, gun: 0xE8FF60 }
+        } else {
+            Paint { edge: 0x4FA6C8, hull: 0x2F6484, light: 0x9FE4F8, core: 0xFF5050, gun: 0xFFB84D }
+        }
+    }
+}

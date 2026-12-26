@@ -1,0 +1,677 @@
+/// The rules of Starfall, with no terminal in sight. The world moves one step for each frame, 60 a
+/// second, and a run depends only on its seed and the steering.
+///
+/// Distance is counted in 120ths of a character cell. Speeds are `CELL / n`, one cell every `n`
+/// frames, because a speed that doesn't divide a cell evenly looks like stuttering on a grid.
+namespace starfall
+
+pub const STEPS_PER_SECOND: u64 = 60
+pub const CELL: i64 = 120
+pub const MAX_LIVES: u64 = 5
+pub const MAX_GUN: u64 = 4
+pub const MAX_SHIELD: u64 = 3
+pub const MIN_WIDTH: i64 = 50
+pub const MIN_HEIGHT: i64 = 18
+
+/// How long the waves of a sector last, before its boss. See `levels.blood`.
+pub const SECTOR_STEPS: u64 = 2700
+priv const SAFE_STEPS: u64 = 120
+/// Steps the ship moves gently for before it reaches full speed, so a tap is a small move.
+priv const RUN_UP: u64 = 8
+priv const FIRST_EXTRA_SHIP: u64 = 5000
+priv const FOE_LIMIT: u64 = 40
+priv const SKY_SPEED: i64 = 6
+
+@derive(Copy, Eq)
+pub enum DropKind { Gun, Shield, Bomb }
+
+/// Positions are the top left corner of the sprite.
+@derive(Copy)
+pub struct Foe {
+    kind: FoeKind, x: i64, y: i64, dx: i64, dy: i64, home: i64, hp: i64, full: i64,
+    design: u64 = 0, age: u64 = 0, hurt: u64 = 0,
+    /// The wave that sent it, from 1, or 0.
+    wave: u64 = 0,
+    /// Always leaves a pickup. It flashes now and then.
+    loot: bool = false,
+    /// A gunner stops at `hold` for `stay` steps before it moves on.
+    hold: i64 = 0, stay: u64 = 0,
+    /// A dart that dives straight down where it was marked, instead of chasing the ship.
+    straight: bool = false,
+}
+
+@derive(Copy)
+pub struct Shot { x: i64, y: i64, dx: i64, dy: i64, live: bool = true }
+
+@derive(Copy)
+pub struct Drop { kind: DropKind, x: i64, y: i64, live: bool = true }
+
+/// A bit of fire or wreckage. It starts as `char`, a piece of what blew up, and burns out.
+@derive(Copy)
+pub struct Spark { x: i64, y: i64, dx: i64, dy: i64, char: u8, delay: u64 = 0, age: u64 = 0, life: u64 }
+
+@derive(Copy, Eq)
+pub enum BlastKind { Fire, Wave }
+
+/// An explosion, or just a ring of light. `size` is in cells across from its middle. The rendered
+/// look draws these; they never touch anything.
+@derive(Copy)
+pub struct Blast { kind: BlastKind = .Fire, x: i64, y: i64, size: i64, delay: u64 = 0, age: u64 = 0, life: u64 }
+
+/// Points drifting up from a kill.
+@derive(Copy)
+pub struct Prize { x: i64, y: i64, points: u64, age: u64 = 0 }
+
+@derive(Copy)
+pub struct Star { x: i64, y: i64, speed: i64 }
+
+/// Where the player wants to go: -1, 0 or 1 each way, or a place for the middle of the ship.
+@derive(Copy)
+pub struct Steer { x: i64 = 0, y: i64 = 0, target: Option<(i64, i64)> = .None }
+
+pub struct World {
+    sounds: Vec<SoundEvent> = [],
+    width: i64,
+    height: i64,
+    seed: u64,
+    rng: std.rand.Rng,
+    /// Only for looks, so effects never change how a run plays out.
+    fx: std.rand.Rng,
+    step: u64 = 0,
+    ship_x: i64,
+    ship_y: i64,
+    lean: i64 = 0,
+    run_x: u64 = 0,
+    run_y: u64 = 0,
+    safe: u64 = SAFE_STEPS,
+    lives: u64 = 3,
+    shield: u64 = 1,
+    bombs: u64 = 2,
+    gun: u64 = 1,
+    fired: u64 = 0,
+    score: u64 = 0,
+    /// The score that earns the next ship. It doubles each time.
+    next_ship: u64 = FIRST_EXTRA_SHIP,
+    sector: u64 = 1,
+    sector_step: u64 = 0,
+    boss_called: bool = false,
+    /// How far the sky has scrolled.
+    sky: i64 = 0,
+    /// Steps left of the rush of stars into a new sector, a bomb's flash and a jolt.
+    warp: u64 = 80,
+    flash: u64 = 0,
+    shake: u64 = 0,
+    notice: str = "",
+    notice_left: u64 = 0,
+    /// A message waiting for the one on screen to end.
+    later: str = "",
+    /// The waves of this sector, the one running, and how each went.
+    plan: Vec<Wave> = [],
+    wave_at: u64 = 0,
+    tallies: Vec<Tally> = [],
+    /// Foes announced and on their way.
+    queue: Vec<Pending> = [],
+    /// Times the ship was hit this sector.
+    hits: u64 = 0,
+    /// The boss's phase, 1 to 3, or 0 before it comes; steps left of its charge; big attacks so far.
+    boss_phase: u64 = 0,
+    charge: u64 = 0,
+    volley: u64 = 0,
+    /// The column of the safe lane through a curtain, and how long it stays marked.
+    lane: i64 = 0,
+    lane_left: u64 = 0,
+    stars: Vec<Star> = [],
+    foes: Vec<Foe> = [],
+    shots: Vec<Shot> = [],
+    foe_shots: Vec<Shot> = [],
+    drops: Vec<Drop> = [],
+    sparks: Vec<Spark> = [],
+    blasts: Vec<Blast> = [],
+    prizes: Vec<Prize> = [],
+}
+
+pub fn FoeKind.points(kind: FoeKind) -> u64 {
+    match kind { .Scout => 10, .Pebble => 5, .Weaver => 25, .Rock => 30, .Dart => 40, .Gunner => 60, .Boss => 1000 }
+}
+
+pub fn Foe.sprite(f: Foe) -> Vec<str> { f.kind.sprite(f.age / 10 % f.kind.frames(), f.design) }
+
+/// The cell a position falls in, rounding down on both sides of zero.
+pub fn cell_of(at: i64) -> i64 { if at >= 0 { at / CELL } else { (at + 1) / CELL - 1 } }
+
+/// How far into its cell a position is, from 0 to `CELL - 1`.
+pub fn part_of(at: i64) -> i64 { at - cell_of(at) * CELL }
+
+pub fn World.roll(mut w: World, n: i64) -> i64 { w.rng.below(n.to_u64()).to_i64() }
+
+/// A random number from `-n` to `n`, for looks only.
+pub fn World.jitter(mut w: World, n: i64) -> i64 { w.fx.below((2 * n + 1).to_u64()).to_i64() - n }
+
+pub fn World.new(width: i64, height: i64, seed: u64) -> World requires width >= MIN_WIDTH && height >= MIN_HEIGHT {
+    let w = World {
+        width, height, seed,
+        rng: std.rand.seeded(seed),
+        fx: std.rand.seeded(seed + 1_000_003),
+        ship_x: ((width - SHIP_WIDTH) / 2) * CELL,
+        ship_y: (height - SHIP_HEIGHT - 2) * CELL,
+    }
+    w.scatter_stars()
+    w.lay_out()
+    w.say(sector_name(1), 110)
+    w
+}
+
+priv fn World.scatter_stars(mut w: World) {
+    w.stars.clear()
+    let slow: [i64; 6] = [20, 20, 15, 10, 6, 4]
+    for i in 0..(w.width * w.height / 34).to_u64() {
+        let x = w.fx.below(w.width.to_u64()).to_i64() * CELL
+        let y = w.fx.below((w.height * CELL).to_u64()).to_i64()
+        w.stars.push(Star { x, y, speed: CELL / slow[i % 6] })
+    }
+}
+
+/// Fits the world to a resized window.
+pub fn World.resize(mut w: World, width: i64, height: i64) requires width >= MIN_WIDTH && height >= MIN_HEIGHT {
+    w.width = width
+    w.height = height
+    w.scatter_stars()
+    w.keep_ship_inside()
+}
+
+priv fn World.keep_ship_inside(mut w: World) {
+    w.ship_x = std.num.clamp(w.ship_x, 0, (w.width - SHIP_WIDTH) * CELL)
+    w.ship_y = std.num.clamp(w.ship_y, (w.height / 3) * CELL, (w.height - SHIP_HEIGHT - 1) * CELL)
+}
+
+pub fn World.say(mut w: World, text: str, steps: u64) {
+    w.notice = text.clone()
+    w.notice_left = steps
+}
+
+pub fn World.is_over(w: World) -> bool { w.lives == 0 }
+
+priv fn less(n: u64) -> u64 { if n > 0 { n - 1 } else { 0 } }
+
+/// Moves everything on by one step.
+pub fn World.advance(mut w: World, steer: Steer) {
+    w.step += 1
+    w.drift()
+    w.age_effects()
+    w.notice_left = less(w.notice_left)
+    w.safe = less(w.safe)
+    if !w.is_over() {
+        w.move_ship(steer)
+        w.fire()
+    }
+    w.move_shots()
+    w.hit_foes()
+    w.move_foes()
+    // Checked again after the foes move, so nothing passes through a shot.
+    w.hit_foes()
+    w.move_foe_shots()
+    if w.is_over() { return }
+    w.take_drops()
+    w.hit_ship()
+    w.direct()
+}
+
+/// Scrolls the sky. This is all that moves on the title screen.
+pub fn World.drift(mut w: World) {
+    w.sky += SKY_SPEED
+    let rush: i64 = if w.warp > 40 { 5 } else if w.warp > 0 { 3 } else { 1 }
+    w.warp = less(w.warp)
+    let bottom = w.height * CELL
+    for i in 0..w.stars.len() {
+        w.stars[i].y += w.stars[i].speed * rush
+        if w.stars[i].y >= bottom {
+            w.stars[i].y -= bottom
+            w.stars[i].x = w.fx.below(w.width.to_u64()).to_i64() * CELL
+        }
+    }
+}
+
+priv fn World.age_effects(mut w: World) {
+    w.flash = less(w.flash)
+    w.shake = less(w.shake)
+    for s in mut w.sparks {
+        if s.delay > 0 { s.delay -= 1 } else {
+            s.age += 1
+            s.x += s.dx
+            s.y += s.dy
+        }
+    }
+    w.sparks.retain { s => s.age < s.life }
+    for b in mut w.blasts { if b.delay > 0 { b.delay -= 1 } else { b.age += 1 } }
+    w.blasts.retain { b => b.age < b.life }
+    for p in mut w.prizes {
+        p.age += 1
+        p.y -= CELL / 10
+    }
+    w.prizes.retain { p => p.age < 45 }
+}
+
+priv fn World.move_ship(mut w: World, steer: Steer) {
+    let from = w.ship_x
+    if steer.target is .Some(to) {
+        let gap_x = to.0 - SHIP_WIDTH * CELL / 2 - w.ship_x
+        let gap_y = to.1 - SHIP_HEIGHT * CELL / 2 - w.ship_y
+        w.ship_x += std.num.clamp(gap_x, -2 * CELL, 2 * CELL)
+        w.ship_y += std.num.clamp(gap_y, -CELL, CELL)
+    } else {
+        w.run_x = if steer.x == 0 { 0 } else { w.run_x + 1 }
+        w.run_y = if steer.y == 0 { 0 } else { w.run_y + 1 }
+        w.ship_x += steer.x * (if w.run_x <= RUN_UP { CELL / 2 } else { CELL })
+        w.ship_y += steer.y * (if w.run_y <= RUN_UP { CELL / 4 } else { CELL / 2 })
+    }
+    w.keep_ship_inside()
+    w.lean = if w.ship_x < from { -1 } else if w.ship_x > from { 1 } else { 0 }
+}
+
+/// Steps between shots.
+priv fn World.reload(w: World) -> u64 { if w.gun >= 4 { 7 } else { 9 } }
+
+priv fn World.fire(mut w: World) {
+    if w.step % w.reload() != 0 { return }
+    w.fired = w.step
+    let nose = w.ship_x + 2 * CELL
+    w.cue(.Gun, nose)
+    let y = w.ship_y - CELL
+    if w.gun == 1 || w.gun >= 3 { w.shots.push(Shot { x: nose, y, dx: 0, dy: -CELL }) }
+    if w.gun >= 2 {
+        let lean: i64 = if w.gun >= 3 { CELL / 6 } else { 0 }
+        w.shots.push(Shot { x: nose - 2 * CELL, y: y + CELL, dx: -lean, dy: -CELL })
+        w.shots.push(Shot { x: nose + 2 * CELL, y: y + CELL, dx: lean, dy: -CELL })
+    }
+}
+
+priv fn World.move_shots(mut w: World) {
+    for s in mut w.shots {
+        s.x += s.dx
+        s.y += s.dy
+    }
+    let right = w.width * CELL
+    w.shots.retain { s => s.y >= 0 && s.x >= 0 && s.x < right }
+}
+
+/// Whether cell `(x, y)` touches a solid part of a foe.
+priv fn Foe.covers(f: Foe, x: i64, y: i64) -> bool {
+    let (width, height) = f.kind.size()
+    let col = x - cell_of(f.x)
+    let row = y - cell_of(f.y)
+    if col < 0 || row < 0 || col >= width || row >= height { return false }
+    is_solid(f.sprite(), col, row)
+}
+
+priv fn World.hit_foes(mut w: World) {
+    for i in 0..w.shots.len() {
+        let shot = w.shots[i]
+        for j in 0..w.foes.len() {
+            if w.foes[j].hp > 0 && w.shots[i].live && w.foes[j].covers(cell_of(shot.x), cell_of(shot.y)) {
+                w.shots[i].live = false
+                for _ in 0..2 {
+                    let dx = w.jitter(30)
+                    w.sparks.push(Spark { x: shot.x, y: shot.y, dx, dy: 24, char: 'x', life: 9 })
+                }
+                w.damage(j, 1)
+            }
+        }
+    }
+    w.shots.retain { s => s.live }
+    w.clear_dead()
+}
+
+priv fn World.clear_dead(mut w: World) { w.foes.retain { f => f.hp > 0 } }
+
+/// Hurts a foe. The dead stay in the list, with no `hp`, until `clear_dead`.
+priv fn World.damage(mut w: World, at: u64, amount: i64) {
+    if w.foes[at].hp <= 0 { return }
+    w.foes[at].hp -= amount
+    w.foes[at].hurt = 4
+    let foe = w.foes[at]
+    let (span, _) = foe.kind.size()
+    let center = foe.x + span * CELL / 2
+    if foe.hp > 0 {
+        w.cue(if foe.kind == .Boss { .BossHit } else { .Hit }, center)
+        return
+    }
+    w.cue(match foe.kind {
+        .Boss => .Breakup
+        .Rock | .Gunner => .Large
+        .Scout | .Weaver => .Medium
+        .Dart | .Pebble => .Small
+    }, center)
+    w.explode(foe)
+    let points = foe.kind.points() * w.sector
+    let (width, _) = foe.kind.size()
+    w.prizes.push(Prize { x: foe.x + (width / 2 - 1) * CELL, y: foe.y, points })
+    w.earn(points)
+    match foe.kind {
+        .Boss => w.win_sector()
+        .Rock => { if w.warp == 0 { w.shatter(foe) }; w.maybe_drop(foe) }
+        _ => w.maybe_drop(foe)
+    }
+}
+
+/// Throws every piece of the sprite outwards. A boss goes up in a chain of blasts.
+priv fn World.explode(mut w: World, foe: Foe) {
+    let (width, height) = foe.kind.size()
+    let rows = foe.sprite()
+    let big = foe.kind == .Boss
+    for row in 0..height {
+        for col in 0..width {
+            if !is_solid(rows, col, row) { continue }
+            let char = rows[row.to_u64()].byte(col.to_u64())
+            let dx = (2 * col - width + 1) * (if big { 2 } else { 7 }) + w.jitter(14)
+            let dy = (2 * row - height + 1) * (if big { 3 } else { 6 }) + w.jitter(9) + foe.dy / 2
+            let delay: u64 = if big { w.fx.below(50) } else { 0 }
+            let life = 16 + w.fx.below(if big { 40 } else { 18 })
+            w.sparks.push(Spark { x: foe.x + col * CELL, y: foe.y + row * CELL, dx, dy, char, delay, life })
+        }
+    }
+    let x = foe.x + width * CELL / 2
+    let y = foe.y + height * CELL / 2
+    if big {
+        w.shake = 40
+        for i in 0..16u64 {
+            let side = w.jitter(11) * CELL
+            let up = w.jitter(3) * CELL
+            let size = 4 + w.fx.below(5).to_i64()
+            w.blasts.push(Blast { x: x + side, y: y + up, size, delay: i * 3, life: 34 })
+        }
+        w.blasts.push(Blast { x, y, size: 26, delay: 44, life: 64 })
+        w.blasts.push(Blast { kind: .Wave, x, y, size: 60, delay: 46, life: 50 })
+    } else {
+        w.blasts.push(Blast { x, y, size: width / 2 + 2, life: 24 + (width * 2).to_u64() })
+    }
+}
+
+/// Breaks a rock into smaller ones.
+priv fn World.shatter(mut w: World, rock: Foe) {
+    for dx in [-20i64, 5, 24] {
+        w.foes.push(Foe {
+            kind: .Pebble, x: rock.x + 2 * CELL, y: rock.y + CELL, dx, dy: w.fall(5, false),
+            home: rock.x, hp: 1, full: 1,
+        })
+    }
+}
+
+pub fn World.earn(mut w: World, points: u64) {
+    w.score += points
+    if w.score < w.next_ship { return }
+    w.next_ship *= 2
+    if w.lives < MAX_LIVES && !w.is_over() {
+        w.lives += 1
+        w.ship_cue(.Extra)
+        w.say("EXTRA SHIP", 90)
+    }
+}
+
+priv fn World.win_sector(mut w: World) {
+    w.cue(.Sector, w.width * CELL / 2)
+    w.sector_step = 0
+    w.boss_called = false
+    w.bombs += 1
+    w.warp = 150
+    w.foe_shots.clear()
+    // The boss's escorts go down with it, and drop what they carried.
+    for i in 0..w.foes.len() {
+        if w.foes[i].hp > 0 && w.foes[i].kind != .Boss { w.damage(i, w.foes[i].hp) }
+    }
+    w.sector += 1
+    w.later = ""
+    let flawless = w.hits == 0
+    w.lay_out()
+    w.say(sector_name(w.sector), 150)
+    if flawless {
+        let points = 500 * (w.sector - 1)
+        w.prizes.push(Prize { x: (w.width / 2 - 2) * CELL, y: (w.height / 2) * CELL, points })
+        w.earn(points)
+        w.later = "FLAWLESS +$points"
+    }
+}
+
+priv fn World.maybe_drop(mut w: World, foe: Foe) {
+    if foe.loot {
+        w.drops.push(Drop { kind: w.needed(), x: std.num.clamp(foe.x + CELL, 0, (w.width - 3) * CELL), y: foe.y })
+        return
+    }
+    let chance: i64 = match foe.kind { .Gunner => 40, .Pebble => 3, _ => 10 }
+    if w.roll(100) >= chance { return }
+    let pick = w.roll(10)
+    let kind: DropKind = if pick < 5 { .Gun } else if pick < 8 { .Shield } else { .Bomb }
+    w.drops.push(Drop { kind, x: std.num.clamp(foe.x + CELL, 0, (w.width - 3) * CELL), y: foe.y })
+}
+
+priv fn World.move_foes(mut w: World) {
+    let right = w.width * CELL
+    for i in 0..w.foes.len() {
+        let f = w.foes[i]
+        f.age += 1
+        f.hurt = less(f.hurt)
+        let (width, _) = f.kind.size()
+        let edge = right - width * CELL
+        match f.kind {
+            .Weaver => {
+                // Eight cells either way, one cell every three frames.
+                let t = (f.age % 96).to_i64()
+                f.x = f.home + ((if t < 48 { t } else { 96 - t }) - 24) * CELL / 3
+                f.y += f.dy
+            }
+            .Dart => {
+                let gap = w.ship_x + CELL - f.x
+                if !f.straight && f.y < w.ship_y - 4 * CELL { f.x += std.num.clamp(gap, -CELL / 4, CELL / 4) }
+                f.y += f.dy
+            }
+            .Boss => {
+                // It holds still while it charges.
+                if f.y < 0 { f.y += CELL / 8 } else if w.charge == 0 { f.x += f.dx }
+                if f.x <= 0 { f.dx = f.dx.abs() }
+                if f.x >= edge { f.dx = -f.dx.abs() }
+                if f.hp * 2 < f.full && f.age % 5 == 0 { w.smoke(f) }
+            }
+            .Rock | .Pebble => {
+                f.x += f.dx
+                f.y += f.dy
+                if f.x <= 0 { f.dx = f.dx.abs() }
+                if f.x >= edge { f.dx = -f.dx.abs() }
+            }
+            .Scout | .Gunner => if f.stay > 0 && f.y >= f.hold { f.stay -= 1 } else { f.y += f.dy }
+        }
+        if f.loot && f.age % 24 == 0 { f.hurt = 2 }
+        f.x = std.num.clamp(f.x, 0, edge)
+        w.foes[i] = f
+        if !w.is_over() { w.foe_fire(f) }
+    }
+    let bottom = w.height * CELL
+    for f in w.foes {
+        if f.y >= bottom && f.wave > 0 && f.wave <= w.tallies.len() { w.tallies[f.wave - 1].lost += 1 }
+    }
+    w.foes.retain { f => f.y < bottom }
+}
+
+/// Fire pouring out of a damaged boss.
+priv fn World.smoke(mut w: World, f: Foe) {
+    let x = f.x + (3 + w.fx.below(19).to_i64()) * CELL
+    let y = f.y + (1 + w.fx.below(4).to_i64()) * CELL
+    let dx = w.jitter(12)
+    w.sparks.push(Spark { x, y, dx, dy: -20, char: '%', life: 24 })
+}
+
+pub fn World.foe_shot_speed(w: World) -> i64 {
+    w.fall(3, true)
+}
+
+/// Aims at the ship from `(x, y)`, with `lean` added sideways for a fan of shots.
+pub fn World.aim(mut w: World, x: i64, y: i64, lean: i64) {
+    let speed = w.foe_shot_speed()
+    let drop = std.num.max(w.ship_y - y, 4 * CELL)
+    let dx = std.num.clamp((w.ship_x + 2 * CELL - x) * speed / drop, -40, 40)
+    w.foe_shots.push(Shot { x, y, dx: dx + lean, dy: speed })
+}
+
+priv fn World.foe_fire(mut w: World, f: Foe) {
+    let before = w.foe_shots.len()
+    if f.y < 0 || f.y > w.ship_y { return }
+    match f.kind {
+        .Gunner => if f.age % gunner_reload(w.sector) == 40 { w.aim(f.x + 3 * CELL, f.y + 3 * CELL, 0) }
+        .Weaver => if w.sector >= 2 && f.age % 150 == 50 { w.aim(f.x + 2 * CELL, f.y + 2 * CELL, 0) }
+        .Boss => w.boss_fire(f)
+        _ => {}
+    }
+    if w.foe_shots.len() > before { w.cue(.Enemy, w.foe_shots[before].x) }
+}
+
+priv fn World.move_foe_shots(mut w: World) {
+    for s in mut w.foe_shots {
+        s.x += s.dx
+        s.y += s.dy
+    }
+    let right = w.width * CELL
+    let bottom = w.height * CELL
+    w.foe_shots.retain { s => s.y < bottom && s.x >= 0 && s.x < right }
+}
+
+priv fn World.take_drops(mut w: World) {
+    let left = cell_of(w.ship_x)
+    let top = cell_of(w.ship_y)
+    for i in 0..w.drops.len() {
+        w.drops[i].y += CELL / 8
+        let d = w.drops[i]
+        let col = cell_of(d.x) - left
+        let row = cell_of(d.y) - top
+        if col > -3 && col < SHIP_WIDTH && row >= 0 && row < SHIP_HEIGHT {
+            w.drops[i].live = false
+            w.cue(match d.kind { .Gun => .GunUp, .Shield => .ShieldUp, .Bomb => .BombUp }, d.x + CELL)
+            w.ring(6, 20)
+            match d.kind {
+                .Gun => if w.gun < MAX_GUN { w.gun += 1; w.say("GUN UP", 60) } else { w.bonus(d) }
+                .Shield => if w.shield < MAX_SHIELD { w.shield += 1; w.say("SHIELD UP", 60) } else { w.bonus(d) }
+                .Bomb => { w.bombs += 1; w.say("EXTRA BOMB", 60) }
+            }
+        }
+    }
+    let bottom = w.height * CELL
+    w.drops.retain { d => d.live && d.y < bottom }
+}
+
+/// Points for a drop the ship has no room for.
+priv fn World.bonus(mut w: World, d: Drop) {
+    w.prizes.push(Prize { x: d.x, y: d.y, points: 200 })
+    w.earn(200)
+}
+
+priv fn World.hit_ship(mut w: World) {
+    if w.safe > 0 { return }
+    let x = cell_of(w.ship_x)
+    let y = cell_of(w.ship_y)
+    // Only the middle of the ship can be shot, so near misses are misses.
+    for i in 0..w.foe_shots.len() {
+        let s = w.foe_shots[i]
+        let row = cell_of(s.y) - y
+        if cell_of(s.x) == x + 2 && row >= 0 && row < SHIP_HEIGHT {
+            w.foe_shots[i].y = w.height * CELL
+            w.hurt_ship()
+            return
+        }
+    }
+    let ship = ship_sprite(w.lean)
+    for i in 0..w.foes.len() {
+        let f = w.foes[i]
+        for row in 0..SHIP_HEIGHT {
+            for col in 0..SHIP_WIDTH {
+                if is_solid(ship, col, row) && f.covers(x + col, y + row) {
+                    w.damage(i, 4)
+                    w.clear_dead()
+                    w.hurt_ship()
+                    return
+                }
+            }
+        }
+    }
+}
+
+/// A ring of light running outwards from the ship.
+priv fn World.ring(mut w: World, size: i64, life: u64) {
+    w.blasts.push(Blast { kind: .Wave, x: w.ship_x + SHIP_WIDTH * CELL / 2, y: w.ship_y + SHIP_HEIGHT * CELL / 2, size, life })
+}
+
+priv fn World.hurt_ship(mut w: World) {
+    w.safe = SAFE_STEPS
+    w.hits += 1
+    if w.shield > 0 {
+        w.shield -= 1
+        w.ship_cue(.Shield)
+        w.ring(7, 22)
+        w.say("SHIELD HIT", 60)
+        return
+    }
+    let ship = ship_sprite(0)
+    for row in 0..SHIP_HEIGHT {
+        for col in 0..SHIP_WIDTH {
+            if !is_solid(ship, col, row) { continue }
+            for _ in 0..3 {
+                let dx = (col - 2) * 14 + w.jitter(26)
+                let dy = (row - 1) * 12 + w.jitter(16)
+                let life = 24 + w.fx.below(30)
+                let char = ship[row.to_u64()].byte(col.to_u64())
+                w.sparks.push(Spark { x: w.ship_x + col * CELL, y: w.ship_y + row * CELL, dx, dy, char, life })
+            }
+        }
+    }
+    w.shake = 24
+    w.blasts.push(Blast { x: w.ship_x + SHIP_WIDTH * CELL / 2, y: w.ship_y + SHIP_HEIGHT * CELL / 2, size: 8, life: 46 })
+    w.ring(20, 40)
+    w.lives -= 1
+    w.ship_cue(.Lost)
+    if w.gun > 1 { w.gun -= 1 }
+    if w.lives > 0 { w.say("SHIP LOST", 90) }
+}
+
+/// Clears the sky: destroys every shot and small foe, and hurts a boss.
+pub fn World.bomb(mut w: World) -> bool {
+    if w.bombs == 0 || w.is_over() { return false }
+    w.bombs -= 1
+    w.ship_cue(.Bomb)
+    w.flash = 14
+    w.ring(64, 44)
+    w.foe_shots.clear()
+    // Rocks add pebbles to the list as they break, and those survive.
+    for i in 0..w.foes.len() { w.damage(i, 18) }
+    w.clear_dead()
+    true
+}
+
+/// Enough to last through three phases, even with a full gun.
+pub fn boss_hp(sector: u64) -> i64 { 130 + std.num.min(sector, 8).to_i64() * 40 }
+
+/// Frames a foe takes to fall one row, quickest first. Each divides `CELL`.
+priv const TEMPO: [i64; 10] = [2, 3, 4, 5, 6, 8, 10, 12, 15, 20]
+
+/// Fall speed for a place in `TEMPO`. Foes and their shots speed up every three sectors, and are slower in a short
+/// window, where there is less time to react.
+priv fn World.fall(w: World, place: u64, quickens: bool) -> i64 {
+    let slower: u64 = if w.height < 24 { 2 } else if w.height < 32 { 1 } else { 0 }
+    let quicker = if quickens { std.num.min(w.sector / 3, place - 1) } else { 0 }
+    CELL / TEMPO[place + slower - quicker]
+}
+
+/// Steps between a gunner's shots.
+pub fn gunner_reload(sector: u64) -> u64 { 110 - std.num.min(sector * 6, 60) }
+
+pub fn World.spawn(mut w: World, kind: FoeKind, x: i64, y: i64) {
+    let level = std.num.min(w.sector, 9).to_i64()
+    let (width, height) = kind.size()
+    let (dx, dy, hp) = match kind {
+        .Scout => (0i64, w.fall(4, true), 1 + level / 6),
+        .Weaver => (0i64, w.fall(5, true), 1 + level / 3),
+        .Dart => (0i64, w.fall(2, true), 1i64),
+        .Rock => (w.roll(31) - 15, w.fall(6, true), 4 + level / 2),
+        .Pebble => (w.roll(41) - 20, w.fall(5, false), 1i64),
+        .Gunner => (0i64, w.fall(7, false), 3 + level),
+        .Boss => (CELL / (if level >= 6 { 3 } else if level >= 3 { 4 } else { 5 }), 0i64, boss_hp(w.sector)),
+    }
+    let left = std.num.clamp(x, 0, w.width - width) * CELL
+    let design = (w.sector - 1) % BOSS_DESIGNS
+    w.foes.push(Foe { kind, x: left, y: (y - height) * CELL, dx, dy, home: left, hp, full: hp, design })
+}

@@ -1,0 +1,56 @@
+namespace starfall
+
+test "native steering tracks key releases and pauses safely on focus loss" {
+    let g = Game.new(116, 30, 827)
+    g.has_releases = true
+    assert g.native(NativeInput { key: 32, down: 1 })
+    assert g.phase == .Playing
+    let x = g.world.ship_x
+    assert g.native(NativeInput { key: 100, down: 1 })
+    for _ in 0..15 { g.tick() }
+    assert g.world.ship_x > x && g.steer().x == 1
+    assert g.native(NativeInput { key: 100 })
+    assert g.steer().x == 0
+    assert g.native(NativeInput { key: 97, down: 1 })
+    assert g.native(NativeInput { key: -1 })
+    assert g.phase == .Paused && g.steer().x == 0
+    let step = g.world.step
+    g.tick()
+    assert g.world.step == step
+    assert g.native(NativeInput { key: 27, down: 1 })
+    assert g.phase == .Playing
+    assert !g.native(NativeInput { key: 113, down: 1 })
+}
+
+test "mouse steering is in world units, bombs and retries stay single events" {
+    let g = Game.new(116, 30, 411)
+    let click = NativeInput { key: -2, down: 1, x: 1200, y: 1800 }
+    assert g.native(click)
+    assert g.world.bombs == 2 && g.phase == .Playing
+    assert g.native(NativeInput { key: -2, x: 1200, y: 1800 })
+    for _ in 0..40 { g.tick() }
+    assert g.world.ship_x + 5 * CELL / 2 == 1200 && g.world.ship_y + 3 * CELL / 2 == 1800
+    assert g.native(click) && g.world.bombs == 1
+    g.world.lives = 0
+    g.tick()
+    assert g.phase == .Over
+    assert g.native(click) && g.phase == .Playing && g.world.lives == 3 && g.world.bombs == 2
+}
+
+test "render command records match the C and shader inputs" {
+    assert std.mem.size_of<Instance>() == 48
+    assert std.mem.size_of<Particle>() == 48
+    assert std.mem.size_of<VideoFrame>() == 104
+    assert std.mem.size_of<Marker>() == 16
+    assert std.mem.size_of<NativeInput>() == 16
+}
+
+test "a warning and the curtain gap use the exact combat coordinates" {
+    let w = World.new(116, 30, 53)
+    w.queue.push(Pending { x: 24, kind: .Dart, at: 41 })
+    w.lane = 82
+    w.lane_left = 48
+    let f = Flight {}
+    f.battle(w, 0.0, 0.0)
+    assert f.markers.len() == 2 && f.markers[0].x == 25.5 && f.markers[1].x == 82.5
+}

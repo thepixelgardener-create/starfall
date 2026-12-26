@@ -1,0 +1,575 @@
+/// "Periapsis II" — procedural synthwave OST at 125 BPM (one 16th = 5,760 stereo frames).
+/// Five distinct themes/sectors: Title ("Neon Horizon", Am), Sector 1 ("Starlight Drift", Am),
+/// Sector 2 ("Cobalt Nebula", D Dorian/Minor), Sector 3 ("Solar Citadel", Fm), and Boss
+/// ("Event Horizon", E Phrygian). Changes land cleanly on the next 8th while echoes ring out.
+namespace starfall
+
+pub const PULSE: u64 = 2880
+pub const RATE: f32 = 48000.0
+
+@derive(Copy, Eq)
+pub enum Theme { Title, Flight, Boss, End }
+
+@derive(Copy)
+pub struct ScoreState {
+    theme: Theme = .Title, sector: u64 = 1, build: u64 = 0,
+    mode: SoundMode = .All, paused: bool = false,
+    music_volume: i32 = 10, effects_volume: i32 = 10,
+}
+
+pub fn score_state(g: Game) -> ScoreState {
+    let theme: Theme = match g.phase {
+        .Title => .Title
+        .Over => .End
+        _ => if g.world.boss_called { .Boss } else { .Flight }
+    }
+    ScoreState { theme, sector: g.world.sector, build: std.num.min(2, g.world.sector_step / (SECTOR_STEPS / 3)),
+        music_volume: g.music_volume, effects_volume: g.effects_volume, mode: g.sound, paused: g.phase == .Paused }
+}
+
+pub fn hz(key: i64) -> f32 { 55.0 * audio.fast_exp2((key - 33).to_f32() / 12.0) }
+
+/// Selects the analog pad & lead patches and stereo delay timing for the active theme/sector.
+priv fn Mixer.apply_palette(mut m: Mixer) {
+    let route = (m.sector - 1) % 3
+    match m.theme {
+        .Title => {
+            m.pad.set_patch(patch_pad_cs80())
+            m.lead.set_patch(patch_lead_title())
+            m.chorus.set_mode(audio.EnsembleMode.Solina)
+            m.chorus.set_params(0.58, 1.05, 0.64)
+            m.delay.set_params(360.0, 0.44)
+            m.room.set_params(2.15, 30.0, 0.34)
+        }
+        .Boss => {
+            m.pad.set_patch(patch_pad_boss())
+            m.lead.set_patch(patch_lead_boss())
+            m.chorus.set_mode(audio.EnsembleMode.JunoII)
+            m.chorus.set_params(0.82, 0.88, 0.52)
+            m.delay.set_params(240.0, 0.38)
+            m.room.set_params(1.50, 22.0, 0.38)
+        }
+        .Flight => {
+            if route == 0 {
+                m.pad.set_patch(patch_pad_juno())
+                m.lead.set_patch(patch_lead_outrun())
+                m.chorus.set_mode(audio.EnsembleMode.JunoII)
+                m.chorus.set_params(0.76, 1.05, 0.62)
+                m.delay.set_params(360.0, 0.42)
+                m.room.set_params(1.75, 26.0, 0.36)
+            } else if route == 1 {
+                m.pad.set_patch(patch_pad_juno())
+                m.lead.set_patch(patch_lead_funk())
+                m.chorus.set_mode(audio.EnsembleMode.JunoII)
+                m.chorus.set_params(0.64, 0.95, 0.56)
+                m.delay.set_params(360.0, 0.38)
+                m.room.set_params(1.55, 22.0, 0.38)
+            } else {
+                m.pad.set_patch(patch_pad_cs80())
+                m.lead.set_patch(patch_lead_solar())
+                m.chorus.set_mode(audio.EnsembleMode.Solina)
+                m.chorus.set_params(0.72, 1.10, 0.64)
+                m.delay.set_params(360.0, 0.44)
+                m.room.set_params(1.90, 28.0, 0.35)
+            }
+        }
+        .End => {
+            m.pad.all_notes_off()
+            m.lead.all_notes_off()
+            m.bass.release()
+        }
+    }
+}
+
+/// Returns `(bass_root, pad_chord_4_notes)` for the current bar in each theme/sector.
+priv fn harmony_for(theme: Theme, route: u64, bar: u64) -> (i64, [i64; 4]) {
+    if theme == .Title {
+        // A Minor ("Neon Horizon"): smooth voice-led 9th & maj7 synthwave voicings
+        let roots: [i64; 16] = [33, 29, 36, 31, 33, 29, 38, 28, 29, 31, 33, 40, 38, 29, 31, 28]
+        let chords: [[i64; 4]; 16] = [
+            [57, 60, 64, 71], [53, 60, 64, 69], [55, 60, 62, 67], [55, 59, 64, 67],
+            [57, 60, 64, 71], [53, 60, 64, 69], [57, 62, 64, 69], [56, 59, 64, 68],
+            [53, 60, 64, 69], [55, 59, 64, 67], [57, 60, 64, 71], [55, 60, 64, 72],
+            [57, 62, 65, 69], [53, 60, 64, 69], [55, 59, 62, 67], [56, 59, 64, 68],
+        ]
+        return (roots[bar], chords[bar])
+    }
+    if theme == .Boss {
+        // E Phrygian / Phrygian Dominant ("Event Horizon")
+        let roots: [i64; 16] = [28, 29, 28, 31, 28, 36, 38, 35, 36, 38, 28, 29, 33, 29, 35, 35]
+        let chords: [[i64; 4]; 16] = [
+            [52, 59, 64, 67], [53, 60, 65, 69], [52, 59, 64, 67], [55, 59, 62, 67],
+            [52, 59, 64, 67], [55, 60, 64, 67], [57, 62, 65, 69], [54, 59, 63, 69],
+            [55, 60, 64, 67], [57, 62, 65, 69], [52, 59, 64, 67], [53, 60, 65, 69],
+            [57, 60, 64, 69], [53, 60, 65, 69], [54, 59, 63, 69], [54, 59, 63, 71],
+        ]
+        return (roots[bar], chords[bar])
+    }
+    if route == 0 {
+        // Sector 1: A Minor ("Starlight Drift" — classic heroic Outrun)
+        let roots: [i64; 16] = [33, 33, 29, 31, 33, 36, 38, 28, 29, 31, 33, 36, 38, 29, 31, 28]
+        let chords: [[i64; 4]; 16] = [
+            [57, 60, 64, 69], [57, 60, 64, 71], [53, 60, 64, 69], [55, 59, 62, 67],
+            [57, 60, 64, 69], [55, 60, 64, 67], [57, 62, 65, 69], [56, 59, 64, 68],
+            [53, 60, 64, 69], [55, 59, 62, 67], [57, 60, 64, 71], [55, 60, 64, 72],
+            [57, 62, 65, 69], [53, 60, 64, 69], [55, 59, 64, 67], [56, 59, 64, 68],
+        ]
+        return (roots[bar], chords[bar])
+    }
+    if route == 1 {
+        // Sector 2: D Minor / Dorian ("Cobalt Nebula" — groovy cyber-funk)
+        let roots: [i64; 16] = [38, 34, 36, 33, 38, 31, 34, 33, 34, 36, 38, 29, 31, 38, 28, 33]
+        let chords: [[i64; 4]; 16] = [
+            [53, 57, 62, 64], [53, 58, 62, 65], [55, 60, 62, 67], [55, 57, 60, 64],
+            [53, 57, 62, 64], [55, 59, 62, 65], [53, 58, 62, 65], [55, 57, 61, 64],
+            [53, 58, 62, 65], [55, 60, 64, 67], [53, 57, 62, 64], [53, 57, 60, 65],
+            [55, 58, 62, 65], [53, 57, 62, 69], [55, 59, 62, 64], [55, 57, 61, 67],
+        ]
+        return (roots[bar], chords[bar])
+    }
+    // Sector 3: F Minor ("Solar Citadel" — urgent space-opera neon)
+    let roots: [i64; 16] = [29, 37, 39, 36, 29, 32, 34, 36, 37, 39, 29, 32, 34, 36, 37, 36]
+    let chords: [[i64; 4]; 16] = [
+        [53, 56, 60, 65], [53, 56, 60, 61], [55, 58, 63, 67], [55, 58, 60, 63],
+        [53, 56, 60, 65], [56, 60, 63, 68], [53, 58, 61, 65], [55, 58, 60, 64],
+        [53, 56, 61, 65], [55, 58, 63, 67], [53, 56, 60, 67], [56, 60, 63, 68],
+        [53, 58, 61, 65], [55, 58, 60, 67], [53, 56, 61, 65], [55, 58, 64, 67],
+    ]
+    (roots[bar], chords[bar])
+}
+
+/// Triggers the 80s synthwave rhythm section + stereo Simmons tom fills + sidechain pump.
+priv fn Mixer.rhythm(mut m: Mixer, i: u64, bar: u64, route: u64, lift: u64) {
+    let boss = m.theme == .Boss
+    let title = m.theme == .Title
+    let b = bar >= 8
+    let fill4 = bar % 4 == 3 && i >= 12
+    let big_fill = (bar == 7 || bar == 15) && i >= 10
+    let energy = if boss { 2 + std.num.min(1u64, m.cycle) } else { lift }
+    let bright = if boss { 0.85 } else if title { 0.42 } else { 0.52 + 0.16 * lift.to_f32() }
+
+    // 1. Kick pattern (distinct rhythmic identity per theme & sector)
+    let kick = if title {
+        if b { i % 4 == 0 || (bar % 2 == 1 && i == 14) }
+        else { i == 0 || i == 10 || (bar % 2 == 1 && i == 6) }
+    } else if boss {
+        if big_fill { i == 0 || i == 4 || i == 8 }
+        else if b || m.cycle > 0 { i % 4 == 0 || i == 2 || i == 7 || i == 10 || i == 14 }
+        else { i % 4 == 0 || i == 3 || i == 10 || i == 14 }
+    } else if route == 0 {
+        // Sector 1: Classic driving Outrun 4-on-the-floor + syncopated pickup
+        i % 4 == 0 || ((lift >= 1 || b) && bar % 2 == 1 && i == 14)
+    } else if route == 1 {
+        // Sector 2: Syncopated cyber-funk breakbeat groove
+        i == 0 || i == 3 || i == 6 || i == 10 || ((lift >= 1 || b) && i == 12) || (lift == 2 && bar % 2 == 1 && i == 15)
+    } else {
+        // Sector 3: High-velocity dark-neon gallop
+        i % 4 == 0 || i == 11 || ((lift >= 1 || b) && i == 14) || (lift == 2 && b && i == 6)
+    }
+    if kick && !(big_fill && i >= 12) {
+        let k_vel: f32 = if i % 4 == 0 { 1.0 } else { 0.80 }
+        let k_pitch: f32 = if boss { 0.94 } else if route == 2 { 1.03 } else { 1.0 }
+        m.drums.trigger(.Kick, k_vel * (if title && !b { 0.82 } else { 1.0 }), 0.0, k_pitch, bright)
+        m.sc_low.trigger_kick(if title && !b { 0.65 } else { k_vel })
+        m.sc_high.trigger_kick(if title && !b { 0.45 } else { k_vel * 0.85 })
+    }
+
+    // 2. Iconic 80s gated-reverb snare + clap + funky ghost notes
+    let snare = if title && !b { i == 8 }
+        else { i == 4 || i == 12 }
+    if snare && !(big_fill && i == 12) {
+        let s_vel: f32 = if title && !b { 0.85 } else if boss { 1.08 } else { 0.96 }
+        let s_pitch: f32 = if boss { 0.92 } else if route == 1 { 1.08 } else { 1.0 }
+        m.drums.trigger(.Snare, s_vel, 0.0, s_pitch, bright)
+        // Layer crisp 80s stereo clap in B sections, Sector 2 funk, or Boss
+        if boss || b || route == 1 || lift >= 1 {
+            m.drums.trigger(.Clap, s_vel * (if route == 1 { 0.68 } else { 0.50 }), if i == 4 { -0.14 } else { 0.14 }, 1.0, bright)
+        }
+    }
+    // Funky ghost snares (Sector 2 and high-build Sector 1/3)
+    if !title && !big_fill {
+        let ghost = (route == 1 && (i == 9 || (bar % 2 == 0 && i == 15)))
+            || (route == 2 && lift >= 1 && i == 9)
+            || (boss && i == 9 && bar % 2 == 1)
+        if ghost {
+            m.drums.trigger(.GhostSnare, 0.46, -0.16, 1.05, bright)
+        }
+    }
+
+    // 3. Stereo Simmons/LinnDrum Tom & Snare Fills on bar 3, 7, 11, 15
+    if big_fill {
+        if i == 10 { m.drums.trigger(.TomHi, 0.90, -0.58, 1.0, bright) }
+        if i == 11 { m.drums.trigger(.TomHi, 0.72, -0.42, 0.96, bright) }
+        if i == 12 { m.drums.trigger(.TomMid, 0.95, -0.10, 1.0, bright) }
+        if i == 13 { m.drums.trigger(.TomMid, 0.78, 0.12, 0.95, bright) }
+        if i == 14 { m.drums.trigger(.TomLow, 1.00, 0.45, 1.0, bright) }
+        if i == 15 {
+            m.drums.trigger(.TomLow, 0.92, 0.62, 0.90, bright)
+            if boss { m.drums.trigger(.Snare, 0.85, 0.0, 0.95, bright) }
+        }
+    } else if fill4 {
+        if i == 13 { m.drums.trigger(.TomHi, 0.72, -0.45, 1.0, bright) }
+        if i == 14 { m.drums.trigger(.TomMid, 0.80, 0.05, 1.0, bright) }
+        if i == 15 { m.drums.trigger(.TomLow, 0.86, 0.48, 1.0, bright) }
+    }
+
+    // 4. Metallic 80s Hi-Hats with velocity groove & offbeat open-hat lift
+    let hat_step = if title && !b { i % 4 == 2 }
+        else if boss || energy >= 2 || b { true }
+        else if route == 1 { i % 2 == 0 || i == 3 || i == 7 || i == 11 || i == 15 }
+        else { i % 2 == 0 || (lift >= 1 && i % 4 == 3) }
+    if hat_step && !big_fill {
+        let open = (i == 14 && (!title || b))
+            || (i == 6 && (boss || lift >= 1 || (b && bar % 2 == 1)))
+            || (boss && i % 4 == 2 && m.cycle > 0)
+        let h_vel: f32 = if open { 0.88 }
+            else if i % 4 == 2 { 0.76 }
+            else if i % 4 == 0 { 0.48 }
+            else { 0.36 }
+        let h_pan: f32 = if open { 0.44 } else if i % 2 == 0 { -0.38 } else { 0.34 }
+        m.drums.trigger(if open { .OpenHat } else { .ClosedHat }, h_vel * (if title && !b { 0.72 } else { 1.05 }), h_pan, 1.0, bright)
+    }
+
+    // 5. Silky metallic Crash Cymbal on section arrivals
+    let crash = (bar == 0 || bar == 8) && i == 0
+        || (boss && bar % 4 == 0 && i == 0)
+        || (lift == 2 && bar % 4 == 0 && i == 0 && !title)
+    if crash {
+        m.drums.trigger(.Crash, if boss { 0.92 } else if title { 0.65 } else { 0.80 }, if bar % 8 == 0 { 0.36 } else { -0.36 }, 1.0, bright)
+    }
+}
+
+/// Triggers the driving Reese/Moog synthwave bassline.
+priv fn Mixer.bassline(mut m: Mixer, root: i64, bar: u64, i: u64, route: u64, lift: u64) {
+    let title = m.theme == .Title
+    let boss = m.theme == .Boss
+    let b = bar >= 8
+    if i == 0 {
+        let lift_f = lift.to_f32()
+        let cyc_f = std.num.min(2u64, m.cycle).to_f32()
+        m.bass.set_tone(audio.ReeseTone {
+            cutoff_hz: if boss { 620.0 + 130.0 * cyc_f + (if b { 140.0 } else { 0.0 }) }
+                else if title { if b { 420.0 } else { 310.0 } }
+                else if route == 1 { 460.0 + 145.0 * lift_f }
+                else if route == 2 { 510.0 + 155.0 * lift_f }
+                else { 420.0 + 140.0 * lift_f }
+            resonance: if boss { 0.44 } else if route == 1 { 0.42 } else { 0.32 }
+            grit: if boss { 0.72 } else if title { 0.20 } else if route == 2 { 0.48 } else { 0.32 + 0.08 * lift_f }
+            warm: if title { 0.78 } else { 0.62 }
+            detune_cents: if boss { 20.0 } else if title { 12.0 } else { 11.5 }
+            interval_st: 12.0
+            pair_b_mix: if boss { 0.74 } else if lift >= 1 || b { 0.44 } else { 0.28 }
+            reese_mix: if boss { 1.08 } else if title { 0.72 } else { 0.90 }
+            sub_mix: if boss { 0.80 } else { 0.76 }
+            env_amt: if title && !b { 1.45 } else if boss { 2.40 } else { 2.15 }
+        })
+    }
+
+    if title {
+        if !b {
+            if i == 0 {
+                m.bass.trigger(hz(root), 0.26, 42000, 38.0, 12.0, 180.0, 0.0)
+            } else if i == 10 {
+                m.bass.trigger(hz(root + 12), 0.19, 14000, 26.0, 6.0, 110.0, 0.0)
+            }
+        } else if i % 2 == 0 {
+            let oct: i64 = if i == 6 || i == 14 { 12 } else { 0 }
+            m.bass.trigger(hz(root + oct), if i % 4 == 0 { 0.25 } else { 0.20 }, 6400, 8.0, 2.5, 58.0, 0.0)
+        }
+        return
+    }
+
+    if boss {
+        // Relentless E-Phrygian boss ostinato with octave & b2 (F) growl accents + tectonic bar dives
+        let hit = i % 2 == 0 || i == 3 || i == 7 || i == 11 || i == 15
+        if !hit { return }
+        let offset: i64 = if bar % 2 == 0 && (i == 6 || i == 14) { 1 } // ominous Phrygian b2 rub!
+            else if i == 3 || i == 11 { 12 }
+            else if i == 15 { if bar % 4 == 3 { 7 } else { 10 } }
+            else { 0 }
+        let dive: f32 = if i == 0 && (bar == 0 || bar == 8) { 0.55 } else { 0.0 }
+        let vel: f32 = if i % 4 == 0 { 0.30 } else if i % 2 == 0 { 0.24 } else { 0.20 }
+        m.bass.trigger(hz(root + offset), vel, 4500, 6.0, 1.8, 42.0, dive)
+        return
+    }
+
+    if route == 0 {
+        // Sector 1: Addictive rolling 16th-note Outrun octave bassline
+        let hit = i % 2 == 0 || (lift >= 1 && (i == 3 || i == 11)) || (lift == 2 && i == 15)
+        if !hit { return }
+        let oct: i64 = if i == 3 || i == 6 || i == 11 || i == 14 { 12 }
+            else if i == 15 { 7 }
+            else { 0 }
+        let vel: f32 = if i % 4 == 0 { 0.27 } else if i % 2 == 0 { 0.22 } else { 0.19 }
+        m.bass.trigger(hz(root + oct), vel, 4600, 6.0, 2.0, 48.0, 0.0)
+    } else if route == 1 {
+        // Sector 2: Syncopated bouncy cyber-funk bass with sliding octaves & passing tones
+        let hit = i == 0 || i == 3 || i == 6 || i == 8 || i == 10 || i == 13 || i == 14
+        if !hit { return }
+        let offset: i64 = if i == 3 || i == 10 { 12 }
+            else if i == 13 { 7 }
+            else if i == 14 && bar % 2 == 1 { 10 }
+            else { 0 }
+        let vel: f32 = if i == 0 || i == 6 || i == 10 { 0.28 } else { 0.21 }
+        let glide: f32 = if i == 10 || i == 14 { 20.0 } else { 5.0 }
+        m.bass.trigger(hz(root + offset), vel, if i == 3 || i == 13 { 3600 } else { 5400 }, glide, 2.0, 44.0, 0.0)
+    } else {
+        // Sector 3: Relentless galloping 16th-note space-opera bass (1-2-3 / 1-2-3 / 1-2 pulse)
+        let hit = i % 2 == 0 || i == 3 || i == 6 || i == 11 || i == 14 || (lift >= 1 && i == 15)
+        if !hit { return }
+        let oct: i64 = if i == 3 || i == 11 { 12 } else if i == 15 { 7 } else { 0 }
+        let accent = i == 0 || i == 3 || i == 6 || i == 8 || i == 11 || i == 14
+        let vel: f32 = if accent { 0.28 } else { 0.20 }
+        m.bass.trigger(hz(root + oct), vel, 4300, 5.0, 1.8, 42.0, 0.0)
+    }
+}
+
+/// Triggers lush voice-led Juno/CS-80 chord pads on bar downbeats with breathing filter sweeps.
+priv fn Mixer.pad_chords(mut m: Mixer, chord: [i64; 4], bar: u64, i: u64, lift: u64) {
+    let boss = m.theme == .Boss
+    let title = m.theme == .Title
+    // Smooth filter swell approaching bars 3, 7, 11, 15 turnarounds
+    let phrase_pos = ((bar % 4) * 16 + i).to_f32() / 64.0
+    let base_mw = if boss { 0.30 + 0.18 * std.num.min(2u64, m.cycle).to_f32() }
+        else if title { 0.16 + (if bar >= 8 { 0.24 } else { 0.0 }) }
+        else { 0.15 + 0.22 * lift.to_f32() }
+    let mw = audio.clamp_f32(base_mw + 0.30 * phrase_pos * phrase_pos, 0.0, 1.0)
+    m.pad.set_mod_wheel(mw)
+
+    if i == 0 {
+        m.pad.all_notes_off()
+        let vel: f32 = if boss { 0.44 } else if title { 0.62 } else { 0.54 }
+        for k in 0..4u64 {
+            m.pad.note_on(hz(chord[k]), vel)
+        }
+    } else if boss && i == 8 && bar % 2 == 1 {
+        // Staccato darksynth chord re-stab in Boss for urgent energy
+        m.pad.all_notes_off()
+        for k in 0..4u64 {
+            m.pad.note_on(hz(chord[k]), 0.48)
+        }
+    }
+}
+
+/// Triggers sparkling 16th-note stereo synthwave arpeggios into dotted-8th ping-pong delay.
+priv fn Mixer.arpeggio(mut m: Mixer, chord: [i64; 4], bar: u64, i: u64, route: u64, lift: u64) {
+    let title = m.theme == .Title
+    let boss = m.theme == .Boss
+    let b = bar >= 8
+
+    // Control when the arp enters so arrangements breathe and build!
+    if title && !b && i % 2 != 0 { return }
+    if !title && !boss && lift == 0 && !b && i % 2 != 0 { return }
+    if !title && !boss && lift == 0 && bar < 2 { return }
+
+    // Distinct melodic arp contour per theme/sector!
+    let pat: [u64; 8] = if title { [0, 2, 3, 2, 1, 2, 3, 1] }
+        else if boss { [0, 3, 2, 3, 0, 2, 1, 3] }
+        else if route == 0 { [0, 1, 2, 3, 2, 1, 3, 2] }
+        else if route == 1 { [0, 3, 1, 2, 3, 0, 2, 1] }
+        else { [0, 2, 1, 3, 2, 3, 1, 2] }
+
+    let idx = pat[(i + (bar % 2) * 2) % 8]
+    let oct_up: i64 = if (i % 8 == 3 || i % 8 == 7) && (b || lift >= 1 || boss) { 12 }
+        else if route == 2 && i % 4 == 2 { 12 }
+        else { 0 }
+    let midi = chord[idx] + 12 + oct_up
+    let pan: f32 = if i % 4 == 0 { -0.68 }
+        else if i % 4 == 1 { 0.34 }
+        else if i % 4 == 2 { 0.70 }
+        else { -0.32 }
+
+    let accent: f32 = if i % 4 == 0 { 1.0 } else if i % 2 == 0 { 0.82 } else { 0.65 }
+    let gain: f32 = (if title { 0.095 } else if boss { 0.125 } else { 0.096 + 0.016 * lift.to_f32() }) * accent
+    let fc_base: f32 = if boss { 1150.0 + 220.0 * std.num.min(2u64, m.cycle).to_f32() }
+        else if title { 720.0 + (if b { 280.0 } else { 0.0 }) }
+        else { 820.0 + 240.0 * lift.to_f32() }
+    let fc_span: f32 = if boss { 5200.0 } else if route == 1 { 3800.0 } else { 4600.0 }
+    let decay_ms: f32 = if title { 230.0 } else if boss { 125.0 } else if route == 1 { 130.0 } else { 165.0 }
+    let pulse = route == 1 || title
+    let fm_bell: f32 = if title { 0.40 } else if route == 0 { 0.26 } else if route == 2 { 0.30 } else { 0.14 }
+
+    m.arp.trigger(hz(midi), gain, pan, decay_ms, fc_base, fc_span, 1.35, pulse, fm_bell)
+}
+
+/// Returns `(midi_note, hold_pulses)` for the current `(theme, route, bar, step)`.
+/// `midi_note <= 0` means no new note trigger on this step.
+priv fn lead_event(theme: Theme, route: u64, bar: u64, i: u64) -> (i64, u64) {
+    if theme == .Title {
+        // "Neon Horizon" (A Minor): nostalgic soaring CS-80/Prophet melody
+        return match bar {
+            0 => match i { 0 => (76, 6), 6 => (79, 4), 10 => (76, 5), _ => (0, 0) }
+            1 => match i { 0 => (72, 6), 6 => (69, 4), 12 => (76, 4), _ => (0, 0) }
+            2 => match i { 0 => (74, 6), 6 => (76, 4), 10 => (79, 5), _ => (0, 0) }
+            3 => match i { 0 => (74, 10), _ => (0, 0) }
+            4 => match i { 0 => (76, 6), 6 => (81, 4), 10 => (79, 5), _ => (0, 0) }
+            5 => match i { 0 => (76, 6), 6 => (72, 4), 12 => (74, 4), _ => (0, 0) }
+            6 => match i { 0 => (76, 6), 6 => (74, 4), 10 => (72, 5), _ => (0, 0) }
+            7 => match i { 0 => (71, 10), 12 => (68, 4), _ => (0, 0) }
+            8 => match i { 0 => (81, 6), 6 => (79, 4), 10 => (76, 5), _ => (0, 0) }
+            9 => match i { 0 => (79, 6), 6 => (81, 4), 10 => (83, 5), _ => (0, 0) }
+            10 => match i { 0 => (84, 6), 6 => (83, 4), 10 => (81, 5), _ => (0, 0) }
+            11 => match i { 0 => (79, 8), 10 => (76, 5), _ => (0, 0) }
+            12 => match i { 0 => (81, 6), 6 => (77, 4), 10 => (74, 5), _ => (0, 0) }
+            13 => match i { 0 => (76, 6), 6 => (79, 4), 10 => (81, 5), _ => (0, 0) }
+            14 => match i { 0 => (79, 6), 6 => (76, 4), 10 => (74, 5), _ => (0, 0) }
+            _ => match i { 0 => (76, 6), 8 => (71, 6), _ => (0, 0) }
+        }
+    }
+
+    if theme == .Boss {
+        // "Event Horizon" (E Phrygian): fierce syncopated riff in A -> soaring duel in B
+        return match bar {
+            0 => match i { 0 => (76, 3), 3 => (77, 2), 6 => (76, 3), 10 => (71, 2), 12 => (76, 3), _ => (0, 0) }
+            1 => match i { 0 => (77, 4), 4 => (76, 2), 6 => (72, 3), 10 => (77, 4), _ => (0, 0) }
+            2 => match i { 0 => (76, 3), 3 => (79, 3), 6 => (77, 3), 10 => (76, 2), 12 => (74, 3), _ => (0, 0) }
+            3 => match i { 0 => (79, 4), 6 => (77, 4), 10 => (76, 3), 14 => (74, 2), _ => (0, 0) }
+            4 => match i { 0 => (76, 3), 3 => (77, 2), 6 => (79, 3), 10 => (81, 3), 14 => (79, 2), _ => (0, 0) }
+            5 => match i { 0 => (76, 4), 6 => (79, 3), 10 => (83, 4), _ => (0, 0) }
+            6 => match i { 0 => (81, 3), 3 => (77, 3), 6 => (74, 4), 12 => (77, 3), _ => (0, 0) }
+            7 => match i { 0 => (75, 4), 4 => (78, 3), 8 => (83, 4), 12 => (75, 3), _ => (0, 0) }
+            8 => match i { 0 => (84, 4), 4 => (83, 2), 6 => (79, 4), 10 => (76, 4), _ => (0, 0) }
+            9 => match i { 0 => (81, 4), 4 => (79, 2), 6 => (77, 4), 10 => (74, 4), _ => (0, 0) }
+            10 => match i { 0 => (83, 3), 3 => (84, 3), 6 => (83, 4), 10 => (79, 2), 12 => (76, 3), _ => (0, 0) }
+            11 => match i { 0 => (81, 4), 6 => (77, 4), 10 => (76, 4), _ => (0, 0) }
+            12 => match i { 0 => (81, 3), 3 => (83, 3), 6 => (84, 4), 10 => (81, 4), _ => (0, 0) }
+            13 => match i { 0 => (84, 3), 3 => (81, 3), 6 => (77, 4), 10 => (76, 4), _ => (0, 0) }
+            14 => match i { 0 => (83, 4), 4 => (81, 2), 6 => (78, 4), 10 => (75, 4), _ => (0, 0) }
+            _ => match i { 0 => (78, 3), 3 => (81, 3), 6 => (83, 4), 10 => (87, 5), _ => (0, 0) }
+        }
+    }
+
+    if route == 0 {
+        // Sector 1: "Starlight Drift" (A Minor) — iconic, immediately hummable Outrun anthem
+        return match bar {
+            0 => match i { 0 => (69, 3), 3 => (72, 3), 6 => (76, 4), 10 => (74, 2), 12 => (72, 3), _ => (0, 0) }
+            1 => match i { 0 => (76, 6), 8 => (79, 3), 12 => (76, 3), _ => (0, 0) }
+            2 => match i { 0 => (81, 4), 4 => (79, 2), 6 => (76, 4), 10 => (72, 5), _ => (0, 0) }
+            3 => match i { 0 => (74, 6), 8 => (71, 3), 12 => (67, 3), _ => (0, 0) }
+            4 => match i { 0 => (69, 3), 3 => (72, 3), 6 => (76, 4), 10 => (79, 5), _ => (0, 0) }
+            5 => match i { 0 => (81, 4), 4 => (79, 3), 8 => (76, 6), _ => (0, 0) }
+            6 => match i { 0 => (77, 4), 4 => (76, 2), 6 => (74, 4), 10 => (72, 5), _ => (0, 0) }
+            7 => match i { 0 => (71, 6), 8 => (76, 3), 12 => (80, 4), _ => (0, 0) }
+            8 => match i { 0 => (84, 4), 4 => (83, 2), 6 => (81, 4), 10 => (76, 5), _ => (0, 0) }
+            9 => match i { 0 => (79, 6), 6 => (81, 4), 10 => (83, 5), _ => (0, 0) }
+            10 => match i { 0 => (84, 4), 4 => (83, 2), 6 => (81, 4), 10 => (79, 2), 12 => (76, 3), _ => (0, 0) }
+            11 => match i { 0 => (79, 7), 10 => (76, 4), _ => (0, 0) }
+            12 => match i { 0 => (81, 4), 4 => (79, 2), 6 => (77, 4), 10 => (74, 5), _ => (0, 0) }
+            13 => match i { 0 => (76, 4), 4 => (77, 2), 6 => (81, 4), 12 => (79, 3), _ => (0, 0) }
+            14 => match i { 0 => (83, 6), 6 => (81, 4), 10 => (79, 5), _ => (0, 0) }
+            _ => match i { 0 => (80, 6), 8 => (83, 3), 12 => (76, 4), _ => (0, 0) }
+        }
+    }
+
+    if route == 1 {
+        // Sector 2: "Cobalt Nebula" (D Minor/Dorian) — snappy syncopated cyber-funk call & response
+        return match bar {
+            0 => match i { 0 => (74, 2), 3 => (77, 2), 6 => (81, 3), 10 => (79, 2), 12 => (77, 2), 14 => (74, 2), _ => (0, 0) }
+            1 => match i { 0 => (77, 3), 4 => (74, 2), 6 => (72, 3), 10 => (69, 4), _ => (0, 0) }
+            2 => match i { 0 => (72, 2), 3 => (76, 2), 6 => (79, 3), 10 => (81, 2), 12 => (79, 3), _ => (0, 0) }
+            3 => match i { 0 => (76, 4), 6 => (74, 3), 10 => (72, 4), _ => (0, 0) }
+            4 => match i { 0 => (74, 2), 3 => (77, 2), 6 => (81, 3), 10 => (84, 4), _ => (0, 0) }
+            5 => match i { 0 => (83, 4), 4 => (81, 2), 6 => (79, 4), 12 => (74, 3), _ => (0, 0) }
+            6 => match i { 0 => (77, 3), 3 => (79, 3), 6 => (81, 4), 12 => (77, 3), _ => (0, 0) }
+            7 => match i { 0 => (76, 4), 6 => (73, 4), 12 => (69, 3), _ => (0, 0) }
+            8 => match i { 0 => (82, 3), 3 => (81, 2), 6 => (77, 3), 10 => (74, 4), _ => (0, 0) }
+            9 => match i { 0 => (79, 3), 3 => (81, 3), 6 => (84, 4), 12 => (79, 3), _ => (0, 0) }
+            10 => match i { 0 => (86, 3), 3 => (84, 2), 6 => (81, 3), 10 => (79, 2), 12 => (77, 3), _ => (0, 0) }
+            11 => match i { 0 => (81, 5), 8 => (77, 3), 12 => (72, 3), _ => (0, 0) }
+            12 => match i { 0 => (79, 2), 3 => (82, 2), 6 => (86, 3), 10 => (82, 3), _ => (0, 0) }
+            13 => match i { 0 => (81, 3), 3 => (77, 3), 6 => (74, 4), 12 => (77, 3), _ => (0, 0) }
+            14 => match i { 0 => (79, 4), 6 => (76, 4), 10 => (74, 4), _ => (0, 0) }
+            _ => match i { 0 => (73, 4), 6 => (76, 3), 10 => (81, 4), _ => (0, 0) }
+        }
+    }
+
+    // Sector 3: "Solar Citadel" (F Minor) — wide-interval space-opera anthem
+    match bar {
+        0 => match i { 0 => (72, 3), 3 => (77, 3), 6 => (79, 4), 10 => (80, 5), _ => (0, 0) }
+        1 => match i { 0 => (79, 4), 4 => (77, 2), 6 => (75, 4), 10 => (72, 5), _ => (0, 0) }
+        2 => match i { 0 => (70, 3), 3 => (75, 3), 6 => (77, 4), 10 => (79, 5), _ => (0, 0) }
+        3 => match i { 0 => (77, 4), 4 => (75, 2), 6 => (72, 8), _ => (0, 0) }
+        4 => match i { 0 => (77, 3), 3 => (79, 3), 6 => (80, 4), 10 => (84, 5), _ => (0, 0) }
+        5 => match i { 0 => (82, 4), 4 => (80, 2), 6 => (79, 4), 10 => (75, 5), _ => (0, 0) }
+        6 => match i { 0 => (77, 4), 4 => (75, 2), 6 => (73, 4), 10 => (70, 5), _ => (0, 0) }
+        7 => match i { 0 => (72, 6), 8 => (76, 3), 12 => (79, 4), _ => (0, 0) }
+        8 => match i { 0 => (85, 4), 4 => (84, 2), 6 => (80, 4), 10 => (77, 5), _ => (0, 0) }
+        9 => match i { 0 => (82, 4), 4 => (80, 2), 6 => (79, 4), 10 => (82, 5), _ => (0, 0) }
+        10 => match i { 0 => (84, 4), 4 => (82, 2), 6 => (80, 4), 10 => (77, 5), _ => (0, 0) }
+        11 => match i { 0 => (80, 6), 8 => (79, 3), 12 => (75, 3), _ => (0, 0) }
+        12 => match i { 0 => (82, 4), 4 => (80, 2), 6 => (77, 4), 10 => (73, 5), _ => (0, 0) }
+        13 => match i { 0 => (79, 4), 4 => (77, 2), 6 => (75, 4), 10 => (72, 5), _ => (0, 0) }
+        14 => match i { 0 => (80, 4), 4 => (79, 2), 6 => (77, 4), 10 => (80, 5), _ => (0, 0) }
+        _ => match i { 0 => (79, 5), 6 => (76, 4), 10 => (84, 5), _ => (0, 0) }
+    }
+}
+
+/// Plays the singing analog synthwave lead with phrasing, vibrato, and build-based octave doubles.
+priv fn Mixer.melody(mut m: Mixer, bar: u64, i: u64, route: u64, lift: u64) {
+    let boss = m.theme == .Boss
+    let title = m.theme == .Title
+    if m.lead_hold > 0 {
+        m.lead_hold -= 1
+        if m.lead_hold == 0 { m.lead.all_notes_off() }
+    }
+    // Dynamic expression via mod wheel (opens filter & deepens vibrato in B sections & climaxes)
+    let mw = if boss { 0.35 + 0.25 * std.num.min(2u64, m.cycle).to_f32() }
+        else if title { if bar >= 8 { 0.42 } else { 0.18 } }
+        else { 0.14 + 0.24 * lift.to_f32() + (if bar >= 8 { 0.18 } else { 0.0 }) }
+    m.lead.set_mod_wheel(audio.clamp_f32(mw, 0.0, 1.0))
+
+    // Give bar 2 of an intro phrase a tiny breath when build == 0 so the arp & bass shine
+    if !title && !boss && lift == 0 && bar == 3 && i >= 6 { return }
+
+    let (midi, hold) = lead_event(m.theme, route, bar, i)
+    if midi <= 0 { return }
+
+    // On second macro-cycle or climax build, subtly ornament/lift certain phrases
+    let oct_double = (boss && (bar >= 8 || m.cycle > 0)) || (!title && lift == 2 && bar >= 8)
+    let vel: f32 = if boss { 0.88 } else if title { 0.72 } else { 0.78 + 0.06 * lift.to_f32() }
+
+    m.lead.all_notes_off()
+    m.lead.note_on(hz(midi), vel)
+    if oct_double && midi >= 72 {
+        // Subtle lower-octave reinforcement gives epic chorus weight without muddying highs
+        m.lead.note_on(hz(midi - 12), vel * 0.44)
+    }
+    m.lead_hold = hold
+}
+
+pub fn Mixer.beat(mut m: Mixer, state: ScoreState) {
+    if !m.palette_ready {
+        m.theme = state.theme
+        m.sector = state.sector
+        m.palette_ready = true
+        m.apply_palette()
+    }
+    if m.pulse % 2 == 0 && (state.theme != m.theme || state.sector != m.sector) {
+        m.theme = state.theme
+        m.sector = state.sector
+        m.pulse = 0
+        m.cycle = 0
+        m.lead_hold = 0
+        m.pad.all_notes_off()
+        m.lead.all_notes_off()
+        m.bass.release()
+        m.apply_palette()
+    }
+    if m.theme == .End { return }
+
+    let route = if m.theme == .Title || m.theme == .Boss { 0 } else { (m.sector - 1) % 3 }
+    let bar = m.pulse / 16
+    let i = m.pulse % 16
+    let lift = state.build
+    let (root, chord) = harmony_for(m.theme, route, bar)
+
+    m.rhythm(i, bar, route, lift)
+    m.pad_chords(chord, bar, i, lift)
+    m.bassline(root, bar, i, route, lift)
+    m.arpeggio(chord, bar, i, route, lift)
+    m.melody(bar, i, route, lift)
+
+    if m.pulse == 255 {
+        m.cycle = std.num.min(3u64, m.cycle + 1)
+    }
+}

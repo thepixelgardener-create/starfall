@@ -1,0 +1,1235 @@
+/// Draws the world as a lit scene on a `Canvas`: sky, models, fire and light.
+namespace starfall
+
+/// How the playfield sits in the window: characters per playfield cell, its size in playfield
+/// cells, and where its top left corner is, in characters.
+@derive(Copy)
+pub struct Frame { zoom: f32, width: i64, height: i64, left: f32, top: f32 }
+
+@derive(Copy)
+priv struct SkyStar {
+    x: f32,
+    y0: f32,
+    speed: f32,
+    sin_w: f32,
+    cos_w: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+    sparkle: bool,
+}
+
+pub struct Scene {
+    canvas: Canvas,
+    models: Models,
+    /// A square of cloudy noise that repeats, `TILE` to a side, padded to `TILE_STRIDE` x `TILE_STRIDE`.
+    noise: Vec<f32>,
+    /// Precomputed stars for `(seed, width, height)`.
+    stars: Vec<SkyStar>,
+    stars_key: (u64, i64, i64),
+    /// How far the sky has moved, in model units. It rushes ahead between sectors.
+    drift: f32 = 0.0,
+    sky_seen: i64 = 0,
+    /// The ship as drawn: it follows the real one closely, but turns and stops softly.
+    ship_x: f32 = 0.0,
+    ship_y: f32 = 0.0,
+    roll: f32 = 0.0,
+    pitch: f32 = 0.0,
+    /// The window and sky the nebula was last painted for.
+    painted: (i64, i64, u64),
+}
+
+priv const TILE: i64 = 256
+priv const TILE_STRIDE: u64 = 257
+
+pub fn Scene.new() -> Scene {
+    Scene { canvas: Canvas.new(), models: Models.new(), noise: clouds(), stars: [], stars_key: (0, 0, 0), painted: (0, 0, 0) }
+}
+
+/// Five sizes of smooth noise on top of each other, from 0 to 1, padded by 1 row and column for wrap-free reads.
+priv fn clouds() -> Vec<f32> {
+    let raw: Vec<f32> = Vec.with_capacity<f32>((TILE * TILE).to_u64())
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let sum: f32 = 0.0
+            let weight: f32 = 0.5
+            let cell: i64 = 32
+            for octave in 0..5u64 {
+                let around = TILE / cell
+                let fx = (x % cell).to_f32() / cell.to_f32()
+                let fy = (y % cell).to_f32() / cell.to_f32()
+                let fx = fx * fx * (3.0 - 2.0 * fx)
+                let fy = fy * fy * (3.0 - 2.0 * fy)
+                let x0 = x / cell
+                let y0 = y / cell
+                let x1 = (x0 + 1) % around
+                let y1 = (y0 + 1) % around
+                let top = knot(octave, x0, y0) * (1.0 - fx) + knot(octave, x1, y0) * fx
+                let low = knot(octave, x0, y1) * (1.0 - fx) + knot(octave, x1, y1) * fx
+                sum += (top * (1.0 - fy) + low * fy) * weight
+                weight *= 0.5
+                cell /= 2
+            }
+            raw.push(sum / 0.96875)
+        }
+    }
+    let out: Vec<f32> = Vec.with_capacity<f32>(TILE_STRIDE * TILE_STRIDE)
+    for y in 0..TILE_STRIDE {
+        let ry = (y & 255) * 256
+        for x in 0..TILE_STRIDE {
+            out.push(raw[ry + (x & 255)])
+        }
+    }
+    out
+}
+
+priv fn knot(octave: u64, x: i64, y: i64) -> f32 {
+    (std.rand.splitmix_word(9001 + octave, (y * 1024 + x).to_u64()) >> 48).to_f32() / 65536.0
+}
+
+/// The noise at any point, blended between its neighbours.
+@inline
+priv fn cloud(noise: [f32], x: f32, y: f32) -> f32 {
+    let left = x.floor()
+    let top = y.floor()
+    let fx = x - left
+    let fy = y - top
+    let x0 = (left.to_i64() & 255).to_u64()
+    let y0 = (top.to_i64() & 255).to_u64() * TILE_STRIDE
+    let p = y0 + x0
+    let above = noise[p] * (1.0 - fx) + noise[p + 1] * fx
+    let below = noise[p + TILE_STRIDE] * (1.0 - fx) + noise[p + TILE_STRIDE + 1] * fx
+    above * (1.0 - fy) + below * fy
+}
+
+/// Eight bilinear noise samples at once using AVX2.
+@inline
+priv fn cloud8(noise: [f32], vx: simd<f32, 8>, vy: simd<f32, 8>) -> simd<f32, 8> {
+    let one_i = std.simd.i32x8.splat(1)
+    let one_f = std.simd.f32x8.splat(1.0)
+    let mask = std.simd.i32x8.splat(255)
+    let stride = std.simd.i32x8.splat(257)
+
+    let xi = std.simd.f32x8.to_i32(vx)
+    let xf = std.simd.i32x8.to_f32(xi)
+    let mx = xf > vx
+    let xi = std.simd.i32x8.select(mx, xi - one_i, xi)
+    let fx = vx - std.simd.f32x8.select(mx, xf - one_f, xf)
+
+    let yi = std.simd.f32x8.to_i32(vy)
+    let yf = std.simd.i32x8.to_f32(yi)
+    let my = yf > vy
+    let yi = std.simd.i32x8.select(my, yi - one_i, yi)
+    let fy = vy - std.simd.f32x8.select(my, yf - one_f, yf)
+
+    let idx = (yi & mask) * stride + (xi & mask)
+    let ia = std.simd.i32x8.to_array(idx)
+    let i0 = ia[0].to_u64()
+    let i1 = ia[1].to_u64()
+    let i2 = ia[2].to_u64()
+    let i3 = ia[3].to_u64()
+    let i4 = ia[4].to_u64()
+    let i5 = ia[5].to_u64()
+    let i6 = ia[6].to_u64()
+    let i7 = ia[7].to_u64()
+
+    let n00 = std.simd.f32x8.from_array([noise[i0], noise[i1], noise[i2], noise[i3], noise[i4], noise[i5], noise[i6], noise[i7]])
+    let n10 = std.simd.f32x8.from_array([noise[i0 + 1], noise[i1 + 1], noise[i2 + 1], noise[i3 + 1], noise[i4 + 1], noise[i5 + 1], noise[i6 + 1], noise[i7 + 1]])
+    let n01 = std.simd.f32x8.from_array([noise[i0 + 257], noise[i1 + 257], noise[i2 + 257], noise[i3 + 257], noise[i4 + 257], noise[i5 + 257], noise[i6 + 257], noise[i7 + 257]])
+    let n11 = std.simd.f32x8.from_array([noise[i0 + 258], noise[i1 + 258], noise[i2 + 258], noise[i3 + 258], noise[i4 + 258], noise[i5 + 258], noise[i6 + 258], noise[i7 + 258]])
+
+    let above = std.simd.f32x8.fma(n10 - n00, fx, n00)
+    let below = std.simd.f32x8.fma(n11 - n01, fx, n01)
+    std.simd.f32x8.fma(below - above, fy, above)
+}
+
+/// The colour of fire at a heat from 0, black, to 1 and over, white.
+@inline
+priv fn fire(heat: f32) -> Rgb {
+    let h = std.f32.clamp(heat, 0.0, 1.6)
+    Rgb { r: h * 2.6, g: h * h * 1.7, b: h * h * h * h * 1.1 }
+}
+
+@inline
+priv fn units(at: i64) -> f32 { at.to_f32() / CELL.to_f32() }
+
+/// A frame being drawn: where the playfield is, in pixels, and how big a model unit is.
+@derive(Copy)
+priv struct Lens { x: f32, y: f32, scale: f32 }
+
+/// The pixel for a place in the world, moved by `right` and `down` cells.
+@inline
+priv fn Lens.at(l: Lens, x: i64, y: i64, right: f32, down: f32) -> (f32, f32) {
+    (l.x + (units(x) + right) * l.scale, l.y + (units(y) + down) * 2.0 * l.scale)
+}
+
+priv const HUES: [(u32, u32); 5] = [(0x2B5CFF, 0xC038FF), (0xC02CD8, 0x3060FF), (0x12B8A0, 0x4A50F0), (0xF0561C, 0xA01C90), (0x2888FF, 0x20D0B0)]
+
+/// Clouds of gas in two colours with dark lanes between, lit by whatever burns nearby.
+priv fn Scene.draw_nebula(mut s: Scene, w: World, l: Lens) needs { std.tasks.Tasks } {
+    let pair = HUES[(w.sector - 1 + w.seed % 5) % 5]
+    let gas = Gas {
+        cold: Rgb.hex(pair.0), warm: Rgb.hex(pair.1), step: 4.0 / l.scale, far: s.drift * 0.35, near: s.drift * 0.6,
+        offset: (w.seed % 97).to_f32() * 2.6 + w.sector.to_f32() * 61.0,
+    }
+    let row = (s.canvas.across * 4).to_u64()
+    let sky = std.mem.replace(mut s.canvas.sky, [])
+    std.tasks.par_for_chunks_mut(mut sky.view_of_mut(), row * 8, { i: u64, mut part: [f32] =>
+        for y in 0..part.len / row {
+            let from = (i * 8 + y) * row
+            gas.paint(mut part[y * row..(y + 1) * row], s.canvas.spread.view_of()[from..from + row], i * 8 + y, s.noise.view_of())
+        }
+    })
+    s.canvas.sky = move sky
+}
+
+@derive(Copy)
+priv struct Gas { cold: Rgb, warm: Rgb, step: f32, far: f32, near: f32, offset: f32 }
+
+/// Paints one row of the sky using AVX2 (8 coarse squares per step). `glow` is the light from lamps along it.
+priv fn Gas.paint(g: Gas, mut row: [f32], glow: [f32], y: u64, noise: [f32]) {
+    let v = y.to_f32() * g.step
+    let vf = v - g.far
+    let vn = v - g.near
+    let n = row.len / 4
+    let v_vf05 = std.simd.f32x8.splat(vf * 0.5)
+    let v_vf72 = std.simd.f32x8.splat(vf * 0.72)
+    let v_vn19 = std.simd.f32x8.splat(vn * 1.9)
+    let v_step = std.simd.f32x8.splat(g.step)
+    let v_step8 = std.simd.f32x8.splat(g.step * 8.0)
+    let v_u = std.simd.f32x8.splat(g.offset) + std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]) * v_step
+    let v_05 = std.simd.f32x8.splat(0.5)
+    let v_072 = std.simd.f32x8.splat(0.72)
+    let v_19 = std.simd.f32x8.splat(1.9)
+    let v_91 = std.simd.f32x8.splat(91.0)
+    let v_34 = std.simd.f32x8.splat(34.0)
+    let v_20 = std.simd.f32x8.splat(20.0)
+    let v_30 = std.simd.f32x8.splat(30.0)
+    let v_07 = std.simd.f32x8.splat(0.7)
+    let v_03 = std.simd.f32x8.splat(0.3)
+    let v_044 = std.simd.f32x8.splat(0.44)
+    let v_32 = std.simd.f32x8.splat(3.2)
+    let v_3 = std.simd.f32x8.splat(3.0)
+    let v_2 = std.simd.f32x8.splat(2.0)
+    let v_22 = std.simd.f32x8.splat(2.2)
+    let v_017 = std.simd.f32x8.splat(0.17)
+    let v_006 = std.simd.f32x8.splat(0.006)
+    let v_0105 = std.simd.f32x8.splat(0.0105)
+    let v_0175 = std.simd.f32x8.splat(0.175)
+    let v_cr = std.simd.f32x8.splat(g.cold.r)
+    let v_cg = std.simd.f32x8.splat(g.cold.g)
+    let v_cb = std.simd.f32x8.splat(g.cold.b)
+    let v_dr = std.simd.f32x8.splat(g.warm.r - g.cold.r)
+    let v_dg = std.simd.f32x8.splat(g.warm.g - g.cold.g)
+    let v_db = std.simd.f32x8.splat(g.warm.b - g.cold.b)
+    let v_br = std.simd.f32x8.splat(0.0010)
+    let v_bg = std.simd.f32x8.splat(0.0014)
+    let v_bb = std.simd.f32x8.splat(0.0045)
+
+    let x: u64 = 0
+    while x + 8 <= n {
+        let bend = cloud8(noise, v_u * v_05, v_vf05) - v_05
+        let big = cloud8(noise, std.simd.f32x8.fma(bend, v_34, v_u * v_072), std.simd.f32x8.fma(bend, v_20, v_vf72))
+        let small = cloud8(noise, std.simd.f32x8.fma(v_u, v_19, v_91), v_vn19 - bend * v_30)
+        let thick = std.simd.f32x8.clamp((big * v_07 + small * v_03 - v_044) * v_32, 0.0, 1.0)
+        let thick = thick * thick * (v_3 - v_2 * thick)
+        let blend = std.simd.f32x8.clamp((small - big) * v_22 + v_05 + bend * v_2, 0.0, 1.0)
+        let scale = std.simd.f32x8.fma(thick * thick, v_017, v_006)
+        let lit = std.simd.f32x8.fma(thick, v_0175, v_0105)
+        let ir = std.simd.f32x8.fma(std.simd.f32x8.fma(v_dr, blend, v_cr), scale, v_br)
+        let ig = std.simd.f32x8.fma(std.simd.f32x8.fma(v_dg, blend, v_cg), scale, v_bg)
+        let ib = std.simd.f32x8.fma(std.simd.f32x8.fma(v_db, blend, v_cb), scale, v_bb)
+        let ra = std.simd.f32x8.to_array(ir)
+        let ga = std.simd.f32x8.to_array(ig)
+        let ba = std.simd.f32x8.to_array(ib)
+        let la = std.simd.f32x8.to_array(lit)
+        let p = x * 4
+        for k in 0..8u64 {
+            let q = p + k * 4
+            let lk = la[k]
+            row[q] = ra[k] + glow[q] * lk
+            row[q + 1] = ga[k] + glow[q + 1] * lk
+            row[q + 2] = ba[k] + glow[q + 2] * lk
+        }
+        v_u = v_u + v_step8
+        x += 8
+    }
+    while x < n {
+        let u = x.to_f32() * g.step + g.offset
+        let bend = cloud(noise, u * 0.5, vf * 0.5) - 0.5
+        let big = cloud(noise, u * 0.72 + bend * 34.0, vf * 0.72 + bend * 20.0)
+        let small = cloud(noise, u * 1.9 + 91.0, vn * 1.9 - bend * 30.0)
+        let thick = std.f32.clamp((big * 0.7 + small * 0.3 - 0.44) * 3.2, 0.0, 1.0)
+        let thick = thick * thick * (3.0 - 2.0 * thick)
+        let blend = std.f32.clamp((small - big) * 2.2 + 0.5 + bend * 2.0, 0.0, 1.0)
+        let ink = g.cold.mix(g.warm, blend).times(thick * thick * 0.17 + 0.006)
+        let lit = 0.0105 + thick * 0.175
+        let p = x * 4
+        row[p] = ink.r + 0.0010 + glow[p] * lit
+        row[p + 1] = ink.g + 0.0014 + glow[p + 1] * lit
+        row[p + 2] = ink.b + 0.0045 + glow[p + 2] * lit
+        x += 1
+    }
+}
+
+priv fn Scene.ensure_stars(mut s: Scene, seed: u64, width: i64, height: i64) {
+    let key = (seed, width, height)
+    if s.stars_key == key { return }
+    s.stars_key = key
+    let count = (width * height / 230).to_u64()
+    s.stars.clear()
+    s.stars.reserve(count)
+    let wf = width.to_f32()
+    let hf = height.to_f32()
+    for i in 0..count {
+        let h = std.rand.splitmix_word(seed + 5, i)
+        let layer = h >> 60
+        let speed: f32 = if layer < 9 { 0.45 } else if layer < 14 { 0.8 } else { 1.5 }
+        let x = (h & 0xFFFF).to_f32() / 65536.0 * wf
+        let y0 = ((h >> 16) & 0xFFFF).to_f32() / 65536.0 * hf
+        let warm = ((h >> 32) & 255).to_f32() / 255.0
+        let (sin_w, cos_w) = std.f32.sin_cos(warm * 40.0)
+        let power = (0.10 + ((h >> 40) & 255).to_f32() / 255.0 * 0.45) * speed
+        s.stars.push(SkyStar {
+            x, y0, speed, sin_w, cos_w,
+            r: (0.65 + warm * 0.5) * power,
+            g: 0.85 * power,
+            b: (1.35 - warm * 0.6) * power,
+            sparkle: layer == 15,
+        })
+    }
+    // Sort by x so vertical warp streaks and normal star draws stay hot in L2 cache.
+    s.stars.sort_by { a, b =>
+        if a.x < b.x { Ordering.Less } else if a.x > b.x { Ordering.Greater } else { Ordering.Equal }
+    }
+}
+
+priv fn Scene.draw_stars(mut s: Scene, w: World, l: Lens) {
+    let (width, height) = (s.canvas.width, s.canvas.height)
+    s.ensure_stars(w.seed, width, height)
+    let rush = if w.warp > 0 { std.f32.min(w.warp.to_f32() / 40.0, 1.0) } else { 0.0 }
+    let hf = height.to_f32()
+    let inv_hf = 1.0 / hf
+    let drift_s = s.drift * l.scale
+    let (sin_a, cos_a) = std.f32.sin_cos((w.sky / 6).to_f32() * 0.09)
+    let stars = s.stars.view_of()
+    if rush > 0.05 {
+        let streak_k = rush * l.scale * 7.0
+        for st in stars {
+            let down = st.y0 + drift_s * st.speed
+            let y = down - (down * inv_hf).floor() * hf
+            let tw = (0.75 + 0.25 * (sin_a * st.cos_w + cos_a * st.sin_w)) * 1.6
+            s.canvas.vstreak_up(st.x, y, st.speed * streak_k, Rgb { r: st.r * tw, g: st.g * tw, b: st.b * tw })
+        }
+        return
+    }
+    let cols = s.canvas.cols
+    let gen = s.canvas.gen
+    let busy = s.canvas.busy.view_of_mut()
+    let px_buf = s.canvas.px.view_of_mut()
+    let z8 = std.simd.f32x8.splat(0.0)
+    let d8 = std.simd.f32x8.splat(-1000000.0)
+    for st in stars {
+        let down = st.y0 + drift_s * st.speed
+        let y = down - (down * inv_hf).floor() * hf
+        let ix = st.x.to_i64()
+        let iy = y.to_i64()
+        let tw = 0.75 + 0.25 * (sin_a * st.cos_w + cos_a * st.sin_w)
+        if ix >= 0 && iy >= 0 && ix < width && iy < height {
+            let cell = ((iy >> 2) * cols + (ix >> 1)).to_u64()
+            if busy[cell] != gen {
+                busy[cell] = gen
+                clear_cell_px(mut px_buf, cell, z8, d8)
+            }
+            let at = (cell << 5) | (((iy & 3) << 1) | (ix & 1)).to_u64()
+            let k = tw * 1.8
+            px_buf[at] += st.r * k
+            px_buf[at + 8] += st.g * k
+            px_buf[at + 16] += st.b * k
+        }
+        if st.sparkle {
+            let ak = tw * 0.5
+            let ar = st.r * ak
+            let ag = st.g * ak
+            let ab = st.b * ak
+            for off in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
+                let ax = ix + off.0
+                let ay = iy + off.1
+                if ax >= 0 && ay >= 0 && ax < width && ay < height {
+                    let cell = ((ay >> 2) * cols + (ax >> 1)).to_u64()
+                    if busy[cell] != gen {
+                        busy[cell] = gen
+                        clear_cell_px(mut px_buf, cell, z8, d8)
+                    }
+                    let at = (cell << 5) | (((ay & 3) << 1) | (ax & 1)).to_u64()
+                    px_buf[at] += ar
+                    px_buf[at + 8] += ag
+                    px_buf[at + 16] += ab
+                }
+            }
+        }
+    }
+}
+
+priv const WORLDS: [(u32, u32, u32); 6] = [
+    (0x1E4F9E, 0x4F9A58, 0x7FC8FF), (0xB8743C, 0xF2D3A0, 0xFFC890), (0x5A1E1A, 0xE0602C, 0xFF8A50),
+    (0x3A6E9C, 0xB8DCF0, 0x80C8FF), (0x5E3A8E, 0xD890E0, 0xD0A0FF), (0x2A6E62, 0xC8E08A, 0x90FFC8),
+]
+
+/// One planet for each sector: a turning ball with weather, a thin sky and sometimes rings. `shine` is how
+/// brightly it is lit: whatever flies in front of it has to stand out.
+priv fn Scene.draw_planet(mut s: Scene, w: World, l: Lens, shine: f32) {
+    let pick = std.rand.splitmix_word(w.seed + 31, w.sector)
+    let (low, high, air) = WORLDS[(w.sector + w.seed) % 6]
+    let (low, high, air) = (Rgb.hex(low), Rgb.hex(high), Rgb.hex(air))
+    let banded = pick >> 44 & 1 == 1
+    let ringed = pick >> 40 & 3 != 0
+    let radius = (13.0 + (pick % 9).to_f32()) * l.scale
+    let (width_i, height_i) = (s.canvas.width, s.canvas.height)
+    let (width, height) = (width_i.to_f32(), height_i.to_f32())
+    let mx = width * (0.16 + ((pick >> 8) & 255).to_f32() / 255.0 * 0.68)
+    let around = height + radius * 5.0
+    let my = std.f32.rem_euclid(s.drift * l.scale * 0.22 + height * 0.15 + radius * 2.4, around) - radius * 2.4
+    let tall = radius * 1.14
+    let y0 = std.num.max((my - tall).to_i64(), 0)
+    let y1 = std.num.min((my + tall).to_i64() + 1, height_i)
+    if y0 >= y1 { return }
+
+    let sun_x: f32 = -0.62
+    let sun_y: f32 = -0.42
+    let sun_z: f32 = 0.66
+    let noise = s.noise.view_of()
+    let over = 1.0 / radius
+    let turn = s.drift * 0.55
+    let cols = s.canvas.cols
+    let gen = s.canvas.gen
+    let busy = s.canvas.busy.view_of_mut()
+    let px_buf = s.canvas.px.view_of_mut()
+    let z8 = std.simd.f32x8.splat(0.0)
+    let d8 = std.simd.f32x8.splat(-1000000.0)
+
+    let v_step = std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]) * std.simd.f32x8.splat(over)
+    let v_step8 = std.simd.f32x8.splat(over * 8.0)
+    let v_step2 = std.simd.f32x8.from_array([0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0]) * std.simd.f32x8.splat(over)
+    let v_step16 = std.simd.f32x8.splat(over * 16.0)
+    let v_d4 = std.simd.f32x4.splat(-90000.0)
+    let v_one = std.simd.f32x8.splat(1.0)
+    let v_zero = std.simd.f32x8.splat(0.0)
+    let v_sx = std.simd.f32x8.splat(sun_x)
+    let v_sz = std.simd.f32x8.splat(sun_z)
+    let v_15 = std.simd.f32x8.splat(1.5)
+    let v_012 = std.simd.f32x8.splat(0.12)
+    let v_46 = std.simd.f32x8.splat(46.0)
+    let v_025 = std.simd.f32x8.splat(0.25)
+    let v_turn = std.simd.f32x8.splat(turn)
+    let v_btx = std.simd.f32x8.splat(17.0 + turn * 0.2)
+    let v_120 = std.simd.f32x8.splat(120.0)
+    let v_34 = std.simd.f32x8.splat(34.0)
+    let v_05 = std.simd.f32x8.splat(0.5)
+    let v_06 = std.simd.f32x8.splat(0.6)
+    let v_04 = std.simd.f32x8.splat(0.4)
+    let v_40 = std.simd.f32x8.splat(4.0)
+    let v_t27 = std.simd.f32x8.splat(turn * 2.7)
+    let v_60 = std.simd.f32x8.splat(6.0)
+    let v_09 = std.simd.f32x8.splat(0.9)
+    let v_062 = std.simd.f32x8.splat(0.62)
+    let v_006 = std.simd.f32x8.splat(0.006)
+    let v_low_r = std.simd.f32x8.splat(low.r * shine)
+    let v_low_g = std.simd.f32x8.splat(low.g * shine)
+    let v_low_b = std.simd.f32x8.splat(low.b * shine)
+    let v_dif_r = std.simd.f32x8.splat((high.r - low.r) * shine)
+    let v_dif_g = std.simd.f32x8.splat((high.g - low.g) * shine)
+    let v_dif_b = std.simd.f32x8.splat((high.b - low.b) * shine)
+    let v_air_r = std.simd.f32x8.splat(air.r * shine)
+    let v_air_g = std.simd.f32x8.splat(air.g * shine)
+    let v_air_b = std.simd.f32x8.splat(air.b * shine)
+    let air_h = air.times(0.4 * shine)
+    let high_r = high.times(0.75 * shine)
+    // Interior range already painted by the previous even row's 2x2 block pass.
+    let prev_ix0: i64 = 1
+    let prev_ix1: i64 = 0
+
+    for y in y0..y1 {
+        let ny = (y.to_f32() + 0.5 - my) * over
+        let ny2 = ny * ny
+        let row_cell = (y >> 2) * cols
+        let sub_y = ((y & 3) << 1).to_u64()
+        let cur_ix0: i64 = 1
+        let cur_ix1: i64 = 0
+
+        // 1. Planet disc (flat < 1.0) and atmosphere halo (1.0 <= flat < 1.285).
+        if ny2 < 1.285 {
+            let halo_dx = (1.285 - ny2).sqrt() * radius
+            let hx0 = std.num.max((mx - halo_dx - 0.5).floor().to_i64(), 0)
+            let hx1 = std.num.min((mx + halo_dx).to_i64(), width_i - 1)
+            if hx0 <= hx1 {
+                if ny2 < 1.0 {
+                    let disc_dx = (1.0 - ny2).sqrt() * radius
+                    let px0 = std.num.max((mx - disc_dx - 0.5).ceil().to_i64(), hx0)
+                    let px1 = std.num.min((mx + disc_dx - 0.5).floor().to_i64(), hx1)
+                    while px0 <= px1 {
+                        let nx = (px0.to_f32() + 0.5 - mx) * over
+                        if nx * nx + ny2 < 1.0 { break }
+                        px0 += 1
+                    }
+                    while px1 >= px0 {
+                        let nx = (px1.to_f32() + 0.5 - mx) * over
+                        if nx * nx + ny2 < 1.0 { break }
+                        px1 -= 1
+                    }
+                    // Left halo arc [hx0 .. px0).
+                    for x in hx0..px0 {
+                        let nx = (x.to_f32() + 0.5 - mx) * over
+                        let flat = nx * nx + ny2
+                        if flat >= 1.0 && flat < 1.285 {
+                            let size = flat.sqrt()
+                            let thin = 1.0 - (size - 1.0) * 7.5
+                            if thin > 0.0 {
+                                let side = (nx * sun_x + ny * sun_y) / size * 0.8 + 0.25
+                                if side > 0.0 {
+                                    let cell = (row_cell + (x >> 1)).to_u64()
+                                    if busy[cell] != gen {
+                                        busy[cell] = gen
+                                        clear_cell_px(mut px_buf, cell, z8, d8)
+                                    }
+                                    let k = thin * thin * side
+                                    let at = (cell << 5) | (sub_y | (x & 1).to_u64())
+                                    px_buf[at] += air_h.r * k
+                                    px_buf[at + 8] += air_h.g * k
+                                    px_buf[at + 16] += air_h.b * k
+                                }
+                            }
+                        }
+                    }
+                    // Planet disc interior [px0 ..= px1]:
+                    // On even y, shade the safe interior (flat < 0.90) in 2x2 blocks (1x2 sub-cell resolution)
+                    // writing 4 pixels per cell in 4 f32x4 stores; keep the outer rim at full 1x1 pixel resolution.
+                    if px0 <= px1 {
+                        for cx in (px0 >> 1)..=(px1 >> 1) {
+                            let cell = (row_cell + cx).to_u64()
+                            if busy[cell] != gen {
+                                busy[cell] = gen
+                                clear_cell_px(mut px_buf, cell, z8, d8)
+                            }
+                        }
+                        let skip_lo: i64 = 1
+                        let skip_hi: i64 = 0
+                        if (y & 1) == 0 && y + 1 < y1 {
+                            let ny_n = ((y + 1).to_f32() + 0.5 - my) * over
+                            let max_ny2 = std.f32.max(ny2, ny_n * ny_n)
+                            if max_ny2 < 0.88 {
+                                let in_dx = (0.88 - max_ny2).sqrt() * radius
+                                let ix0 = (std.num.max((mx - in_dx).ceil().to_i64(), px0) + 1) & ~1
+                                let ix1 = std.num.min((mx + in_dx).floor().to_i64(), px1) & ~1
+                                if ix0 + 16 <= ix1 {
+                                    cur_ix0 = ix0
+                                    cur_ix1 = ix1
+                                    skip_lo = ix0
+                                    skip_hi = ix1 - 1
+                                    let ny_mid = (y.to_f32() + 1.0 - my) * over
+                                    let v_ny = std.simd.f32x8.splat(ny_mid)
+                                    let v_ny2 = std.simd.f32x8.splat(ny_mid * ny_mid)
+                                    let v_nysy = std.simd.f32x8.splat(ny_mid * sun_y)
+                                    let x = ix0
+                                    let v_nx = std.simd.f32x8.splat((x.to_f32() + 1.0 - mx) * over) + v_step2
+                                    while x + 16 <= ix1 {
+                                        let flat = std.simd.f32x8.fma(v_nx, v_nx, v_ny2)
+                                        let nz = std.simd.f32x8.sqrt(std.simd.f32x8.max(v_one - flat, v_zero))
+                                        let day = std.simd.f32x8.fma(v_nx, v_sx, std.simd.f32x8.fma(nz, v_sz, v_nysy))
+                                        let light = std.simd.f32x8.clamp(std.simd.f32x8.fma(day, v_15, v_012), 0.0, 1.2)
+                                        let bulge = v_46 / (v_one + nz)
+                                        let tilt = std.simd.f32x8.fma(v_nx, v_025, v_ny)
+                                        let raw_g = if banded {
+                                            let swirl = cloud8(noise, std.simd.f32x8.fma(v_nx, bulge, v_turn), tilt * bulge) - v_05
+                                            cloud8(noise, v_btx, std.simd.f32x8.fma(tilt, v_120, swirl * v_34))
+                                        } else {
+                                            let bx = v_nx * bulge
+                                            let by = tilt * bulge
+                                            cloud8(noise, std.simd.f32x8.fma(bx, v_15, v_turn), by * v_15) * v_06
+                                                + cloud8(noise, std.simd.f32x8.fma(bx, v_40, v_t27), by * v_40) * v_04
+                                        }
+                                        let ground = std.simd.f32x8.clamp(std.simd.f32x8.fma(raw_g - v_05, v_60, v_05), 0.0, 1.0)
+                                        let edge = v_one - nz
+                                        let haze = edge * edge * edge * light * v_09
+                                        let lit_k = std.simd.f32x8.fma(light, v_062, v_006)
+                                        let cr = std.simd.f32x8.fma(std.simd.f32x8.fma(v_dif_r, ground, v_low_r), lit_k, v_air_r * haze)
+                                        let cg = std.simd.f32x8.fma(std.simd.f32x8.fma(v_dif_g, ground, v_low_g), lit_k, v_air_g * haze)
+                                        let cb = std.simd.f32x8.fma(std.simd.f32x8.fma(v_dif_b, ground, v_low_b), lit_k, v_air_b * haze)
+                                        let ra = std.simd.f32x8.to_array(cr)
+                                        let ga = std.simd.f32x8.to_array(cg)
+                                        let ba = std.simd.f32x8.to_array(cb)
+                                        let cbase = (row_cell + (x >> 1)).to_u64()
+                                        for k in 0..8u64 {
+                                            let at = ((cbase + k) << 5) | sub_y
+                                            std.simd.f32x4.store_slice(std.simd.f32x4.splat(ra[k]), mut px_buf, at)
+                                            std.simd.f32x4.store_slice(std.simd.f32x4.splat(ga[k]), mut px_buf, at + 8)
+                                            std.simd.f32x4.store_slice(std.simd.f32x4.splat(ba[k]), mut px_buf, at + 16)
+                                            std.simd.f32x4.store_slice(v_d4, mut px_buf, at + 24)
+                                        }
+                                        v_nx = v_nx + v_step16
+                                        x += 16
+                                    }
+                                    // Finish remaining even 2x2 pairs up to ix1.
+                                    while x < ix1 {
+                                        let nx = (x.to_f32() + 1.0 - mx) * over
+                                        let flat = nx * nx + ny_mid * ny_mid
+                                        let nz = (1.0 - flat).sqrt()
+                                        let day = nx * sun_x + ny_mid * sun_y + nz * sun_z
+                                        let light = std.f32.clamp(day * 1.5 + 0.12, 0.0, 1.2)
+                                        let bulge = 46.0 / (1.0 + nz)
+                                        let tilt = ny_mid + nx * 0.25
+                                        let ground = if banded {
+                                            let swirl = cloud(noise, nx * bulge + turn, tilt * bulge) - 0.5
+                                            cloud(noise, 17.0 + turn * 0.2, tilt * 120.0 + swirl * 34.0)
+                                        } else {
+                                            cloud(noise, nx * bulge * 1.5 + turn, tilt * bulge * 1.5) * 0.6 + cloud(noise, nx * bulge * 4.0 + turn * 2.7, tilt * bulge * 4.0) * 0.4
+                                        }
+                                        let ground = std.f32.clamp((ground - 0.5) * 6.0 + 0.5, 0.0, 1.0)
+                                        let edge = 1.0 - nz
+                                        let haze = edge * edge * edge * light * 0.9
+                                        let lit_k = light * 0.62 + 0.006
+                                        let at = (((row_cell + (x >> 1)).to_u64()) << 5) | sub_y
+                                        std.simd.f32x4.store_slice(std.simd.f32x4.splat(((low.r + (high.r - low.r) * ground) * lit_k + air.r * haze) * shine), mut px_buf, at)
+                                        std.simd.f32x4.store_slice(std.simd.f32x4.splat(((low.g + (high.g - low.g) * ground) * lit_k + air.g * haze) * shine), mut px_buf, at + 8)
+                                        std.simd.f32x4.store_slice(std.simd.f32x4.splat(((low.b + (high.b - low.b) * ground) * lit_k + air.b * haze) * shine), mut px_buf, at + 16)
+                                        std.simd.f32x4.store_slice(v_d4, mut px_buf, at + 24)
+                                        x += 2
+                                    }
+                                }
+                            }
+                        } else if prev_ix0 < prev_ix1 {
+                            skip_lo = prev_ix0
+                            skip_hi = prev_ix1 - 1
+                        }
+                        // Exact 1x1 spans for rim/caps (and any part not covered by 2x2 interior).
+                        let dspans: [(i64, i64); 2] = if skip_lo <= skip_hi {
+                            [(px0, skip_lo - 1), (skip_hi + 1, px1)]
+                        } else {
+                            [(px0, px1), (1, 0)]
+                        }
+                        let v_ny = std.simd.f32x8.splat(ny)
+                        let v_ny2 = std.simd.f32x8.splat(ny2)
+                        let v_nysy = std.simd.f32x8.splat(ny * sun_y)
+                        for sp in dspans {
+                            let x = sp.0
+                            let x_end = sp.1
+                            if x > x_end { continue }
+                            if x + 8 <= x_end + 1 {
+                                let v_nx = std.simd.f32x8.splat((x.to_f32() + 0.5 - mx) * over) + v_step
+                                while x + 8 <= x_end + 1 {
+                                    let flat = std.simd.f32x8.fma(v_nx, v_nx, v_ny2)
+                                    let nz = std.simd.f32x8.sqrt(std.simd.f32x8.max(v_one - flat, v_zero))
+                                    let day = std.simd.f32x8.fma(v_nx, v_sx, std.simd.f32x8.fma(nz, v_sz, v_nysy))
+                                    let light = std.simd.f32x8.clamp(std.simd.f32x8.fma(day, v_15, v_012), 0.0, 1.2)
+                                    let bulge = v_46 / (v_one + nz)
+                                    let tilt = std.simd.f32x8.fma(v_nx, v_025, v_ny)
+                                    let raw_g = if banded {
+                                        let swirl = cloud8(noise, std.simd.f32x8.fma(v_nx, bulge, v_turn), tilt * bulge) - v_05
+                                        cloud8(noise, v_btx, std.simd.f32x8.fma(tilt, v_120, swirl * v_34))
+                                    } else {
+                                        let bx = v_nx * bulge
+                                        let by = tilt * bulge
+                                        cloud8(noise, std.simd.f32x8.fma(bx, v_15, v_turn), by * v_15) * v_06
+                                            + cloud8(noise, std.simd.f32x8.fma(bx, v_40, v_t27), by * v_40) * v_04
+                                    }
+                                    let ground = std.simd.f32x8.clamp(std.simd.f32x8.fma(raw_g - v_05, v_60, v_05), 0.0, 1.0)
+                                    let edge = v_one - nz
+                                    let haze = edge * edge * edge * light * v_09
+                                    let lit_k = std.simd.f32x8.fma(light, v_062, v_006)
+                                    let cr = std.simd.f32x8.fma(std.simd.f32x8.fma(v_dif_r, ground, v_low_r), lit_k, v_air_r * haze)
+                                    let cg = std.simd.f32x8.fma(std.simd.f32x8.fma(v_dif_g, ground, v_low_g), lit_k, v_air_g * haze)
+                                    let cb = std.simd.f32x8.fma(std.simd.f32x8.fma(v_dif_b, ground, v_low_b), lit_k, v_air_b * haze)
+                                    let ra = std.simd.f32x8.to_array(cr)
+                                    let ga = std.simd.f32x8.to_array(cg)
+                                    let ba = std.simd.f32x8.to_array(cb)
+                                    for k in 0..8i64 {
+                                        let px = x + k
+                                        let at = (((row_cell + (px >> 1)).to_u64()) << 5) | (sub_y | (px & 1).to_u64())
+                                        px_buf[at + 24] = -90000.0
+                                        px_buf[at] = ra[k.to_u64()]
+                                        px_buf[at + 8] = ga[k.to_u64()]
+                                        px_buf[at + 16] = ba[k.to_u64()]
+                                    }
+                                    v_nx = v_nx + v_step8
+                                    x += 8
+                                }
+                            }
+                            while x <= x_end {
+                                let nx = (x.to_f32() + 0.5 - mx) * over
+                                let flat = nx * nx + ny2
+                                if flat < 1.0 {
+                                    let nz = (1.0 - flat).sqrt()
+                                    let day = nx * sun_x + ny * sun_y + nz * sun_z
+                                    let light = std.f32.clamp(day * 1.5 + 0.12, 0.0, 1.2)
+                                    let bulge = 46.0 / (1.0 + nz)
+                                    let tilt = ny + nx * 0.25
+                                    let ground = if banded {
+                                        let swirl = cloud(noise, nx * bulge + turn, tilt * bulge) - 0.5
+                                        cloud(noise, 17.0 + turn * 0.2, tilt * 120.0 + swirl * 34.0)
+                                    } else {
+                                        cloud(noise, nx * bulge * 1.5 + turn, tilt * bulge * 1.5) * 0.6 + cloud(noise, nx * bulge * 4.0 + turn * 2.7, tilt * bulge * 4.0) * 0.4
+                                    }
+                                    let ground = std.f32.clamp((ground - 0.5) * 6.0 + 0.5, 0.0, 1.0)
+                                    let edge = 1.0 - nz
+                                    let haze = edge * edge * edge * light * 0.9
+                                    let lit_k = light * 0.62 + 0.006
+                                    let at = (((row_cell + (x >> 1)).to_u64()) << 5) | (sub_y | (x & 1).to_u64())
+                                    px_buf[at + 24] = -90000.0
+                                    px_buf[at] = ((low.r + (high.r - low.r) * ground) * lit_k + air.r * haze) * shine
+                                    px_buf[at + 8] = ((low.g + (high.g - low.g) * ground) * lit_k + air.g * haze) * shine
+                                    px_buf[at + 16] = ((low.b + (high.b - low.b) * ground) * lit_k + air.b * haze) * shine
+                                }
+                                x += 1
+                            }
+                        }
+                    }
+                    // Right halo arc (px1 ..= hx1].
+                    for x in px1 + 1..=hx1 {
+                        let nx = (x.to_f32() + 0.5 - mx) * over
+                        let flat = nx * nx + ny2
+                        if flat >= 1.0 && flat < 1.285 {
+                            let size = flat.sqrt()
+                            let thin = 1.0 - (size - 1.0) * 7.5
+                            if thin > 0.0 {
+                                let side = (nx * sun_x + ny * sun_y) / size * 0.8 + 0.25
+                                if side > 0.0 {
+                                    let cell = (row_cell + (x >> 1)).to_u64()
+                                    if busy[cell] != gen {
+                                        busy[cell] = gen
+                                        clear_cell_px(mut px_buf, cell, z8, d8)
+                                    }
+                                    let k = thin * thin * side
+                                    let at = (cell << 5) | (sub_y | (x & 1).to_u64())
+                                    px_buf[at] += air_h.r * k
+                                    px_buf[at + 8] += air_h.g * k
+                                    px_buf[at + 16] += air_h.b * k
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Pure halo cap row (1.0 <= ny2 < 1.285).
+                    for x in hx0..=hx1 {
+                        let nx = (x.to_f32() + 0.5 - mx) * over
+                        let flat = nx * nx + ny2
+                        if flat < 1.285 {
+                            let size = flat.sqrt()
+                            let thin = 1.0 - (size - 1.0) * 7.5
+                            if thin > 0.0 {
+                                let side = (nx * sun_x + ny * sun_y) / size * 0.8 + 0.25
+                                if side > 0.0 {
+                                    let cell = (row_cell + (x >> 1)).to_u64()
+                                    if busy[cell] != gen {
+                                        busy[cell] = gen
+                                        clear_cell_px(mut px_buf, cell, z8, d8)
+                                    }
+                                    let k = thin * thin * side
+                                    let at = (cell << 5) | (sub_y | (x & 1).to_u64())
+                                    px_buf[at] += air_h.r * k
+                                    px_buf[at + 8] += air_h.g * k
+                                    px_buf[at + 16] += air_h.b * k
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        prev_ix0 = cur_ix0
+        prev_ix1 = cur_ix1
+
+        // 2. Rings: 1.7424 < 1.81*(nx - c)^2 + min_r2 < 4.3264.
+        if ringed {
+            let min_r2 = 6.38674033 * ny2
+            if min_r2 < 4.3264 {
+                let c_nx = 1.69060773 * ny
+                let out_w = ((4.3264 - min_r2) / 1.81).sqrt()
+                let rx0 = std.num.max((mx + (c_nx - out_w) * radius - 1.0).floor().to_i64(), 0)
+                let rx1 = std.num.min((mx + (c_nx + out_w) * radius + 1.0).to_i64(), width_i - 1)
+                let has_hole = min_r2 < 1.7424
+                let in_w = if has_hole { ((1.7424 - min_r2) / 1.81).sqrt() } else { 0.0 }
+                let h_lo = if has_hole { (mx + (c_nx - in_w) * radius + 1.0).to_i64() } else { rx1 + 1 }
+                let h_hi = if has_hole { (mx + (c_nx + in_w) * radius - 1.0).to_i64() } else { rx0 - 1 }
+                let spans: [(i64, i64); 2] = if has_hole && h_lo <= h_hi {
+                    [(rx0, std.num.min(h_lo, rx1)), (std.num.max(h_hi, rx0), rx1)]
+                } else {
+                    [(rx0, rx1), (1, 0)]
+                }
+                for sp in spans {
+                    if sp.0 > sp.1 { continue }
+                    for x in sp.0..=sp.1 {
+                        let nx = (x.to_f32() + 0.5 - mx) * over
+                        let ry = ny * 3.4 - nx * 0.9
+                        let r2 = nx * nx + ry * ry
+                        if r2 > 1.7424 && r2 < 4.3264 {
+                            let flat = nx * nx + ny2
+                            if flat > 1.0 || ry > 0.0 {
+                                let size = r2.sqrt()
+                                let grain = cloud(noise, size * 74.0, 5.0)
+                                let fade = std.f32.min((size - 1.32) * 9.0, (2.08 - size) * 6.0)
+                                let dark: f32 = if ry < 0.0 && nx > 0.1 && nx < 1.25 { 0.25 } else { 1.0 }
+                                let k = std.f32.min(fade, 1.0) * grain * grain * dark
+                                let cell = (row_cell + (x >> 1)).to_u64()
+                                if busy[cell] != gen {
+                                    busy[cell] = gen
+                                    clear_cell_px(mut px_buf, cell, z8, d8)
+                                }
+                                let at = (cell << 5) | (sub_y | (x & 1).to_u64())
+                                px_buf[at] += high_r.r * k
+                                px_buf[at + 8] += high_r.g * k
+                                px_buf[at + 16] += high_r.b * k
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Everything that shines puts a lamp in the coarse picture first, so the rest can be lit by it.
+priv fn Scene.place_lamps(mut s: Scene, w: World, l: Lens) {
+    // Lamps are sized for a zoom of two characters to a cell.
+    let size = std.f32.clamp(l.scale * l.scale / 16.0, 0.35, 3.0)
+    if !w.is_over() {
+        let flicker = 1.0 + 0.25 * std.f32.sin(w.step.to_f32() * 1.7)
+        let (x, y) = (s.ship_x, s.ship_y)
+        s.canvas.lamp(x - l.scale, y + l.scale * 3.9, Rgb { r: 0.25, g: 0.7, b: 1.9 }.times(flicker * size))
+        s.canvas.lamp(x + l.scale, y + l.scale * 3.9, Rgb { r: 0.25, g: 0.7, b: 1.9 }.times(flicker * size))
+        if w.fired > 0 && w.step - w.fired < 3 { s.canvas.lamp(x, y - l.scale * 4.0, Rgb { r: 2.0, g: 5.0, b: 2.0 }.times(size)) }
+    }
+    for shot in w.shots {
+        let (x, y) = l.at(shot.x, shot.y, 0.5, 0.5)
+        s.canvas.lamp(x, y, Rgb { r: 0.16, g: 0.75, b: 0.18 }.times(size))
+    }
+    for shot in w.foe_shots {
+        let (x, y) = l.at(shot.x, shot.y, 0.5, 0.5)
+        s.canvas.lamp(x, y, Rgb { r: 3.0, g: 0.35, b: 1.0 }.times(size))
+    }
+    for d in w.drops {
+        let (x, y) = l.at(d.x, d.y, 1.5, 0.5)
+        s.canvas.lamp(x, y, d.kind.ink().times(2.6 * size))
+    }
+    for f in w.foes {
+        let (wide, tall) = f.kind.size()
+        let (x, y) = l.at(f.x, f.y, wide.to_f32() * 0.5, tall.to_f32() * 0.5)
+        match f.kind {
+            .Scout => s.canvas.lamp(x, y - l.scale * 2.2, Rgb { r: 2.2, g: 0.9, b: 0.2 }.times(size))
+            .Weaver => s.canvas.lamp(x, y, Rgb { r: 1.8, g: 0.4, b: 2.4 }.times(size))
+            .Dart => s.canvas.lamp(x, y - l.scale * 2.4, Rgb { r: 3.0, g: 1.7, b: 0.3 }.times(size))
+            .Gunner => s.canvas.lamp(x, y, Rgb { r: 2.4, g: 1.1, b: 0.2 }.times(size * f.charge(w)))
+            .Boss => {
+                let core = Rgb.hex(f.kind.paint(f.design).core).times((4.0 + 1.5 * std.f32.sin(f.age.to_f32() * 0.12)) * size)
+                s.canvas.lamp(x, y + l.scale * 3.0, core)
+                s.canvas.lamp(x - l.scale * 1.7, y - l.scale * 7.4, Rgb { r: 5.0, g: 1.6, b: 0.6 }.times(size))
+                s.canvas.lamp(x + l.scale * 1.7, y - l.scale * 7.4, Rgb { r: 5.0, g: 1.6, b: 0.6 }.times(size))
+            }
+            _ => {}
+        }
+    }
+    for b in w.blasts {
+        if b.delay > 0 || b.kind != .Fire { continue }
+        let left = 1.0 - b.age.to_f32() / b.life.to_f32()
+        let (x, y) = l.at(b.x, b.y, 0.0, 0.0)
+        let power = left * left * left * b.size.to_f32() * 11.0 * size
+        s.canvas.lamp(x, y, Rgb { r: 1.0, g: 0.45, b: 0.14 }.times(power))
+    }
+}
+
+pub fn DropKind.ink(kind: DropKind) -> Rgb {
+    match kind {
+        .Gun => Rgb { r: 0.45, g: 1.5, b: 0.3 }
+        .Shield => Rgb { r: 0.2, g: 0.7, b: 1.9 }
+        .Bomb => Rgb { r: 1.7, g: 1.0, b: 0.2 }
+    }
+}
+
+/// How brightly a gunner's core burns: it builds up before a shot.
+priv fn Foe.charge(f: Foe, w: World) -> f32 {
+    let at = f.age % gunner_reload(w.sector)
+    if at > 12 && at <= 40 { 1.0 + (at - 12).to_f32() * 0.11 } else { 1.0 }
+}
+
+/// A tongue of flame from an engine, `way` down the screen or, at -1, up.
+priv fn Scene.flame(mut s: Scene, x: f32, y: f32, way: f32, long: f32, wide: f32, ink: Rgb, beat: u64) {
+    let noise = s.noise.view_of()
+    let steps = std.num.max(long.to_i64(), 1)
+    for i in 0..steps {
+        let t = i.to_f32() / steps.to_f32()
+        let lick = cloud(noise, x * 0.3, (y + i.to_f32()) * 0.9 - way * beat.to_f32() * 2.3)
+        let half = wide * (1.0 - t * 0.8) * (0.55 + lick * 0.8)
+        let py = (y + way * i.to_f32()).floor().to_i64()
+        for px in (x - half).floor().to_i64()..=(x + half).floor().to_i64() {
+            let off = (px.to_f32() + 0.5 - x).abs() / (half + 0.5)
+            let k = (1.0 - t) * std.f32.max(1.0 - off * off, 0.0)
+            // White hot in the middle.
+            let core = k * k * k * 0.8
+            s.canvas.add(px, py, ink.times(k * 1.5).plus(Rgb { r: core, g: core, b: core }))
+        }
+    }
+}
+
+priv fn Scene.draw_foe(mut s: Scene, f: Foe, w: World, l: Lens) {
+    let (wide, tall) = f.kind.size()
+    let (x, y) = l.at(f.x, f.y, wide.to_f32() * 0.5, tall.to_f32() * 0.5)
+    let age = f.age.to_f32()
+    let pose = Pose { x, y, scale: l.scale, white: f.hurt.to_f32() * 0.2 }
+    match f.kind {
+        .Scout => {
+            s.flame(x, y - l.scale * 1.9, -1.0, l.scale * 2.6, l.scale * 0.35, Rgb { r: 1.6, g: 0.6, b: 0.12 }, f.age)
+            s.canvas.model(s.models.scout, Pose { roll: std.f32.sin(age * 0.07 + units(f.home)) * 0.5, pitch: 0.15, ..pose })
+        }
+        .Weaver => s.canvas.model(s.models.weaver, Pose { yaw: age * 0.13, roll: std.f32.sin(age * 0.065) * 0.45, pulse: 1.0 + 0.4 * std.f32.sin(age * 0.2), ..pose })
+        .Dart => {
+            s.flame(x, y - l.scale * 1.9, -1.0, l.scale * 4.2, l.scale * 0.4, Rgb { r: 1.9, g: 1.0, b: 0.2 }, f.age)
+            s.canvas.model(s.models.dart, Pose { roll: age * 0.09, ..pose })
+        }
+        .Gunner => {
+            s.flame(x - l.scale, y - l.scale * 2.4, -1.0, l.scale * 1.9, l.scale * 0.4, Rgb { r: 1.6, g: 0.45, b: 0.1 }, f.age)
+            s.flame(x + l.scale, y - l.scale * 2.4, -1.0, l.scale * 1.9, l.scale * 0.4, Rgb { r: 1.6, g: 0.45, b: 0.1 }, f.age + 7)
+            s.canvas.model(s.models.gunner, Pose { roll: std.f32.sin(age * 0.03) * 0.22, pitch: 0.12, pulse: f.charge(w), ..pose })
+        }
+        .Rock | .Pebble => {
+            let id = f.home.to_u64() / 7
+            let spin = 0.012 + (id % 5).to_f32() * 0.006
+            let size: f32 = if f.kind == .Rock { 1.08 } else { 0.42 }
+            s.canvas.model(s.models.rocks[id % 4], Pose { scale: l.scale * size, yaw: age * spin * 0.6, pitch: age * spin, roll: age * spin * 1.3 + units(f.home), ..pose })
+        }
+        .Boss => {
+            let sway = std.f32.sin(age * 0.025) * 0.16 + f.dx.to_f32() * 0.004
+            let hurt: f32 = if f.hurt > 2 { 0.03 } else { 0.0 }
+            let pulse = 1.0 + 0.35 * std.f32.sin(age * 0.12)
+            for side in [-1.7f32, 1.7] {
+                s.flame(x + side * l.scale, y - l.scale * 6.4, -1.0, l.scale * 3.4, l.scale * 0.8, Rgb { r: 1.7, g: 0.6, b: 0.2 }, f.age)
+            }
+            let yaw: f32 = if f.design == 2 { std.f32.sin(age * 0.02) * 0.06 } else { 0.0 }
+            s.canvas.model(s.models.bosses[f.design], Pose { roll: sway, pitch: 0.14, yaw, white: hurt, pulse, ..pose })
+        }
+    }
+}
+
+priv fn Scene.draw_ship(mut s: Scene, w: World, l: Lens) {
+    if w.is_over() { return }
+    let (x, y, u) = (s.ship_x, s.ship_y, l.scale)
+    let push = 3.6 - s.pitch * 6.0 + 0.7 * std.f32.sin(w.step.to_f32() * 1.9)
+    let lift = std.f32.cos(s.roll)
+    for side in [-0.98f32, 0.98] {
+        s.flame(x + side * u * 1.25 * lift, y + u * 3.6, 1.0, u * std.f32.max(push, 1.4), u * 0.36, Rgb { r: 0.25, g: 0.75, b: 2.0 }, w.step)
+    }
+    // A ship that can't be hit yet flickers like a ghost.
+    let ghost = w.safe % 12 >= 8
+    if !ghost {
+        let white: f32 = if w.safe > 0 { 0.12 } else { 0.0 }
+        s.canvas.model(s.models.ship, Pose { x, y, scale: u * 1.25, roll: s.roll, pitch: s.pitch, white, tint: Rgb { r: 1.5, g: 1.55, b: 1.7 } })
+    }
+    if w.fired > 0 && w.step - w.fired < 4 {
+        let left = 1.0 - (w.step - w.fired).to_f32() * 0.25
+        s.canvas.glow(x, y - u * 3.6, u * 1.3, Rgb { r: 1.4, g: 2.6, b: 1.3 }.times(left))
+    }
+    if w.shield > 0 { s.bubble(x, y, u * 5.2, 0.03 + w.shield.to_f32() * 0.045 + (if w.safe > 60 { 0.9 } else { 0.0 }), w.step) }
+}
+
+/// The shield: a sphere of light you see mostly at its edge, with ripples running over it.
+priv fn Scene.bubble(mut s: Scene, x: f32, y: f32, radius: f32, power: f32, step: u64) {
+    let noise = s.noise.view_of()
+    let inv_r = 1.0 / radius
+    let py0 = std.num.max((y - radius).to_i64(), 0)
+    let py1 = std.num.min((y + radius).to_i64(), s.canvas.height - 1)
+    let cols = s.canvas.cols
+    let width = s.canvas.width
+    let gen = s.canvas.gen
+    let busy = s.canvas.busy.view_of_mut()
+    let px_buf = s.canvas.px.view_of_mut()
+    let z8 = std.simd.f32x8.splat(0.0)
+    let d8 = std.simd.f32x8.splat(-1000000.0)
+    let phase = step.to_f32() * 0.5
+    let gain = power * 5.5
+    for py in py0..=py1 {
+        let ny = (py.to_f32() + 0.5 - y) * inv_r
+        let ny2 = ny * ny
+        if ny2 >= 1.0 { continue }
+        let span = (1.0 - ny2).sqrt() * radius
+        let px0 = std.num.max((x - span).floor().to_i64(), 0)
+        let px1 = std.num.min((x + span).to_i64(), width - 1)
+        let row_cell = (py >> 2) * cols
+        let sub_y = ((py & 3) << 1).to_u64()
+        let ny26 = ny * 26.0 - phase
+        for px in px0..=px1 {
+            let nx = (px.to_f32() + 0.5 - x) * inv_r
+            let flat = nx * nx + ny2
+            if flat >= 1.0 { continue }
+            let edge = 1.0 - (1.0 - flat).sqrt()
+            let ripple = cloud(noise, nx * 26.0 + 50.0, ny26)
+            let k = edge * edge * edge * edge * (0.35 + ripple * 1.3) * gain
+            let cell = (row_cell + (px >> 1)).to_u64()
+            if busy[cell] != gen {
+                busy[cell] = gen
+                clear_cell_px(mut px_buf, cell, z8, d8)
+            }
+            let at = (cell << 5) | (sub_y | (px & 1).to_u64())
+            px_buf[at] += 0.22 * k
+            px_buf[at + 8] += 0.75 * k
+            px_buf[at + 16] += 1.9 * k
+        }
+    }
+}
+
+/// A ball of fire that tears apart as it grows, and the ring it throws out.
+priv fn Scene.draw_blast(mut s: Scene, b: Blast, l: Lens) {
+    if b.delay > 0 { return }
+    let (x, y) = l.at(b.x, b.y, 0.0, 0.0)
+    let t = b.age.to_f32() / b.life.to_f32()
+    let left = 1.0 - t
+    let grown = 1.0 - left * left * left
+    let full = b.size.to_f32() * l.scale
+    let cols = s.canvas.cols
+    let width = s.canvas.width
+    let height = s.canvas.height
+    let gen = s.canvas.gen
+    let busy = s.canvas.busy.view_of_mut()
+    let px_buf = s.canvas.px.view_of_mut()
+    let z8 = std.simd.f32x8.splat(0.0)
+    let d8 = std.simd.f32x8.splat(-1000000.0)
+    if b.kind == .Fire {
+        let noise = s.noise.view_of()
+        let radius = full * (0.25 + 0.75 * grown)
+        let r2 = radius * radius
+        let inv_r = 1.0 / radius
+        let fine16 = 9.0 / (full + 8.0) * 2.4 * 1.6
+        let seed = units(b.x) * 13.0 + units(b.y) * 7.0
+        let rough_amp = 2.3 * (0.35 + t)
+        let left155 = left * 1.55
+        let fade_k = 0.35 + left
+        let ny_off = -seed + t * 14.0
+        let py0 = std.num.max((y - radius).to_i64(), 0)
+        let py1 = std.num.min((y + radius).to_i64(), height - 1)
+        for py in py0..=py1 {
+            let dy = py.to_f32() + 0.5 - y
+            let dy2 = dy * dy
+            let rem = r2 - dy2
+            if rem <= 0.0 { continue }
+            let span = rem.sqrt()
+            let px0 = std.num.max((x - span).floor().to_i64(), 0)
+            let px1 = std.num.min((x + span).to_i64(), width - 1)
+            let row_cell = (py >> 2) * cols
+            let sub_y = ((py & 3) << 1).to_u64()
+            let ny_c = dy * fine16 + ny_off
+            for px in px0..=px1 {
+                let dx = px.to_f32() + 0.5 - x
+                let d2 = dx * dx + dy2
+                if d2 >= r2 { continue }
+                let far = d2.sqrt() * inv_r
+                let rough = cloud(noise, seed + dx * fine16, ny_c)
+                let heat = left155 - far * 0.85 + (rough - 0.5) * rough_amp
+                if heat > 0.0 {
+                    let h = std.f32.clamp(heat, 0.0, 1.6)
+                    let h2 = h * h
+                    let w = (1.0 - far * far) * fade_k
+                    let cell = (row_cell + (px >> 1)).to_u64()
+                    if busy[cell] != gen {
+                        busy[cell] = gen
+                        clear_cell_px(mut px_buf, cell, z8, d8)
+                    }
+                    let at = (cell << 5) | (sub_y | (px & 1).to_u64())
+                    px_buf[at] += h * 2.6 * w
+                    px_buf[at + 8] += h2 * 1.7 * w
+                    px_buf[at + 16] += h2 * h2 * 1.1 * w
+                }
+            }
+        }
+    }
+    let ink: Rgb = match b.kind {
+        .Fire => Rgb { r: 1.5, g: 0.8, b: 0.45 }
+        .Wave => Rgb { r: 0.5, g: 1.1, b: 2.2 }
+    }
+    let ring = full * grown * 1.45
+    let thick = std.f32.max(full * 0.10 * left, 1.0) + 0.5
+    let inner = std.f32.max(ring - thick * 2.0, 0.0)
+    if ring <= inner { return }
+    let ring2 = ring * ring
+    let inner2 = inner * inner
+    let inv_band = 1.0 / (ring - inner)
+    let ring_ink = ink.times(left * left * 1.2)
+    let py0 = std.num.max((y - ring).to_i64(), 0)
+    let py1 = std.num.min((y + ring).to_i64(), height - 1)
+    for py in py0..=py1 {
+        let dy = py.to_f32() + 0.5 - y
+        let dy2 = dy * dy
+        let rem = ring2 - dy2
+        if rem <= 0.0 { continue }
+        let out_dx = rem.sqrt()
+        let rx0 = std.num.max((x - out_dx - 0.5).floor().to_i64(), 0)
+        let rx1 = std.num.min((x + out_dx + 0.5).to_i64(), width - 1)
+        let has_hole = dy2 < inner2
+        let in_dx = if has_hole { (inner2 - dy2).sqrt() } else { 0.0 }
+        let h_lo = if has_hole { (x - in_dx + 0.5).to_i64() } else { rx1 + 1 }
+        let h_hi = if has_hole { (x + in_dx - 0.5).to_i64() } else { rx0 - 1 }
+        let spans: [(i64, i64); 2] = if has_hole && h_lo <= h_hi {
+            [(rx0, std.num.min(h_lo, rx1)), (std.num.max(h_hi, rx0), rx1)]
+        } else {
+            [(rx0, rx1), (1, 0)]
+        }
+        let row_cell = (py >> 2) * cols
+        let sub_y = ((py & 3) << 1).to_u64()
+        for sp in spans {
+            if sp.0 > sp.1 { continue }
+            for px in sp.0..=sp.1 {
+                let dx = px.to_f32() + 0.5 - x
+                let far = dx * dx + dy2
+                if far > ring2 || far < inner2 { continue }
+                let k = (far.sqrt() - inner) * inv_band
+                let w = k * k
+                let cell = (row_cell + (px >> 1)).to_u64()
+                if busy[cell] != gen {
+                    busy[cell] = gen
+                    clear_cell_px(mut px_buf, cell, z8, d8)
+                }
+                let at = (cell << 5) | (sub_y | (px & 1).to_u64())
+                px_buf[at] += ring_ink.r * w
+                px_buf[at + 8] += ring_ink.g * w
+                px_buf[at + 16] += ring_ink.b * w
+            }
+        }
+    }
+}
+
+priv fn Scene.draw_fire(mut s: Scene, w: World, l: Lens) {
+    for shot in w.shots {
+        let (x, y) = l.at(shot.x, shot.y, 0.5, 0.0)
+        let back = 2.6 * l.scale / CELL.to_f32()
+        s.canvas.streak(x, y, x - shot.dx.to_f32() * back, y - shot.dy.to_f32() * back * 2.4, l.scale * 0.26, Rgb { r: 1.1, g: 3.4, b: 0.9 })
+    }
+    for spark in w.sparks {
+        if spark.delay > 0 { continue }
+        let left = 1.0 - spark.age.to_f32() / spark.life.to_f32()
+        let (x, y) = l.at(spark.x, spark.y, 0.5, 0.5)
+        let back = 2.4 * l.scale / CELL.to_f32()
+        let ink = fire(left * 1.25).times(0.9)
+        s.canvas.streak(x, y, x - spark.dx.to_f32() * back, y - spark.dy.to_f32() * back * 2.0, std.f32.max(l.scale * 0.24 * left, 0.9), ink)
+    }
+    for i in 0..w.blasts.len() { s.draw_blast(w.blasts[i], l) }
+    for shot in w.foe_shots {
+        let (x, y) = l.at(shot.x, shot.y, 0.5, 0.5)
+        let beat = 1.0 + 0.18 * std.f32.sin(w.step.to_f32() * 0.5 + units(shot.x))
+        let back = 3.0 * l.scale / CELL.to_f32()
+        s.canvas.streak(x, y, x - shot.dx.to_f32() * back, y - shot.dy.to_f32() * back * 2.0, l.scale * 0.6, Rgb { r: 1.6, g: 0.12, b: 0.5 })
+        s.canvas.glow(x, y, l.scale * 1.05 * beat, Rgb { r: 3.2, g: 0.4, b: 1.1 })
+        s.canvas.glow(x, y, l.scale * 0.55, Rgb { r: 3.0, g: 2.6, b: 2.8 })
+    }
+}
+
+/// Faint walls of light where the playfield ends, when the window is wider.
+priv fn Scene.draw_walls(mut s: Scene, w: World, f: Frame, l: Lens) {
+    if f.left < 2.0 { return }
+    for x in [l.x - 1.0, l.x + f.width.to_f32() * l.scale] {
+        for y in 0..s.canvas.height {
+            let wave = std.f32.sin(y.to_f32() / l.scale * 0.35 - w.sky.to_f32() * 0.004)
+            let near = 1.0 / (1.0 + (y.to_f32() - s.ship_y).abs() / (l.scale * 8.0) + (x - s.ship_x).abs() / (l.scale * 5.0))
+            let k = 0.05 + std.f32.max(wave, 0.0) * 0.07 + near * 0.35
+            s.canvas.add(x.to_i64(), y, Rgb { r: 0.35 * k, g: 0.8 * k, b: 1.9 * k })
+        }
+    }
+}
+
+/// Moves what only the picture knows about: the rush of the sky, and the ship's bank and tilt.
+priv fn Scene.follow(mut s: Scene, w: World, l: Lens) {
+    let steps = (w.sky - s.sky_seen) / 6
+    s.sky_seen = w.sky
+    // A new game, a new sky.
+    if steps < 0 || steps > 60 { steps = 0 }
+    let rush: f32 = if w.warp > 40 { 9.0 } else if w.warp > 0 { 1.0 + w.warp.to_f32() * 0.2 } else { 1.0 }
+    s.drift += steps.to_f32() * 0.1 * rush
+    if s.drift > 100000.0 { s.drift -= 100000.0 }
+
+    let (x, y) = l.at(w.ship_x, w.ship_y, SHIP_WIDTH.to_f32() * 0.5, SHIP_HEIGHT.to_f32() * 0.5)
+    if (x - s.ship_x).abs() + (y - s.ship_y).abs() > l.scale * 24.0 {
+        s.ship_x = x
+        s.ship_y = y
+    }
+    if steps == 0 { return }
+    let slide = (x - s.ship_x) / l.scale
+    let climb = (y - s.ship_y) / l.scale
+    s.ship_x += (x - s.ship_x) * 0.6
+    s.ship_y += (y - s.ship_y) * 0.6
+    s.roll += (std.f32.clamp(slide * 0.42, -0.85, 0.85) - s.roll) * 0.16
+    s.pitch += (std.f32.clamp(climb * 0.2, -0.35, 0.35) - s.pitch) * 0.14
+}
+
+/// Draws the whole scene. `show_title` puts the name of the game over it.
+pub fn Scene.draw(mut s: Scene, w: World, cols: i64, rows: i64, f: Frame, show_title: bool, clock: u64) needs { std.tasks.Tasks } {
+    s.canvas.reset(cols, rows)
+    let scale = f.zoom * PX_COLS.to_f32()
+    let jolt = if w.shake > 0 { std.f32.min(w.shake.to_f32() / 14.0, 1.6) * f.zoom } else { 0.0 }
+    let l = Lens {
+        x: f.left * PX_COLS.to_f32() + std.f32.sin(clock.to_f32() * 2.3) * jolt * 1.5,
+        y: f.top * PX_ROWS.to_f32() + std.f32.sin(clock.to_f32() * 3.1 + 1.0) * jolt * 1.5,
+        scale,
+    }
+    s.follow(w, l)
+    s.place_lamps(w, l)
+    if show_title { s.canvas.lamp(s.canvas.width.to_f32() * 0.5, l.y + f.height.to_f32() * scale * 0.5, Rgb { r: 8.0, g: 5.0, b: 2.0 }) }
+    s.canvas.spread_light()
+    // The gas drifts too slowly to need every frame, unless the window or the sector just changed.
+    let view = (cols, rows, w.sector * 1000 + w.seed)
+    if clock % 2 == 0 || view != s.painted { s.draw_nebula(w, l) }
+    s.painted = view
+    s.draw_stars(w, l)
+    s.draw_planet(w, l, if show_title { 0.12 } else { 0.5 })
+    s.draw_walls(w, f, l)
+    if show_title {
+        let time = clock.to_f32() / 60.0
+        let middle = l.x + f.width.to_f32() * scale * 0.5
+        let high = f.height.to_f32() * 2.0 * scale
+        let size = std.f32.min(f.width.to_f32() * scale * 0.84 / 54.0, high * 0.24 / 10.0)
+        s.canvas.model(s.models.title, Pose { x: middle, y: l.y + high * 0.22, scale: size, yaw: std.f32.sin(time * 0.5) * 0.035, pitch: std.f32.sin(time * 0.8) * 0.35 + 0.1, roll: std.f32.sin(time * 0.6) * 0.4 })
+        let near = high * 0.32 / 8.0
+        let y = l.y + high * 0.80
+        for side in [-0.98f32, 0.98] {
+            s.flame(middle + side * near * std.f32.cos(time * 0.9), y + near * 2.8, 1.0, near * 3.2, near * 0.36, Rgb { r: 0.25, g: 0.75, b: 2.0 }, clock)
+        }
+        s.canvas.model(s.models.ship, Pose { x: middle, y, scale: near, roll: std.f32.sin(time * 0.9) * 0.95, pitch: 0.25 })
+        s.canvas.finish(0.0)
+        return
+    }
+    for d in w.drops {
+        let (x, y) = l.at(d.x, d.y, 1.5, 0.5)
+        let turn = w.step.to_f32() * 0.06
+        s.canvas.glow(x, y, scale * 2.9, d.kind.ink().times(0.35))
+        s.canvas.model(s.models.crystal, Pose { x, y, scale, yaw: turn, pitch: 0.5, roll: turn * 0.7, tint: d.kind.ink() })
+    }
+    for i in 0..w.foes.len() { s.draw_foe(w.foes[i], w, l) }
+    s.draw_ship(w, l)
+    s.draw_fire(w, l)
+    // A bomb washes everything out for a moment.
+    let flash = w.flash.to_f32() / 14.0
+    s.canvas.finish(flash * flash * flash * 0.8)
+}
+
+/// Copies the finished picture to the terminal.
+pub fn Scene.blit(s: Scene, mut grid: terminal.Grid) {
+    let cols = s.canvas.cols.to_u64()
+    for strip in s.canvas.strips {
+        for y in 0..strip.rows.to_u64() {
+            let row = strip.first.to_u64() + y
+            let from = y * cols
+            if row < grid.rows { let _ = terminal.put_lanes(mut grid, row, 0, strip.chars.view_of()[from..from + cols], strip.inks.view_of()[from..from + cols]) }
+        }
+    }
+}
+
+/// Writes the text over the picture. A space blots the picture out; a zero lets it through.
+pub fn Scene.overlay(mut s: Scene, text: Screen) {
+    let solid = terminal.pack_color(terminal.rgb(0, 0, 0)).to_u64()
+    let plain = terminal.pack_cell_a(0, terminal.ATTR_NONE, 1)
+    for strip in mut s.canvas.strips {
+        let from = (strip.first * text.width).to_u64()
+        for i in 0..strip.chars.len() {
+            let char = text.chars[from + i]
+            if char == 0 { continue }
+            // A little of what was behind it stays, so text sits in the scene.
+            let wash = ((strip.inks[i] >> 32) & 0xFCFCFC) >> 2
+            strip.chars[i] = plain | char.to_u64()
+            strip.inks[i] = (solid | text.inks[from + i].to_u64()) | (solid | wash) << 32
+        }
+    }
+}

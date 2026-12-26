@@ -1,0 +1,87 @@
+/// Big letters for big windows, three rows tall and drawn with the strokes of small characters. In a
+/// window with hundreds of columns, ordinary text is too small to read while playing.
+namespace starfall
+
+/// Columns from one big letter to the next, and the rows they take.
+pub const BIG_COLS: i64 = 4
+pub const BIG_ROWS: i64 = 3
+
+/// A letter's three rows of three characters, one after the other, or nothing if it has no big shape.
+pub fn big_letter(char: u8) -> str {
+    match char {
+        'A' => ".-.|-|| |",
+        'B' => "|-.|-||-'",
+        'C' => ".--|  '--",
+        'D' => "|-.| ||-'",
+        'E' => "|--|- |--",
+        'F' => "|--|- |  ",
+        'G' => ".--| .'-|",
+        'H' => "| ||-|| |",
+        'I' => " |  |  | ",
+        'J' => "  |  |'-'",
+        'K' => "| /|( | \\",
+        'L' => "|  |  |--",
+        'M' => "|V|| || |",
+        'N' => "|\\|| || |",
+        'O' => ".-.| |'-'",
+        'P' => "|-.|-'|  ",
+        'Q' => ".-.| |'-\\",
+        'R' => "|-.|-'| \\",
+        'S' => ".--'-.--'",
+        'T' => "--- |  | ",
+        'U' => "| || |'-'",
+        'V' => "| |\\ / V ",
+        'W' => "| || ||A|",
+        'X' => "\\ / X / \\",
+        'Y' => "\\ / |  | ",
+        'Z' => "--/ / /--",
+        '0' => ".-.|/|'-'",
+        '1' => " /|  |  |",
+        '2' => "--..-''--",
+        '3' => "--. -|--'",
+        '4' => "| |'-|  |",
+        '5' => "|--'-.--'",
+        '6' => ".--|-.'-'",
+        '7' => "---  / / ",
+        '8' => ".-.)-('-'",
+        '9' => ".-.'-|--'",
+        ':' => "    o  o ",
+        '.' => "       o ",
+        ',' => "       , ",
+        '!' => " |  |  o ",
+        '+' => "   -+-   ",
+        '-' => "   ---   ",
+        '=' => "   ===   ",
+        '/' => "  / / /  ",
+        '(' => " / (   \\ ",
+        ')' => " \\   ) / ",
+        '[' => "[  [  [  ",
+        ']' => "  ]  ]  ]",
+        _ => "",
+    }
+}
+
+/// Clears a box, so nothing shows between the letters in it.
+pub fn Screen.clear_box(mut s: Screen, x: i64, y: i64, width: i64, height: i64) {
+    for row in y..y + height {
+        for col in x..x + width { s.put(col, row, ' ', NIGHT) }
+    }
+}
+
+/// Writes big letters with their top left corner at `x`, `y`. Small ones look the same as capitals, and
+/// a character with no big shape is written small.
+pub fn Screen.write_big(mut s: Screen, x: i64, y: i64, text: str, ink: u32) {
+    for i in 0..text.len() {
+        let char = text.byte(i)
+        let char: u8 = if char >= 'a' && char <= 'z' { char - 32 } else { char }
+        let left = x + i.to_i64() * BIG_COLS
+        let shape = big_letter(char)
+        if shape.len() == 0 {
+            if char != ' ' { s.put(left + 1, y + 1, char, ink) }
+            continue
+        }
+        for at in 0..shape.len() {
+            if shape.byte(at) != ' ' { s.put(left + (at % 3).to_i64(), y + (at / 3).to_i64(), shape.byte(at), ink) }
+        }
+    }
+}
