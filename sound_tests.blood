@@ -464,3 +464,69 @@ test "a seeded passing bolt moves toward centre as its pitch drops" {
     let (all_l, all_r) = channel_rms(render_cue_offline(.Enemy, -0.65, 4800))
     assert near_l / near_r > all_l / all_r && all_l > all_r
 }
+
+priv fn arcade_burst(lasers: bool) -> audio.Buffer {
+    let m = Mixer.new()
+    let buf = audio.Buffer.silent(audio.SR, 2 * BAR_FRAMES)
+    let bytes = std.bytes.Bytes.with_capacity(3200)
+    let state = ScoreState { mode: .Effects }
+    let blasts = [Cue.Small, .Medium, .Large, .Lost, .Bomb, .Breakup]
+    let done: u64 = 0
+    let tick: u64 = 0
+    while done < buf.frames() {
+        let n = std.num.min(800u64, buf.frames() - done)
+        // Lead-in puts the first attack inside both the FFT and the critic's history.
+        if lasers && tick % 8 == 3 {
+            m.render(state, [SoundEvent { cue: .Gun, pan: 0.0 }], mut bytes, n)
+        } else if !lasers && tick % 26 == 3 && tick / 26 < blasts.len() {
+            m.render(state, [SoundEvent { cue: blasts[tick / 26], pan: 0.0 }], mut bytes, n)
+        } else {
+            m.render(state, [], mut bytes, n)
+        }
+        unpack_to_buf(bytes, mut buf, done, n)
+        done += n
+        tick += 1
+    }
+    buf
+}
+
+test "arcade volley keeps every laser attack distinct at 7.5 shots per second" {
+    let buf = arcade_burst(true)
+    let qa = audio.analyze_qa(buf, -26.0, 3.0, -2.0)
+    let critic = audio.analyze_critic(buf, BAR_FRAMES)
+    provide { std.sys.SystemStdio } {
+        std.sys.Stdio.eprintln(qa.to_table())
+        std.sys.Stdio.eprintln(critic.to_json())
+    }
+    assert qa.passed && qa.click_count == 0 && qa.clipped_samples == 0
+    assert qa.mid_db > qa.low_db + 6.0 && qa.low_db > -45.0
+    assert qa.high_db > -53.0 && qa.high_db < qa.mid_db - 12.0
+    assert critic.sharp_transients == 29
+    // Measure the first 10 ms of each shot before the cross-channel echoes.
+    for shot in 0..29u64 {
+        let start = (3 + 8 * shot) * 800
+        let balance: f32 = 0.0
+        for i in start..start + 480 {
+            balance += buf.samples[2 * i + 1].abs() - buf.samples[2 * i].abs()
+        }
+        assert (if shot % 2 == 0 { balance } else { -balance }) > 1.0
+    }
+}
+
+test "arcade volley of detonations retains the attack, low end and stereo crackle" {
+    let buf = arcade_burst(false)
+    let qa = audio.analyze_qa(buf, -17.0, 3.0, -2.0)
+    let critic = audio.analyze_critic(buf, BAR_FRAMES)
+    provide { std.sys.SystemStdio } {
+        std.sys.Stdio.eprintln(qa.to_table())
+        std.sys.Stdio.eprintln(critic.to_json())
+    }
+    assert qa.passed && qa.click_count == 0 && qa.clipped_samples == 0
+    assert qa.sub_side_db < qa.sub_db - 14.0
+    assert qa.low_db > -30.0 && qa.mid_db > -28.0 && qa.high_db > -38.0
+    assert critic.sharp_transients >= 3
+    for cue in [Cue.Small, .Medium, .Large] {
+        let hit = render_cue_offline(cue, 0.0, 19200)
+        assert (hit.attack_contrast_db() ?? 0.0) > 3.5
+    }
+}

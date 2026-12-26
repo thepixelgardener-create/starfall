@@ -346,14 +346,16 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
             center(cx + 12 * u, 9 * u, 1.05f * u, chain, s->combo >= 4 ? PINK : AMBER);
         }
         snprintf(buf, sizeof buf, "%02d  %s", s->sector, sector);
-        right(mid - 5 * u, 7 * u, fminf(1.0f, 117.f / fmaxf(1.f, (float)strlen(buf) * 6.f)) * u, buf, CYAN);
+        float s_room = fmaxf(48.f, (mid - 5 * u - 158 * u) / fmaxf(1.f, u));
+        right(mid - 5 * u, 7 * u, fminf(1.0f, s_room / fmaxf(1.f, (float)strlen(buf) * 6.f)) * u, buf, CYAN);
         rect(mid, 7 * u, u, 7 * u, 0x54628D, 255);
         char wlabel[80];
         if (s->boss && s->boss_parts > 0)
             snprintf(wlabel, sizeof wlabel, "%s  [%d PODS]", wave, s->boss_parts);
         else
             snprintf(wlabel, sizeof wlabel, "%s", wave);
-        float wu = fminf(1.0f, 118.f / fmaxf(1.f, (float)strlen(wlabel) * 6.f)) * u;
+        float w_room = fmaxf(48.f, (W - 186 * u - (mid + 6 * u)) / fmaxf(1.f, u));
+        float wu = fminf(1.0f, w_room / fmaxf(1.f, (float)strlen(wlabel) * 6.f)) * u;
         text(mid + 6 * u, 7 * u, wu, wlabel, s->boss ? PINK : WHITE);
         rect(mid - 84 * u, 18 * u, 168 * u, 2.2f * u, 0x263653, 255);
         rect(mid - 84 * u, 18 * u, 168 * u * SDL_clamp(s->progress, 0, 1), 2.2f * u, s->boss ? PINK : CYAN, 255);
@@ -370,8 +372,18 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
         text(W - 47 * u, 15 * u, u, buf, AMBER);
     }
     if (screen.left > .5f) {
-        rect(screen.left, screen.top, 1, screen.tall, 0x638FFF, 120);
-        rect(screen.left + screen.wide - 1, screen.top, 1, screen.tall, 0x638FFF, 120);
+        // Retro neon arcade side rails + subtle scrolling depth ticks along the vertical corridor.
+        float lx = screen.left, rx = screen.left + screen.wide;
+        rect(lx - 2, screen.top, 2, screen.tall, 0x2654A8, 175);
+        rect(lx, screen.top, 1, screen.tall, CYAN, 190);
+        rect(rx - 1, screen.top, 1, screen.tall, CYAN, 190);
+        rect(rx, screen.top, 2, screen.tall, 0x2654A8, 175);
+        float step_px = fmaxf(18.f, screen.unit * 2.5f);
+        float scroll = fmodf(s->time * 95.f, step_px);
+        for (float ty = screen.top + scroll; ty < screen.top + screen.tall - 2.f; ty += step_px) {
+            rect(lx - 7, ty, 5, 1.5f, 0x4E88D8, 130);
+            rect(rx + 2, ty, 5, 1.5f, 0x4E88D8, 130);
+        }
     }
     if (s->phase == 1 && s->notice && notice[0] && strcmp(notice, wave)) {
         bool intro = notice[0] == '!' || !strcmp(notice, sector);

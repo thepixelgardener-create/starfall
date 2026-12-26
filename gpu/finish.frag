@@ -16,7 +16,7 @@ void main() {
     float style=params.x, flash=params.y, dimmer=params.z, damage=params.w;
     vec2 p=vec2(uv.x,1.-uv.y);
     // Subtle radial chromatic aberration on heavy hull damage or bomb blasts.
-    float ab=max(flash*.0045,max(0.,damage)*.0055);
+    float ab=max(flash*.0042,max(0.,damage)*.0052);
     vec3 scene;
     if(ab>.0004){
         vec2 dir=(p-.5)*ab;
@@ -36,12 +36,16 @@ void main() {
         float w=style==2.? .91 : .18+.30*smoothstep(.08,.51,max(cell.r,max(cell.g,cell.b)));
         rgb=mix(base,type,w);
     }
-    rgb+=sqrt(glow)*.33+vec3(.11,.23,.31)*flash;
+    rgb+=sqrt(glow)*.35+vec3(.11,.23,.31)*flash;
+    // Crisp, tasteful retro CRT arcade phosphor scanlines (subtle 7% modulation).
+    float scan=1.-.07*step(1.,mod(floor(gl_FragCoord.y*.5),2.));
+    rgb*=scan;
     if(abs(damage)>.001){
         vec2 fringe=abs(p*2.-1.);
         vec3 hue=damage<0.?vec3(.08,.51,.76):vec3(.96,.11,.22);
         rgb+=hue*abs(damage)*smoothstep(.59,1.10,max(fringe.x,fringe.y))*.65;
     }
-    if (p.x<box.x || p.x>box.z || p.y<box.y || p.y>box.w) rgb*=.27;
+    // Sleek dimmed side wings framing the vertical arcade corridor.
+    if (p.x<box.x || p.x>box.z || p.y<box.y || p.y>box.w) rgb*=.32;
     color=vec4(rgb*dimmer,1.);
 }

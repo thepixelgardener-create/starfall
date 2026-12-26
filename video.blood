@@ -35,10 +35,14 @@ pub struct Particle {
 @repr(C)
 pub struct Marker { x: f32, y: f32, kind: i32, value: i32 = 0 }
 
+/// Tall vertical arcade shmup playfield: 46 rows (= 92 units tall) vs <= 66 wide (+53% reaction runway).
+priv const PLAY_HEIGHT: i64 = 46
+
 pub extern service Video {
     fn open(mode: i32) -> i32 = "sf_open";
     fn close() = "sf_close";
     fn width() -> i32 = "sf_width";
+    fn play_width() -> i32 = "sf_play_width";
     fn poll(mut event: NativeInput) -> i32 = "sf_poll";
     fn mesh(id: i32, vertices: [f32]) = "sf_mesh";
     fn strokes(table: [u8]) = "sf_strokes";
@@ -321,8 +325,8 @@ pub fn Flight.battle(mut f: Flight, w: World, lag: f32, t: f32) {
     for s in w.shots {
         let px = units(s.x) + 0.5 - units(s.dx) * lag
         let py = (units(s.y) - units(s.dy) * lag) * 2.0 + 1.0
-        f.fx(2.0, px, py, 0.58, 2.48, 0x21FFE6, 2.2, units(s.dx) * 0.5)
-        f.fx(0.0, px, py, 1.4, 2.4, 0x11BBFF, 0.43)
+        f.fx(2.0, px, py, 0.46, 3.1, 0x9EFFF8, 2.8, units(s.dx) * 0.5)
+        f.fx(0.0, px, py, 1.55, 2.9, 0x00C8FF, 0.55)
     }
     for d in w.drops {
         let px = units(d.x) + 1.5
@@ -418,14 +422,11 @@ priv fn fly(mut g: Game, mut prof: Profile, path: str, silent: bool, mut player:
                 return 0
             }
             if g.phase == .Playing && phase != .Playing {
-                if phase == .Over {
-                    let width = Video.width().to_i64()
-                    if width != g.world.width {
-                        g.world = World.new(width, 30, g.seed)
-                        g.world.ship_cue(.Launch)
-                    }
-                }
                 if phase != .Paused {
+                    let pw = Video.play_width().to_i64()
+                    g.world = World.new(pw, PLAY_HEIGHT, g.seed)
+                    g.world.ship_cue(.Launch)
+                    g.tape = Recorder.new(g.world)
                     f.bank = 0.0
                     f.damage = 0.0
                     recorded = false
@@ -465,6 +466,7 @@ priv fn benchmark(mut g: Game) -> u8 needs { Video, std.sys.Clock, std.sys.Env, 
     let prof = Profile {}
     if start > 0 {
         let _ = g.native(NativeInput { key: 32, down: 1 })
+        g.world = World.new(Video.play_width().to_i64(), PLAY_HEIGHT, g.seed)
         g.world.sector = std.num.clamp(std.num.parse_u64(std.sys.Env.var("STARFALL_SECTOR") ?? "1") ?? 1, 1, 12)
     }
     g.world.lay_out()
@@ -479,7 +481,7 @@ priv fn benchmark(mut g: Game) -> u8 needs { Video, std.sys.Clock, std.sys.Env, 
     for i in 0..count {
         if g.phase == .Playing {
             g.world.safe = 10
-            g.mouse = .Some(((g.world.width / 2 + (std.f32.sin(i.to_f32() * 0.032) * 21.0).to_i64()) * CELL, 26 * CELL))
+            g.mouse = .Some(((g.world.width / 2 + (std.f32.sin(i.to_f32() * 0.032) * 16.0).to_i64()) * CELL, (g.world.height - 4) * CELL))
         }
         f.tick(mut g)
         g.world.sounds.clear()

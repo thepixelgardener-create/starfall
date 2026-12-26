@@ -50,6 +50,7 @@ pub struct Mixer {
     music_gain: f32 = 0.0, fx_gain: f32 = 0.0
     heartbeat: f32 = 1.0, duck: f32 = 0.0
     random: u64 = 113, gun_flip: u64 = 0
+    breakup_stage: u64 = 6, breakup_wait: u64 = 0, breakup_pan: f32 = 0.0
 }
 
 pub fn Mixer.new() -> Mixer {
@@ -78,22 +79,50 @@ pub fn Mixer.new() -> Mixer {
     }
 }
 
-/// Multi-layer cinematic plasma explosion: punchy sub-drop + resonant sweeping body + stereo debris.
+/// A short pressure wave and hot powder crack lead the much longer stereo burn.
+@budget(max_heap_allocs: 0)
 priv fn Mixer.sfx_blast(mut m: Mixer, sub_hi: f32, sub_lo: f32, gain: f32, pan: f32, dur_ms: f32, delay_ms: f32, width: f32) {
-    let p_c = pan * 0.55
-    // 1. Tight chest sub-boom (exponential drop, warm saturation)
-    m.sfx.layer(.Sine, .LowPass, sub_hi, sub_lo, dur_ms * 0.16, 420.0, 120.0, 0.75,
-        gain * 0.78, p_c, dur_ms * 0.85, 2.0, delay_ms, 2.0, 0.14, 0.04, 1.55, 0.10)
-    // 2. Crisp shockwave transient crack
-    m.sfx.layer(.Noise, .BandPass, 1200.0, 400.0, 18.0, 2900.0, 750.0, 1.15,
-        gain * 0.42, pan, std.num.min(95.0, dur_ms * 0.24), 1.0, delay_ms, 1.0, 0.0, 1.0, 1.45, 0.24)
-    // 3. Wide stereo sweeping resonant plasma roar (left + right decorrelated sweeps)
+    // Keep the drop close to mono. Its first few cycles carry the punch on small speakers.
+    m.sfx.layer(.Sine, .LowPass, sub_hi, sub_lo, dur_ms * 0.135, 480.0, 115.0, 0.84,
+        gain * 0.82, pan * 0.18, dur_ms * 0.88, 1.0, delay_ms, 2.0, 0.045, 0.0, 2.25, 0.055)
+    m.sfx.layer(.Noise, .BandPass, 0.0, 0.0, 1.0, 4600.0, 720.0, 1.55,
+        gain * 0.82, pan, 25.0, 0.5, delay_ms, 1.0, 0.0, 1.0, 2.9, 0.14)
+    m.sfx.layer(.Sine, .LowPass, 760.0, 105.0, 4.5, 1800.0, 280.0, 1.7,
+        gain * 0.55, pan, 36.0, 0.6, delay_ms, 1.73, 0.16, 0.22, 2.7, 0.12)
+
     let pl = audio.clamp_f32(pan - width, -0.88, 0.88)
     let pr = audio.clamp_f32(pan + width, -0.88, 0.88)
-    m.sfx.layer(.Noise, .LowPass, 200.0, 80.0, dur_ms * 0.4, 3400.0, 210.0, 1.25,
-        gain * 0.54, pl, dur_ms * 1.15, 5.0, delay_ms + 3.0, 1.0, 0.0, 1.0, 1.35, 0.28)
-    m.sfx.layer(.Noise, .LowPass, 200.0, 80.0, dur_ms * 0.4, 2900.0, 190.0, 1.15,
-        gain * 0.54, pr, dur_ms * 1.25, 7.0, delay_ms + 11.0, 1.0, 0.0, 1.0, 1.35, 0.28)
+    m.sfx.layer(.Noise, .LowPass, 0.0, 0.0, 1.0, 5200.0, 140.0, 1.28,
+        gain * 0.415, pl, dur_ms, 2.2, delay_ms + 2.0, 1.0, 0.0, 1.0, 2.6, 0.26)
+    m.sfx.layer(.Noise, .LowPass, 0.0, 0.0, 1.0, 4370.0, 165.0, 1.4,
+        gain * 0.415, pr, dur_ms * 1.12, 3.5, delay_ms + 8.0, 1.0, 0.0, 1.0, 2.4, 0.30)
+}
+
+priv fn Mixer.debris(mut m: Mixer, pan: f32, gain: f32, count: u64) {
+    let offsets: [f32; 4] = [55.0, 91.0, 163.0, 230.0]
+    for i in 0..count {
+        let jitter = audio.rng_bipolar(mut m.random)
+        let side = pan * 0.6 + (if i % 2 == 0 { 0.46 } else { -0.46 })
+        m.sfx.layer(.Noise, .BandPass, 0.0, 0.0, 1.0, 3700.0 + jitter * 1150.0, 330.0, 1.95,
+            gain / (1.0 + 0.27 * i.to_f32()), side, 38.0 + jitter * 16.0, 0.6,
+            offsets[i] + jitter * 9.0, 1.0, 0.0, 1.0, 2.85, 0.31)
+    }
+}
+
+// Start each stage on its own sample. Reserving all 30 voices up front
+// would steal the sector fanfare and bomb on a simultaneous boss kill.
+@budget(max_heap_allocs: 0)
+priv fn Mixer.advance_breakup(mut m: Mixer) {
+    if m.breakup_wait == 0 {
+        let i = m.breakup_stage
+        let f = i.to_f32()
+        let pan = m.breakup_pan + (if i % 2 == 0 { -0.44 } else { 0.44 })
+        m.sfx_blast(133.0 - f * 7.0, 36.0 - f * 2.4, 0.225 + f * 0.023, pan,
+            310.0 + f * 71.0, 0.0, 0.38)
+        m.breakup_stage += 1
+        m.breakup_wait = (113 + i * 36) * 48
+    }
+    m.breakup_wait -= 1
 }
 
 pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
@@ -108,58 +137,56 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
         else if p < 0.0 { 1.0 } else { -1.0 }
 
     match e.cue {
-        // Restrained, warm, tactile plasma pulse — fires ~7-8.5x/sec so ZERO harsh 3 kHz spike!
         .Gun => {
             m.gun_flip += 1
-            let micro_pan = audio.clamp_f32(p + (if m.gun_flip % 2 == 0 { -0.09 } else { 0.09 }), -0.78, 0.78)
-            let gp = 1.0 + v1 * 0.036
-            let fc = 1280.0 + v2 * 180.0
-            // Warm tight body sweep (low-fatigue triangle into mellow lowpass)
-            m.sfx.layer(.Tri, .LowPass, 430.0 * gp, 138.0 * gp, 15.0, fc, 360.0, 0.95,
-                0.088, micro_pan, 52.0, 1.2, 0.0, 2.0, 0.0, 0.0, 1.15, 0.06)
-            // Soft subtle air click for mechanical firing feel
-            m.sfx.layer(.Noise, .BandPass, 3400.0, 1800.0, 8.0, 3400.0 + v2 * 400.0, 1900.0, 1.4,
-                0.044, micro_pan, 16.0, 0.8, 0.0, 1.0, 0.0, 1.0, 1.0, 0.05)
+            let wing = if m.gun_flip % 2 == 0 { -0.12 } else { 0.12 }
+            let pan = audio.clamp_f32(p + wing, -0.82, 0.82)
+            let gp = 1.0 + v1 * 0.03
+            // Pitch time is an exponential constant. Four constants put the
+            // chirp at 280 Hz in 44 ms, leaving a short resonant after-ring.
+            m.sfx.layer(.Sine, .LowPass, 2110.0 * gp, 246.0 * gp, 11.0, 3170.0 + v2 * 160.0, 345.0, 2.23,
+                0.119, pan, 70.0, 0.65, 0.0, 1.52, 0.115, 0.015, 1.28, 0.14)
+            m.sfx.layer(.Sine, .LowPass, 420.0 * gp, 135.0 * gp, 12.0, 980.0, 290.0, 0.96,
+                0.058, pan, 64.0, 1.1, 0.0, 2.0, 0.065, 0.0, 1.65, 0.06)
+            m.sfx.layer(.Noise, .BandPass, 0.0, 0.0, 1.0, 5700.0, 2100.0, 1.25,
+                0.038, pan, 11.0, 0.5, 0.0, 1.0, 0.0, 1.0, 1.7, 0.09)
         }
-        // Distinct alien bolt: sleek downward bandpass FM laser zip
+        // A slower, hollow growl with inharmonic sidebands beneath the player shot.
         .Enemy => {
-            m.sfx.layer(.Sine, .BandPass, 960.0 * pitch * velocity, 305.0 * pitch, 34.0 / velocity, 1850.0, 560.0, 1.85,
-                0.105, p, 105.0, 1.5, 0.0, 2.41, 0.36, 0.06, 1.2, 0.18, false, toward * 0.38 * velocity)
+            m.sfx.layer(.Sine, .BandPass, 790.0 * pitch * velocity, 176.0 * pitch, 26.0 / velocity, 1200.0, 260.0, 2.1,
+                0.112, p, 122.0, 1.2, 0.0, 1.37, 0.26, 0.045, 1.65, 0.18, false, toward * 0.38 * velocity)
         }
-        // Satisfying hull armor hit confirm: tight punch + crisp metallic ping
-        .Hit => {
-            m.sfx.layer(.Sine, .LowPass, 185.0 * pitch, 72.0 * pitch, 18.0, 900.0, 240.0, 0.85,
-                0.155, p, 64.0, 1.0, 0.0, 2.0, 0.15, 0.08, 1.35, 0.14)
-            m.sfx.layer(.Sine, .BandPass, 1720.0 * pitch, 1180.0 * pitch, 24.0 / velocity, 2400.0, 1200.0, 2.2,
-                0.095, p, 56.0, 0.8, 0.0, 2.76, 0.52, 0.16, 1.25, 0.22, false, toward * 0.22 * velocity)
+        .Hit | .BossHit => {
+            let heavy = e.cue == .BossHit
+            if heavy {
+                m.sfx.layer(.Sine, .LowPass, 153.0 * pitch, 48.0, 19.0, 720.0, 160.0, 1.0,
+                    0.245, p * 0.52, 124.0, 0.8, 0.0, 2.0, 0.13, 0.04, 2.1, 0.14)
+                m.sfx.layer(.Sine, .BandPass, 485.0 * pitch, 294.0 * pitch, 32.0, 1870.0, 620.0, 2.6,
+                    0.156, p, 137.0, 0.7, 0.0, 1.59, 0.63, 0.09, 1.85, 0.28)
+            } else {
+                m.sfx.layer(.Sine, .LowPass, 235.0 * pitch, 78.0, 12.0, 1050.0, 250.0, 0.92,
+                    0.206, p, 72.0, 0.8, 0.0, 2.0, 0.11, 0.06, 1.87, 0.12)
+            }
+            // Spitting sparks and a shard that glances away from the contact point.
+            m.sfx.layer(.Noise, .BandPass, 0.0, 0.0, 1.0, 4800.0, 950.0, 1.55,
+                if heavy { 0.153 } else { 0.126 }, p, 21.0, 0.5, 0.0, 1.0, 0.0, 1.0, 2.5, 0.16)
+            m.sfx.layer(.Sine, .BandPass, 2310.0 * pitch, 890.0 * pitch, 18.0 / velocity, 3120.0, 920.0, 2.25,
+                0.116, p, 61.0, 0.7, 0.0, 2.76, 0.23, 0.1, 1.5, 0.24, false, toward * 0.31 * velocity)
         }
-        // Heavy dreadnought armor clang: weighty low thud + resonant steel FM ring
-        .BossHit => {
-            m.sfx.layer(.Sine, .LowPass, 118.0 * pitch, 46.0 * pitch, 28.0, 520.0, 160.0, 0.90,
-                0.225, p * 0.7, 115.0, 1.2, 0.0, 2.0, 0.25, 0.05, 1.65, 0.16)
-            m.sfx.layer(.Sine, .BandPass, 365.0 * pitch, 290.0 * pitch, 42.0, 1650.0, 620.0, 2.6,
-                0.145, p, 128.0, 1.0, 0.0, 1.59, 1.15, 0.14, 1.55, 0.28)
-            m.sfx.layer(.Noise, .BandPass, 2200.0, 900.0, 22.0, 2800.0, 950.0, 1.3,
-                0.085, -p * 0.4, 54.0, 0.8, 0.0, 1.0, 0.0, 1.0, 1.3, 0.22)
+        .Small => m.sfx_blast(145.0 * pitch, 36.0 * pitch, 0.255, p, 198.0, 0.0, 0.26)
+        .Medium => {
+            m.sfx_blast(118.0 * pitch, 29.0 * pitch, 0.31, p, 345.0, 0.0, 0.36)
+            m.debris(p, 0.142, 2)
         }
-        .Small => m.sfx_blast(185.0 * pitch, 54.0 * pitch, 0.20, p, 195.0, 0.0, 0.18)
-        .Medium => m.sfx_blast(136.0 * pitch, 38.0 * pitch, 0.26, p, 330.0, 0.0, 0.28)
         .Large => {
-            m.sfx_blast(94.0 * pitch, 28.0 * pitch, 0.31, p, 520.0, 0.0, 0.38)
-            // Secondary plasma debris crackle
-            m.sfx.layer(.Noise, .BandPass, 900.0, 300.0, 120.0, 2200.0, 480.0, 1.6,
-                0.11, -p * 0.5, 290.0, 8.0, 52.0, 1.0, 0.0, 1.0, 1.35, 0.32)
+            m.sfx_blast(98.0 * pitch, 24.0 * pitch, 0.37, p, 550.0, 0.0, 0.48)
+            m.debris(p, 0.19, 4)
         }
-        // Epic 6-stage cascading stereo boss breakup chain
         .Breakup => {
             m.sfx.cinema.strike(.Breakup, p * 0.5 - 0.36, m.random)
-            for i in 0..6u64 {
-                let f_i = i.to_f32()
-                let stage_pan = audio.clamp_f32(p * 0.45 + (if i % 2 == 0 { -0.44 } else { 0.44 }), -0.82, 0.82)
-                let delay = f_i * (95.0 + f_i * 18.0)
-                let dur = 360.0 + f_i * 75.0
-                m.sfx_blast(125.0 - f_i * 10.0, 36.0 - f_i * 1.8, 0.21 + f_i * 0.018, stage_pan, dur, delay, 0.34)
-            }
+            m.breakup_stage = 0
+            m.breakup_wait = 0
+            m.breakup_pan = p * 0.45
             // Final core collapse resonance shimmer
             m.sfx.layer(.Saw, .LowPass, 165.0, 41.2, 420.0, 1800.0, 180.0, 2.2,
                 0.15, 0.0, 920.0, 14.0, 560.0, 1.0, 0.0, 0.0, 1.7, 0.42)
@@ -171,7 +198,7 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
             m.sfx.layer(.Pulse, .BandPass, 1680.0, 120.0, 55.0, 4800.0, 380.0, 2.3,
                 0.22, p * 0.4, 210.0, 1.0, 0.0, 1.0, 0.0, 0.15, 1.6, 0.35)
             // 2. Colossal sub-bass shockwave
-            m.sfx_blast(76.0, 24.5, 0.30, p * 0.35, 860.0, 12.0, 0.55)
+            m.sfx_blast(98.0, 24.0, 0.38, p * 0.35, 790.0, 6.0, 0.55)
             // 3. Luminous stereo harmonic EMP tail
             m.sfx.layer(.Sine, .LowPass, 220.0, 110.0, 340.0, 1400.0, 260.0, 1.5,
                 0.13, -0.58, 720.0, 18.0, 28.0, 3.01, 0.55, 0.0, 1.2, 0.45)
@@ -192,7 +219,7 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
         }
         // Player ship destroyed: heavy hull breach + descending power failure groan
         .Lost => {
-            m.sfx_blast(84.0, 26.0, 0.35, p * 0.4, 680.0, 0.0, 0.48)
+            m.sfx_blast(98.0, 24.0, 0.38, p * 0.4, 680.0, 0.0, 0.48)
             m.sfx.layer(.Saw, .LowPass, 340.0, 58.0, 290.0, 1650.0, 190.0, 2.6,
                 0.17, p * 0.5, 620.0, 6.0, 24.0, 1.0, 0.0, 0.08, 1.75, 0.34)
         }
@@ -306,11 +333,21 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
         }
     }
 
+    if e.cue == .Bomb || e.cue == .Breakup {
+        // A thin sheet of ionized air opens outward behind the initial crack.
+        for side in [-1.0f32, 1.0f32] {
+            m.sfx.layer(.Noise, .BandPass, 0.0, 0.0, 115.0, 6200.0, 580.0, 1.72,
+                0.081, side * 0.21, 390.0, 24.0, 47.0 + side * 9.0, 1.0, 0.0, 1.0, 2.2, 0.39, false, side * 0.65)
+        }
+    }
+
     // Subtle musical ducking only on major events (never on rapid gunfire)
     let depth: f32 = match e.cue {
         .Gun => 0.0
         .Enemy | .Hit | .BossHit => 0.08
-        .Lost | .Breakup | .Bomb | .Over => 0.52
+        .Large => 0.44
+        .Breakup | .Bomb => 0.58
+        .Lost | .Over => 0.52
         .Warning | .Sector | .Launch => 0.34
         _ => 0.22
     }
@@ -402,6 +439,7 @@ pub fn Mixer.render(mut m: Mixer, state: ScoreState, events: [SoundEvent], mut b
             }
 
             // 5. Sculpted stereo SFX bus + short 3D early-reflection space -> DC block
+            if m.breakup_stage < 6 { m.advance_breakup() }
             let (el_dry, er_dry, el_sp, er_sp) = m.sfx.step()
             let (sp_l, sp_r) = m.sfx_space.step(el_sp, er_sp)
             let fx_l = dc_block(el_dry + sp_l * 0.42, mut m.e_dc_xl, mut m.e_dc_yl)

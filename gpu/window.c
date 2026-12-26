@@ -192,6 +192,13 @@ int sf_width(void) {
     return SDL_clamp((int)lroundf(60 * screen.w / (screen.h - header_height())), 54, 150);
 }
 
+// Vertical arcade corridor ("longer than wide"): 46 rows = 92 units tall, max 66 units wide (0.72 ratio).
+int sf_play_width(void) {
+    size();
+    int fit = (int)lroundf(92 * screen.w / fmaxf(1.f, screen.h - header_height()));
+    return SDL_clamp(fit, 54, 66);
+}
+
 void sf_set_display(int style, int density) {
     screen.style = SDL_clamp(style, 0, 2);
     screen.density = SDL_clamp(density, -3, 4);

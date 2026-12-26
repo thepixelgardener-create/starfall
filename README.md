@@ -39,9 +39,9 @@ Rapid kills build a **×2 / ×3 / ×4 chain multiplier**. Your best score, runs,
 
 ## OpenGL 4.5 Renderer & Procedural Audio
 
-- **OpenGL 4.5 Core Profile (`gpu/`):** Direct State Access (DSA), triple-buffered persistent coherent ring SSBOs/VBOs with `GLsync` fences and AVX2 non-temporal streaming writes, bucketed instanced 3D mesh rendering with up to **64 dynamic lights**, and **GL 4.5 Compute Shaders** (`blur.comp`, `cells.comp`) for separable HDR bloom and 2×4 glyph matching.
-- **Reactive Space-Time Warp & Beat Sync:** A 64×36 coupled spring grid distorts the sky and clouds around explosions, bombs, and thrusters, while sectors subtly pulse on the 125 BPM synthwave beat.
-- **Procedural Synthwave & Cinema SFX:** Eight original 125 BPM synthwave themes (Title, 6 distinct sector themes, and Boss) plus 19 stereo effects synthesized at 48 kHz in an isolated child process via PipeWire (`pw-cat`), using Blood's `AnalogPolySynth`, `ReeseBass`, `CinemaDrum`, `BraamHorn`, `ModalVoice`, `TensionRiser`, and multi-mode damped-sine chimes—verified with both `audio.analyze_qa` and `audio.CriticReport`.
+- **OpenGL 4.5 Core Profile (`gpu/`):** Direct State Access (DSA), triple-buffered persistent coherent ring SSBOs/VBOs with `GLsync` fences and AVX2 non-temporal streaming writes, bucketed instanced faceted retro-3D ships with up to **64 dynamic lights**, subtle CRT scanlines, a tall vertical arcade corridor (`≤66×92` world units for classic shmup reaction runway), and **GL 4.5 Compute Shaders** (`blur.comp`, `cells.comp`) for separable HDR bloom and 2×4 glyph matching.
+- **Reactive Space-Time Warp & Beat Sync:** A critically damped 64×36 coupled spring grid adds a crisp shockwave snap around explosions and bombs, while sectors subtly pulse on the 125 BPM synthwave beat.
+- **Procedural Synthwave & Retro Combat SFX:** Eight original 125 BPM synthwave themes (Title, 6 distinct sector themes, and Boss) plus 19 overhauled retro combat effects (FM-swept stereo plasma lasers, saturated sub-drop + debris explosions, cinematic brass/drum bomb cascades) synthesized at 48 kHz in an isolated child process via PipeWire (`pw-cat`), using Blood's `AnalogPolySynth`, `ReeseBass`, `CinemaDrum`, `BraamHorn`, `ModalVoice`, `TensionRiser`, and multi-mode damped-sine chimes—verified with both `audio.analyze_qa` and `audio.CriticReport`.
 
 ## Build & Install
 

@@ -64,3 +64,4 @@ void pad_update_rumble(const FrameData *s);
 void pad_stop_rumble(void);
 void sf_set_display(int style, int density);
 void sf_get_display(int *style, int *density);
+int sf_play_width(void);
