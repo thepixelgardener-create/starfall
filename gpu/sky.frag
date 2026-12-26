@@ -40,7 +40,7 @@ vec3 star(vec2 p,float scale,float t,float k,float pan_k){
     vec2 cell=floor(v);
     vec3 rnd=texture(grain,(cell+.5)/256.).rgb;
     vec2 s=fract(v)-.22-rnd.xy*.56;
-    s.y/=1.+flight.x*(5.+k*1.6);
+    s.y/=1.+min(flight.x,.55)*(3.5+k*1.1);
     float r=dot(s,s)*(.74+.7*rnd.y);
     float l=smoothstep(.65,1.,rnd.b);
     return mix(vec3(.23,.58,1.),vec3(1.,.81,.58),rnd.x)*l*
@@ -71,11 +71,11 @@ vec3 belt_rocks(vec2 p,float scale,float speed,float pan_k,float t,vec3 body_col
     return (body_col+rim_col*(rim*.56+.05))*mask;
 }
 vec3 warp_glow(vec2 warped_uv,float strain,vec3 col_a,vec3 col_b){
-    if(strain<=.0004) return vec3(0.);
+    if(strain<=.0008) return vec3(0.);
     vec2 gx=abs(fract(warped_uv*vec2(64.,36.))-.5);
     float lines=smoothstep(.42,.50,max(gx.x,gx.y));
-    float energy=clamp(strain*34.,0.,1.);
-    return mix(col_a,col_b,.45)*energy*(.18+.85*lines);
+    float energy=clamp(strain*58.,0.,1.);
+    return mix(col_a,col_b,.45)*energy*(.14+.75*lines);
 }
 // Sector 4 (index 3): Low-orbit planetary canyon surface with terraced terrain, rivers, clouds, and wind.
 float planet_h(vec2 g){

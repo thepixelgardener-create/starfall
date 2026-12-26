@@ -353,7 +353,7 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
             snprintf(wlabel, sizeof wlabel, "%s  [%d PODS]", wave, s->boss_parts);
         else
             snprintf(wlabel, sizeof wlabel, "%s", wave);
-        float wu = fminf(1.0f, 145.f / fmaxf(1.f, (float)strlen(wlabel) * 6.f)) * u;
+        float wu = fminf(1.0f, 118.f / fmaxf(1.f, (float)strlen(wlabel) * 6.f)) * u;
         text(mid + 6 * u, 7 * u, wu, wlabel, s->boss ? PINK : WHITE);
         rect(mid - 84 * u, 18 * u, 168 * u, 2.2f * u, 0x263653, 255);
         rect(mid - 84 * u, 18 * u, 168 * u * SDL_clamp(s->progress, 0, 1), 2.2f * u, s->boss ? PINK : CYAN, 255);

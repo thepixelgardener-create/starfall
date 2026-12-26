@@ -233,32 +233,29 @@ static void warp_step(const FrameData *s, const Particle *fx, size_t count) {
         return;
 
     if (s->flash > warp_last_flash + 0.35f) {
-        // Bomb blast ripples outward from screen center.
-        warp_push(0.5f, 0.5f, 0.55f, 0.24f);
+        // Brief, crisp radial pulse on bomb detonation.
+        warp_push(0.5f, 0.5f, 0.42f, 0.11f);
     }
     warp_last_flash = s->flash;
 
     for (size_t i = 0; i < count; i++) {
         int kind = (int)fx[i].kind;
-        if (kind == 6 && fx[i].age < 0.25f) {
+        if (kind == 6 && fx[i].age < 0.16f) {
             float u = view[0] + fx[i].x * view[2];
             float v = view[1] + fx[i].y * view[3];
-            float rad = SDL_clamp(fx[i].w * view[2] * 2.2f, 0.05f, 0.24f);
-            warp_push(u, v, rad, 0.045f * fminf(fx[i].power, 2.5f));
-        } else if (kind == 5 && fx[i].power > 0.6f) {
+            float rad = SDL_clamp(fx[i].w * view[2] * 1.8f, 0.04f, 0.16f);
+            warp_push(u, v, rad, 0.022f * fminf(fx[i].power, 2.0f));
+        } else if (kind == 5 && fx[i].power > 0.7f) {
             float u = view[0] + fx[i].x * view[2];
             float v = view[1] + fx[i].y * view[3];
-            float rad = SDL_clamp(fx[i].w * view[2] * 1.9f, 0.06f, 0.28f);
-            warp_push(u, v, rad, 0.055f * fminf(fx[i].power, 2.2f));
-        } else if (kind == 1 && fx[i].power > 2.0f) {
-            float u = view[0] + fx[i].x * view[2];
-            float v = view[1] + fx[i].y * view[3];
-            warp_push(u, v, 0.045f, -0.0045f);
+            float rad = SDL_clamp(fx[i].w * view[2] * 1.6f, 0.05f, 0.18f);
+            warp_push(u, v, rad, 0.026f * fminf(fx[i].power, 1.8f));
         }
     }
 
+    // Near-critically damped spring grid: crisp ~0.35s snap without lingering wobble.
     const float dt = 1.f / 60.f;
-    const float slow = 1.f / (1.f + 3.4f * dt);
+    const float slow = 1.f / (1.f + 14.5f * dt);
     for (int iter = 0; iter < dstep; iter++) {
         for (int j = 0; j < WARP_H; j++) {
             for (int i = 0; i < WARP_W; i++) {
@@ -269,12 +266,14 @@ static void warp_step(const FrameData *s, const Particle *fx, size_t count) {
                 if (i + 1 < WARP_W) { sx += warp_knots[at + 1].x; sy += warp_knots[at + 1].y; n += 1.f; }
                 if (j > 0) { sx += warp_knots[at - WARP_W].x; sy += warp_knots[at - WARP_W].y; n += 1.f; }
                 if (j + 1 < WARP_H) { sx += warp_knots[at + WARP_W].x; sy += warp_knots[at + WARP_W].y; n += 1.f; }
-                k.vx += ((sx / n - k.x) * 380.f - k.x * 48.f) * dt;
-                k.vy += ((sy / n - k.y) * 380.f - k.y * 48.f) * dt;
+                k.vx += ((sx / n - k.x) * 160.f - k.x * 95.f) * dt;
+                k.vy += ((sy / n - k.y) * 160.f - k.y * 95.f) * dt;
                 k.vx *= slow;
                 k.vy *= slow;
-                k.x = SDL_clamp(k.x + k.vx * dt, -0.045f, 0.045f);
-                k.y = SDL_clamp(k.y + k.vy * dt, -0.045f, 0.045f);
+                k.x = SDL_clamp(k.x + k.vx * dt, -0.014f, 0.014f);
+                k.y = SDL_clamp(k.y + k.vy * dt, -0.014f, 0.014f);
+                if (fabsf(k.x) < 0.00015f && fabsf(k.vx) < 0.001f) { k.x = 0.f; k.vx = 0.f; }
+                if (fabsf(k.y) < 0.00015f && fabsf(k.vy) < 0.001f) { k.y = 0.f; k.vy = 0.f; }
                 warp_knots[at] = k;
             }
         }
