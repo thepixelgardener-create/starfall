@@ -25,6 +25,23 @@ priv fn Rig.send(mut r: Rig, code: u32, kind: u8) -> tui.Action {
 
 priv fn Rig.press(mut r: Rig, code: u32) -> tui.Action { r.send(code, terminal.KEY_PRESS) }
 
+test "the ship leans into its turns in the terminal too" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(100, 50)
+        r.game.classic = false
+        let _ = r.press(' ')
+        let turns: [(u32, f32); 2] = [('d', 1.0), ('a', -1.0)]
+        for turn in turns {
+            for _ in 0..40 { r.game.tick(); r.draw() }
+            assert r.stage.scene.bank.now.abs() < 0.02
+            // One press steers for a few steps where no key release is seen.
+            let _ = r.press(turn.0)
+            for _ in 0..8 { r.game.tick(); r.draw() }
+            assert r.stage.scene.bank.now * turn.1 > 0.8
+        }
+    }
+}
+
 test "everything on screen is ASCII, through two sectors and a boss" {
     provide { std.tasks.PoolTasks } {
         let r = Rig.new(100, 50)

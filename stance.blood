@@ -1,0 +1,44 @@
+/// How the player's ship leans into its turns, for the window and the terminal alike.
+namespace starfall
+
+/// How far the ship rolls in a full turn and its nose swings round, both in radians, and the sideways
+/// speed that takes, in cells a step.
+priv const FULL_ROLL: f32 = 0.95
+priv const FULL_SWING: f32 = 0.18
+priv const FULL_TURN: f32 = 0.5
+/// How close by the ship is looked at. A wing that comes up looks bigger by this much for each unit,
+/// and one that goes down smaller, which is what shows from above that it leans.
+pub const SHIP_DEPTH: f32 = 0.11
+
+/// How far the ship lies over, from -1 on the left to 1 on the right, now and a step ago, and how fast
+/// that changes.
+@derive(Copy)
+pub struct Bank { now: f32 = 0.0, old: f32 = 0.0, sway: f32 = 0.0 }
+
+/// One step in which the ship moved so many cells to the side. It goes over fast, and swings a little
+/// past the middle when it comes back.
+pub fn Bank.step(mut b: Bank, moved: f32) {
+    let goal = std.f32.clamp(moved / FULL_TURN, -1.0, 1.0)
+    b.old = b.now
+    b.sway += (goal - b.now) * 0.16 - b.sway * 0.44
+    b.now += b.sway
+}
+
+/// How the ship lay `lag` of a step ago, with its middle at `(x, y)` on screen.
+pub fn Bank.stance(b: Bank, x: f32, y: f32, scale: f32, lag: f32 = 0.0) -> Stance {
+    let over = b.now + (b.old - b.now) * lag
+    Stance { x, y, scale, roll: over * FULL_ROLL, yaw: over * FULL_SWING }
+}
+
+/// Where the ship is on screen, how big, and how it lies there.
+@derive(Copy)
+pub struct Stance { x: f32, y: f32, scale: f32, roll: f32, yaw: f32 }
+
+/// Where a point of the ship's model is seen, so that flames and sparks stay on it in a turn.
+pub fn Stance.at(s: Stance, px: f32, py: f32, pz: f32) -> (f32, f32) {
+    let (sr, cr) = std.f32.sin_cos(s.roll)
+    let (sn, cs) = std.f32.sin_cos(s.yaw)
+    let u = cr * px + sr * pz
+    let k = s.scale / (1.0 - SHIP_DEPTH * (cr * pz - sr * px))
+    (s.x + (cs * u - sn * py) * k, s.y + (sn * u + cs * py) * k)
+}

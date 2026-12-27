@@ -160,6 +160,72 @@ test "a frame between two steps shows everything where it was in between" {
     }
 }
 
+/// The ship as the window draws it now.
+priv fn Flight.ship(mut f: Flight, w: World, lag: f32) -> Instance {
+    f.objects.clear()
+    f.particles.clear()
+    f.markers.clear()
+    f.battle(w, lag, 1.0)
+    f.objects[f.objects.len() - 1]
+}
+
+test "the ship leans into its turns, and straightens up after them and at the edge" {
+    let g = Game.new(116, 30, 91)
+    g.has_releases = true
+    g.arena = .Some((76i64, 46i64))
+    let f = Flight {}
+    let _ = g.native(NativeInput { key: 32, down: 1 })
+    for _ in 0..30 { f.tick(mut g) }
+    let level = f.ship(g.world, 0.0)
+    assert level.roll == 0.0 && level.yaw == 0.0
+    for turn in [(100i32, 1.0f32), (97, -1.0)] {
+        let _ = g.native(NativeInput { key: turn.0, down: 1 })
+        for _ in 0..4 { f.tick(mut g) }
+        // On a faster display it goes over in between the steps, too.
+        let (was, half, now) = (f.ship(g.world, 1.0), f.ship(g.world, 0.5), f.ship(g.world, 0.0))
+        assert (was.roll + now.roll - 2.0 * half.roll).abs() < 0.001 && (now.roll - was.roll) * turn.1 > 0.1
+        for _ in 0..4 { f.tick(mut g) }
+        let ship = f.ship(g.world, 0.0)
+        assert ship.roll * turn.1 > 0.8 && ship.yaw * turn.1 > 0.15
+        let _ = g.native(NativeInput { key: turn.0, down: 0 })
+        for _ in 0..30 { f.tick(mut g) }
+        assert f.ship(g.world, 0.0).roll.abs() < 0.02
+        let _ = g.native(NativeInput { key: turn.0, down: 1 })
+        for _ in 0..120 { f.tick(mut g) }
+        assert f.ship(g.world, 0.0).roll.abs() < 0.02
+        let _ = g.native(NativeInput { key: turn.0, down: 0 })
+    }
+    // A mouse leans it by how fast it is pulled along, and hardly for a twitch of the hand.
+    let from = g.world.ship_x + SHIP_WIDTH * CELL / 2
+    for pull in [(3i64, 0.0f32, 0.06f32), (24, 0.25, 0.55), (90, 0.8, 1.1)] {
+        for i in 1..=10i64 {
+            g.mouse = .Some((from + pull.0 * i, g.world.ship_y))
+            f.tick(mut g)
+        }
+        let ship = f.ship(g.world, 0.0)
+        assert ship.roll >= pull.1 && ship.roll <= pull.2
+        g.mouse = .Some((from, g.world.ship_y))
+        for _ in 0..40 { f.tick(mut g) }
+    }
+}
+
+test "flames and sparks stay on the ship as it leans" {
+    let level = Stance { x: 10.0, y: 20.0, scale: 0.9, roll: 0.0, yaw: 0.0 }
+    let (x, y) = level.at(2.0, 1.0, 0.0)
+    assert (x - 11.8).abs() < 0.001 && (y - 20.9).abs() < 0.001
+    // In a turn to the right the nose points there and the tail swings out, the right wing drops away
+    // and the left one comes up.
+    let right = Stance { roll: 0.9, yaw: 0.18, ..level }
+    assert right.at(0.0, -2.6, 0.0).0 > 10.3 && right.at(0.0, 2.6, 0.0).0 < 9.7
+    let straight = Stance { yaw: 0.0, ..right }
+    let (low, high) = (straight.at(2.6, 0.0, 0.0).0 - 10.0, 10.0 - straight.at(-2.6, 0.0, 0.0).0)
+    assert low > 0.9 && high > low * 1.4 && high < 2.4
+    // One to the left is its mirror image.
+    let left = Stance { roll: -0.9, yaw: -0.18, ..level }
+    let (a, b) = (right.at(1.2, 0.7, 0.3), left.at(-1.2, 0.7, 0.3))
+    assert (a.0 + b.0 - 20.0).abs() < 0.001 && (a.1 - b.1).abs() < 0.001
+}
+
 test "a menu opens over a few steps, and the one after a crash waits for the blast" {
     let g = Game.new(116, 30, 91)
     g.has_releases = true

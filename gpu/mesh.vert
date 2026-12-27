@@ -5,7 +5,7 @@ layout(location = 2) in vec4 material;
 
 struct GpuInstance {
     vec4 pose;   // x, y, scale, yaw
-    vec4 angles; // pitch, roll, hit, mesh
+    vec4 angles; // pitch, roll, hit, mesh and, added to it, how close by it is looked at
     vec4 tint;   // r, g, b, glow
 };
 layout(std430, binding = 0) readonly buffer InstanceBuf {
@@ -29,7 +29,9 @@ void main(){
              *mat3(c.y,0,-s.y,0,1,0,s.y,0,c.y);
     vec3 p=turn*position;
     local=position;
-    world=vec3(pose.xy+p.xy*pose.z/(1.-.016*p.z),p.z*pose.z);
+    // From close by, a wing that comes up looks bigger and one that goes down smaller.
+    float depth=max(fract(angles.w),.016);
+    world=vec3(pose.xy+p.xy*pose.z/(1.-depth*p.z),p.z*pose.z);
     // Keep destructible boss wing turrets (17) and shield/plasma pods (18) proud above the boss hull.
     if(angles.w>16.5 && angles.w<18.5) world.z+=3.6;
     n=turn*normal;

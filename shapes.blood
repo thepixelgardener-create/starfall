@@ -159,6 +159,8 @@ pub fn Model.ball(mut m: Model, middle: V3, radius: f32, skin: Skin) {
 @derive(Copy)
 pub struct Pose {
     x: f32, y: f32, scale: f32, yaw: f32 = 0.0, pitch: f32 = 0.0, roll: f32 = 0.0, white: f32 = 0.0, pulse: f32 = 1.0,
+    /// How close by it is looked at: how much bigger things look for each unit they come nearer.
+    depth: f32 = 0.018,
     tint: Rgb = Rgb { r: 1.0, g: 1.0, b: 1.0 },
 }
 
@@ -248,7 +250,7 @@ pub fn Canvas.model(mut c: Canvas, m: Model, p: Pose) {
         let add_g = glint * (0.3 + ink.g) + rim * 0.55 + p.white
         let add_b = glint * (0.3 + ink.b) + rim * 1.00 + p.white
 
-        let near0 = 1.0 / (1.0 - pa.z * 0.018)
+        let near0 = 1.0 / (1.0 - pa.z * p.depth)
         let x0 = p.x + pa.x * scale * near0
         let y0 = p.y + pa.y * scale * near0
         let open0 = std.f32.clamp(0.62 + pa.z * 0.2, 0.3, 1.0)
@@ -261,7 +263,7 @@ pub fn Canvas.model(mut c: Canvas, m: Model, p: Pose) {
                 b: ink.b * (base.b * open0 + lamp0.b * facing + shine) + add_b,
             },
         }
-        let near1 = 1.0 / (1.0 - pb.z * 0.018)
+        let near1 = 1.0 / (1.0 - pb.z * p.depth)
         let x1 = p.x + pb.x * scale * near1
         let y1 = p.y + pb.y * scale * near1
         let open1 = std.f32.clamp(0.62 + pb.z * 0.2, 0.3, 1.0)
@@ -274,7 +276,7 @@ pub fn Canvas.model(mut c: Canvas, m: Model, p: Pose) {
                 b: ink.b * (base.b * open1 + lamp1.b * facing + shine) + add_b,
             },
         }
-        let near2 = 1.0 / (1.0 - pc.z * 0.018)
+        let near2 = 1.0 / (1.0 - pc.z * p.depth)
         let x2 = p.x + pc.x * scale * near2
         let y2 = p.y + pc.y * scale * near2
         let open2 = std.f32.clamp(0.62 + pc.z * 0.2, 0.3, 1.0)
