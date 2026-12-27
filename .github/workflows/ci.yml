@@ -22,6 +22,7 @@ jobs:
           persist-credentials: false
       - name: Set up Blood
         run: |
+          sha256sum package.lock > "$RUNNER_TEMP/package.lock.sha256"
           ./scripts/setup-blood.sh
           echo "$PWD/.toolchain" >> "$GITHUB_PATH"
       - name: Check the package and desktop entry
@@ -36,7 +37,8 @@ jobs:
         run: |
           blood build starfall.main --release -o ./starfall
           ./starfall --version
-          git diff --exit-code -- package.lock
+      - name: Verify the lockfile is unchanged
+        run: sha256sum -c "$RUNNER_TEMP/package.lock.sha256"
       - name: Render three frames with Mesa
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
