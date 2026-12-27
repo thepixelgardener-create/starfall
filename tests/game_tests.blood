@@ -109,7 +109,7 @@ test "the title, a game, a pause and game over each show" {
         assert r.shows("SPACE to launch") && r.shows("SCORE 000000") && r.shows("####")
         let _ = r.press(' ')
         r.draw()
-        assert r.game.phase == .Playing && r.shows("<=A=>") && r.shows("SECTOR 1") && r.shows("SHIPS A A A")
+        assert r.game.phase == .Playing && r.shows("<=A=>") && r.shows("LV 1/100") && r.shows("SHIPS A A A")
         let _ = r.press('p')
         let step = r.game.world.step
         for _ in 0..5 { r.game.tick() }
@@ -209,7 +209,9 @@ test "the rendered look draws a whole game in ASCII, and lights what it draws" {
         let r = Rig.new(130, 44)
         r.game.classic = false
         let _ = r.press(' ')
-        r.game.world.sector_step = SECTOR_STEPS - 200
+        r.game.world.sector = 5
+        r.game.world.lay_out()
+        r.game.world.sector_step = level_steps(5) - 200
         let bosses: u64 = 0
         for i in 0..2400u64 {
             r.game.world.lives = 3
@@ -312,7 +314,9 @@ test "a full screen of small characters gets big letters and a wider, closer pla
         r.cols = 300
         r.rows = 80
         let _ = r.press(' ')
-        r.game.world.sector_step = SECTOR_STEPS - 1
+        r.game.world.sector = 5
+        r.game.world.lay_out()
+        r.game.world.sector_step = level_steps(5) - 1
         for _ in 0..400 {
             r.game.world.lives = 3
             r.game.tick()
@@ -368,7 +372,7 @@ test "every sector and its boss draws in both looks, whole and with its parts sh
             let r = Rig.new(if classic { 100 } else { 130 }, 44)
             let _ = r.press(' ')
             r.game.classic = classic
-            for sector in 1..=6u64 {
+            for sector in [5u64, 15, 25, 30, 55, 100] {
                 r.game.world.sector = sector
                 r.game.world.foes.clear()
                 r.game.world.queue.clear()
@@ -379,7 +383,7 @@ test "every sector and its boss draws in both looks, whole and with its parts sh
                 r.game.world.call_boss()
                 for f in mut r.game.world.foes { if f.kind == .Boss { f.y = 2 * CELL } }
                 r.draw()
-                assert r.shows("L-GUN[###] R-GUN[###]") && r.shows("SHIELD[###]") == (sector >= 3) && r.shows("PLASMA[###]") == (sector >= 6)
+                assert r.shows("L-GUN[###] R-GUN[###]") && r.shows("SHIELD[###]") == (sector >= 15 || is_act_finale(sector)) && r.shows("PLASMA[###]") == (sector >= 50 || is_act_finale(sector))
                 r.game.world.damage_part(0, 99)
                 r.game.world.damage_part(1, 9)
                 for _ in 0..3 { r.game.world.safe = 9; r.game.tick() }
@@ -598,6 +602,41 @@ test "the news of a medal waits behind a pause and the hangar" {
     }
 }
 
+test "a shot still in flight at game over can earn the Architect medal exactly once" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(96, 34)
+        let _ = r.press(' ')
+        r.game.world.sector = 100
+        r.game.world.boss_called = true
+        r.game.world.foes.push(Foe { kind: .Boss, x: 10 * CELL, y: 0, dx: 0, dy: 0, home: 10 * CELL, hp: 1, full: 1, design: 5 })
+        r.game.world.shots.push(Shot { x: 22 * CELL, y: 8 * CELL, dx: 0, dy: -CELL })
+        r.game.world.lives = 0
+        r.game.tick()
+        assert r.game.phase == .Over && !r.game.world.shots.is_empty()
+        r.game.tick()
+        r.game.finish_run()
+        assert r.game.profile.has(MEDAL_ARCHITECT) && r.game.profile.has(MEDAL_ACT)
+        assert r.game.profile.total_runs == 1 && r.game.profile.bosses_beaten == 1
+        assert r.game.profile.best_score == r.game.world.score
+    }
+}
+
+test "retry and exit count a run even with a shot still in flight" {
+    provide { std.tasks.PoolTasks } {
+        let keys: [u32; 3] = [' ', 't', 'q']
+        for key in keys {
+            let r = Rig.new(96, 34)
+            let _ = r.press(' ')
+            r.game.world.shots.push(Shot { x: CELL, y: 20 * CELL, dx: 0, dy: -CELL })
+            r.game.world.lives = 0
+            r.game.tick()
+            let _ = r.press(key)
+            if key == 'q' { r.game.finish_run() }
+            assert r.game.profile.total_runs == 1
+        }
+    }
+}
+
 test "a run counts once, however it ends" {
     provide { std.tasks.PoolTasks } {
         // Left for the title from a pause, and quit from there.
@@ -698,5 +737,161 @@ test "a boss goes down in silence, but for the blast" {
         assert r.game.bomb() && score_state(r.game).theme == .End
         while r.game.world.victory > 0 { r.game.tick() }
         assert score_state(r.game).theme == .Flight
+    }
+}
+
+test "overlapping WASD and arrow keys keep steering until both are released" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(80, 30)
+        r.game.has_releases = true
+        let _ = r.press(' ')
+        // A down, Left down, Left up -> still steering left until A up.
+        let _ = r.press('a')
+        let _ = r.press(terminal.KEY_LEFT)
+        let _ = r.send(terminal.KEY_LEFT, terminal.KEY_RELEASE)
+        assert r.game.steer().x == -1
+        let _ = r.send('a', terminal.KEY_RELEASE)
+        assert r.game.steer().x == 0
+        // Reverse order on the right: Right down, D down, D up -> still steering right.
+        let _ = r.press(terminal.KEY_RIGHT)
+        let _ = r.press('d')
+        let _ = r.send('d', terminal.KEY_RELEASE)
+        assert r.game.steer().x == 1
+        let _ = r.send(terminal.KEY_RIGHT, terminal.KEY_RELEASE)
+        assert r.game.steer().x == 0
+    }
+}
+
+test "manual pause clears held steering and ignores directional presses while paused" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(80, 30)
+        r.game.has_releases = true
+        let _ = r.press(' ')
+        let _ = r.press('d')
+        assert r.game.steer().x == 1
+        let _ = r.press('p')
+        assert r.game.phase == .Paused && r.game.steer().x == 0
+        // Pressing steering keys during pause must never latch held movement for resume.
+        let _ = r.press('a')
+        let _ = r.press(terminal.KEY_UP)
+        assert r.game.phase == .Paused && r.game.steer().x == 0 && r.game.steer().y == 0
+        let _ = r.press('p')
+        assert r.game.phase == .Playing && r.game.steer().x == 0 && r.game.steer().y == 0
+        let pointer = terminal.Event.Mouse { kind: terminal.MOUSE_MOVE, button: 0, col: 10, row: 15, mods: 0 }
+        let _ = r.game.on_event(pointer)
+        assert r.game.steer().target is .Some(_)
+        let _ = r.press(terminal.KEY_ESCAPE)
+        assert r.game.steer().target is .None
+        let _ = r.game.on_event(pointer)
+        let _ = r.press(' ')
+        assert r.game.phase == .Playing && r.game.steer().target is .None
+    }
+}
+
+test "reduced motion keeps gameplay identical and terminal HUD shows chain, armor, alarm and lane gap" {
+    provide { std.tasks.PoolTasks } {
+        // Gameplay parity: full motion vs reduced motion produce identical simulation state.
+        let full = Rig.new(96, 34)
+        let calm = Rig.new(96, 34)
+        let _ = calm.press('r')
+        assert calm.game.reduced_motion && !full.game.reduced_motion
+        let _ = full.press(' ')
+        let _ = calm.press(' ')
+        for i in 0..300u64 {
+            if i == 120 { let _ = full.press(' '); let _ = calm.press(' ') }
+            full.game.tick()
+            calm.game.tick()
+        }
+        assert full.game.world.score == calm.game.world.score && full.game.world.ship_x == calm.game.world.ship_x
+        assert full.game.world.step == calm.game.world.step && full.game.replay() == calm.game.replay()
+
+        // Terminal HUD parity across classic and rendered looks.
+        for classic in [true, false] {
+            let r = Rig.new(if classic { 96 } else { 130 }, 44)
+            r.game.classic = classic
+            let _ = r.press('r')
+            assert r.game.reduced_motion
+            let _ = r.press(' ')
+            r.game.world.combo = 6
+            r.game.world.combo_left = COMBO_STEPS
+            r.game.world.lane = 38
+            r.game.world.lane_left = 40
+            r.game.world.call_boss()
+            r.draw()
+            assert r.shows("CHAIN 6 x3") && r.shows("^GAP^") && r.shows("WARNING") && r.shows("ARMOR [")
+            for c in r.stage.text.chars { assert c == 0 || (c >= 32 && c < 127) }
+            let _ = r.press('p')
+            r.draw()
+            assert r.shows("reduced motion [ON]")
+        }
+    }
+}
+
+test "both terminal looks project tracking, locked and firing beams onto their columns" {
+    provide { std.tasks.PoolTasks } {
+        for classic in [true, false] {
+            let r = Rig.new(128, 46)
+            r.game.classic = classic
+            r.draw()
+            let _ = r.press(' ')
+            r.game.world.notice_left = 0
+            r.game.world.beam_x1 = 10 * CELL
+            r.game.world.beam_x2 = 40 * CELL
+            let f = r.game.frame
+            let phases: [(u64, u8); 3] = [(30, ':'), (22, '!'), (0, '|')]
+            for phase in phases {
+                r.game.world.charge = phase.0
+                r.game.world.special_left = if phase.0 == 0 { 12 } else { 0 }
+                r.draw()
+                for bx in [10i64, 40] {
+                    let x = (f.left + (bx.to_f32() + 0.5) * f.zoom).to_i64()
+                    let y = if classic { f.top.to_i64() + 12 } else { 20 }
+                    assert r.stage.text.chars[(y * r.cols + x).to_u64()] == phase.1
+                }
+            }
+        }
+    }
+}
+
+test "the minimum terminal preserves the best score and separates retry Act from the result" {
+    provide { std.tasks.PoolTasks } {
+        for classic in [true, false] {
+            let r = Rig.new(MIN_COLS, MIN_ROWS)
+            r.game.classic = classic
+            let _ = r.press(' ')
+            r.game.best = 987654
+            for level in [10u64, 100] {
+                r.game.world.sector = level
+                r.draw()
+                assert r.shows("BEST 987654") && r.shows("LV $level/100")
+            }
+            r.game.world.lives = 0
+            r.game.tick()
+            let _ = r.press('c')
+            r.draw()
+            assert r.shows("level 100/100 (SPACE SI)") && r.shows("retry [C]: ACT II THE SPACE ALIENS")
+        }
+    }
+}
+
+test "title Act select cycles all four 25-level factions and launches into each Act with scaled loadout" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(96, 34)
+        assert r.game.start_faction == 0 && r.shows("ACT I THE MACHINES")
+        let _ = r.press('c')
+        r.draw()
+        assert r.game.start_faction == 1 && r.shows("ACT II THE SPACE ALIENS")
+        let _ = r.press('c')
+        r.draw()
+        assert r.game.start_faction == 2 && r.shows("ACT III THE TAU")
+        let _ = r.press('c')
+        r.draw()
+        assert r.game.start_faction == 3 && r.shows("ACT IV THE SPACE SI")
+        let _ = r.press(' ')
+        assert r.game.phase == .Playing && r.game.world.sector == 76 && r.game.world.gun == 4
+        r.game.world.overdrive = 60
+        r.game.world.grazes = 5
+        r.draw()
+        assert r.shows("LV 76/100") && r.shows("DRIVE [") && r.shows("GRZ 5")
     }
 }

@@ -17,10 +17,15 @@ typedef struct {
     int sound, sound_notice, notice, boss, step, ready, music, effects, mix;
     int combo, boss_armor, boss_parts, medals, best_sector;
     int difficulty, upgrades, demo, record, bosses, chain, best_chain;
+    int reduced_motion, motion_notice, toast_seq;
+    // Packed boss-part bars (up to 4): bits 0..2 kind (1..4), bit 3 alive, bit 4 hurt, bits 8..15 hp% (0..100).
+    int part0, part1, part2, part3;
+    // 4-faction campaign & Graze -> Overdrive telemetry.
+    int faction, sky_theme, overdrive, overdrive_left, grazes, start_faction;
     float time, progress, warp, flash, shake, pan, damage;
     // `time` stands still with the world; `clock` never does. `panel` is how far a menu has
     // opened, and `chain_left` what is left of the time to add to a chain, both from 0 to 1.
-    float clock, panel, chain_left;
+    float clock, panel, chain_left, dust_offset;
 } FrameData;
 typedef struct {
     float x, y, scale, yaw, pitch, roll, hit, mesh, r, g, b, glow;
@@ -35,7 +40,7 @@ typedef struct {
 typedef struct {
     int key, down, x, y;
 } Input;
-static_assert(sizeof(FrameData) == 164 && sizeof(Instance) == 48 && sizeof(Particle) == 48 &&
+static_assert(sizeof(FrameData) == 220 && sizeof(Instance) == 48 && sizeof(Particle) == 48 &&
                   sizeof(Input) == 16 && sizeof(Marker) == 16,
               "Blood video ABI mismatch");
 typedef struct {
@@ -43,7 +48,7 @@ typedef struct {
     float left, top, wide, tall, unit; // playable rectangle and pixels per world unit
     int style, density, info, phase;
     Uint64 view_until; // tells of a change to the view until then
-    float fps;
+    float fps, gpu_ms;
 } Display;
 extern Display screen;
 extern bool diagnostic;

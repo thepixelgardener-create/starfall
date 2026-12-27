@@ -8,16 +8,19 @@ static unsigned frames;
 Display screen;
 bool diagnostic;
 
-// Hot-plugged SDL3 gamepads + haptic feedback (pattern borrowed from Bones, MIT).
+// Hot-plugged SDL3 gamepads + multi-source steering (Rakt / Bones patterns, MIT).
 enum { MAX_PADS = 4, QUEUE_CAP = 32 };
+enum { SRC_LETTER = 1, SRC_ARROW = 2, SRC_PAD_DPAD = 4, SRC_PAD_STICK = 8 };
 static SDL_Gamepad *pads[MAX_PADS];
 static SDL_JoystickID pad_ids[MAX_PADS];
 static int active_pad = -1;
-static bool pad_dir[4]; // a, d, w, s
+static uint8_t steer_held[4]; // per-direction physical source bits for a, d, w, s
+static uint8_t steer_suppressed[4]; // held across a pause, ignored until released
 static bool pad_rt;
 static Input queue[QUEUE_CAP];
 static int q_head, q_tail;
 static float prev_flash, prev_damage;
+static const int steer_keys[4] = {'a', 'd', 'w', 's'};
 
 static void queue_push(int key, int down) {
     int next = (q_tail + 1) % QUEUE_CAP;
@@ -25,6 +28,101 @@ static void queue_push(int key, int down) {
         return;
     queue[q_tail] = (Input){.key = key, .down = down};
     q_tail = next;
+}
+
+static void steer_set(int dir, uint8_t src, bool down) {
+    if (dir < 0 || dir >= 4)
+        return;
+    if (down && (steer_suppressed[dir] & src))
+        return;
+    if (!down)
+        steer_suppressed[dir] &= (uint8_t)~src;
+    uint8_t prev = steer_held[dir];
+    if (down)
+        steer_held[dir] |= src;
+    else
+        steer_held[dir] &= (uint8_t)~src;
+    bool was = prev != 0;
+    bool now = steer_held[dir] != 0;
+    if (now != was)
+        queue_push(steer_keys[dir], now ? 1 : 0);
+}
+
+static void steer_clear_mask(uint8_t mask, bool emit) {
+    for (int d = 0; d < 4; d++) {
+        uint8_t prev = steer_held[d];
+        steer_held[d] &= (uint8_t)~mask;
+        steer_suppressed[d] &= (uint8_t)~mask;
+        if (emit && prev != 0 && steer_held[d] == 0)
+            queue_push(steer_keys[d], 0);
+    }
+}
+
+static void suppress_steering(void) {
+    for (int d = 0; d < 4; d++) {
+        steer_suppressed[d] |= steer_held[d];
+        steer_held[d] = 0;
+    }
+}
+
+// Narrow test hooks so Blood tests can verify multi-source steering and struct field-order ABI directly.
+int sf_test_steer(int op, int dir, int src, int down, Input *out) {
+    if (op == 0) {
+        steer_clear_mask(0xff, false);
+        q_head = q_tail = 0;
+        return 1;
+    }
+    if (op == 1) {
+        steer_set(dir, (uint8_t)src, down != 0);
+        return 1;
+    }
+    if (op == 2) {
+        steer_clear_mask((uint8_t)src, down != 0);
+        return 1;
+    }
+    if (op == 3 && out) {
+        if (q_head == q_tail)
+            return 0;
+        *out = queue[q_head];
+        q_head = (q_head + 1) % QUEUE_CAP;
+        return 1;
+    }
+    if (op == 4) {
+        suppress_steering();
+        return 1;
+    }
+    return 0;
+}
+
+int sf_test_abi(const FrameData *f, const Instance *o, const Particle *p, const Marker *m, const Input *in) {
+    if (!f || !o || !p || !m || !in)
+        return 1;
+    if (f->width != 101 || f->height != 102 || f->phase != 103 || f->sector != 104 || f->score != 105 ||
+        f->best != 106 || f->lives != 107 || f->shield != 108 || f->gun != 109 || f->bombs != 110 ||
+        f->sound != 111 || f->sound_notice != 112 || f->notice != 113 || f->boss != 114 || f->step != 115 ||
+        f->ready != 116 || f->music != 117 || f->effects != 118 || f->mix != 119 || f->combo != 120 ||
+        f->boss_armor != 121 || f->boss_parts != 122 || f->medals != 123 || f->best_sector != 124 ||
+        f->difficulty != 125 || f->upgrades != 126 || f->demo != 127 || f->record != 128 || f->bosses != 129 ||
+        f->chain != 130 || f->best_chain != 131 || f->reduced_motion != 132 || f->motion_notice != 133 ||
+        f->toast_seq != 134 || f->part0 != 135 || f->part1 != 136 || f->part2 != 137 || f->part3 != 138 ||
+        f->faction != 139 || f->sky_theme != 140 || f->overdrive != 141 || f->overdrive_left != 142 ||
+        f->grazes != 143 || f->start_faction != 144)
+        return 2;
+    if (f->time != 1.5f || f->progress != 2.5f || f->warp != 3.5f || f->flash != 4.5f || f->shake != 5.5f ||
+        f->pan != 6.5f || f->damage != 7.5f || f->clock != 8.5f || f->panel != 9.5f || f->chain_left != 10.5f ||
+        f->dust_offset != 11.5f)
+        return 3;
+    if (o->x != 1.f || o->y != 2.f || o->scale != 3.f || o->yaw != 4.f || o->pitch != 5.f || o->roll != 6.f ||
+        o->hit != 7.f || o->mesh != 8.f || o->r != 9.f || o->g != 10.f || o->b != 11.f || o->glow != 12.f)
+        return 4;
+    if (p->x != 21.f || p->y != 22.f || p->w != 23.f || p->h != 24.f || p->r != 25.f || p->g != 26.f ||
+        p->b != 27.f || p->power != 28.f || p->kind != 29.f || p->angle != 30.f || p->age != 31.f || p->seed != 32.f)
+        return 5;
+    if (m->x != 41.f || m->y != 42.f || m->kind != 43 || m->value != 44)
+        return 6;
+    if (in->key != 51 || in->down != 52 || in->x != 53 || in->y != 54)
+        return 7;
+    return 0;
 }
 
 static void pad_open(SDL_JoystickID id) {
@@ -60,13 +158,7 @@ static void pad_close_id(SDL_JoystickID id) {
                         active_pad = k;
                         break;
                     }
-                static const int keys[4] = {'a', 'd', 'w', 's'};
-                for (int d = 0; d < 4; d++) {
-                    if (pad_dir[d]) {
-                        pad_dir[d] = false;
-                        queue_push(keys[d], 0);
-                    }
-                }
+                steer_clear_mask(SRC_PAD_DPAD | SRC_PAD_STICK, true);
                 pad_rt = false;
             }
             return;
@@ -84,7 +176,7 @@ static void pad_close_all(void) {
         }
     }
     active_pad = -1;
-    memset(pad_dir, 0, sizeof pad_dir);
+    steer_clear_mask(SRC_PAD_DPAD | SRC_PAD_STICK, false);
     pad_rt = false;
 }
 
@@ -132,22 +224,28 @@ static void pad_sync_axes(SDL_Gamepad *g) {
     float lx = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX) / 32767.f;
     float ly = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY) / 32767.f;
     float mag = hypotf(lx, ly);
-    if (mag < 0.22f) {
+    // Radial deadzone with hysteresis so neutral stick jitter never chatters.
+    bool stick_active = (steer_held[0] | steer_held[1] | steer_held[2] | steer_held[3]) & SRC_PAD_STICK;
+    float dead = stick_active ? 0.18f : 0.24f;
+    if (mag < dead) {
         lx = 0.f;
         ly = 0.f;
     }
-    bool want[4] = {
-        lx < -0.22f || SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_DPAD_LEFT),
-        lx > 0.22f || SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_DPAD_RIGHT),
-        ly < -0.22f || SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_DPAD_UP),
-        ly > 0.22f || SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_DPAD_DOWN),
+    bool stick[4] = {
+        lx < -((steer_held[0] & SRC_PAD_STICK) ? 0.18f : 0.24f),
+        lx > ((steer_held[1] & SRC_PAD_STICK) ? 0.18f : 0.24f),
+        ly < -((steer_held[2] & SRC_PAD_STICK) ? 0.18f : 0.24f),
+        ly > ((steer_held[3] & SRC_PAD_STICK) ? 0.18f : 0.24f),
     };
-    static const int keys[4] = {'a', 'd', 'w', 's'};
+    bool dpad[4] = {
+        SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_DPAD_LEFT),
+        SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_DPAD_RIGHT),
+        SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_DPAD_UP),
+        SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_DPAD_DOWN),
+    };
     for (int d = 0; d < 4; d++) {
-        if (want[d] != pad_dir[d]) {
-            pad_dir[d] = want[d];
-            queue_push(keys[d], want[d] ? 1 : 0);
-        }
+        steer_set(d, SRC_PAD_STICK, stick[d]);
+        steer_set(d, SRC_PAD_DPAD, dpad[d]);
     }
     float rt = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.f;
     bool fired = pad_rt ? (rt > 0.30f) : (rt > 0.45f);
@@ -227,6 +325,8 @@ int sf_open(int mode, const uint8_t *name, size_t n) {
     deadline = interval = sample = 0;
     frames = 0;
     q_head = q_tail = 0;
+    steer_clear_mask(0xff, false);
+    pad_rt = false;
     prev_flash = prev_damage = 0.f;
     SDL_SetAppMetadata("Starfall", version, "org.starfall.Arcade");
     if (!SDL_Init(diagnostic ? SDL_INIT_VIDEO : (SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))) {
@@ -304,7 +404,10 @@ static void view_changed(void) {
 }
 
 // Return one event at a time so a release never overwrites a press.
-int sf_poll(Input *i) {
+int sf_poll(Input *i, int paused) {
+    // Use the live game phase even when pause and resume arrive in one frame.
+    if (paused)
+        suppress_steering();
     if (q_head != q_tail) {
         *i = queue[q_head];
         q_head = (q_head + 1) % QUEUE_CAP;
@@ -324,9 +427,9 @@ int sf_poll(Input *i) {
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             pad_stop_rumble();
-            // The game lets go of everything as it pauses, so a stick that is still pushed when
+            // The game lets go of everything as it pauses, so a key or stick still held when
             // the window comes back has to press again.
-            memset(pad_dir, 0, sizeof pad_dir);
+            steer_clear_mask(0xFF, false);
             pad_rt = false;
             i->key = -1;
             return 1;
@@ -395,6 +498,11 @@ int sf_poll(Input *i) {
                 break;
             case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
                 if (down) {
+                    if (screen.phase == 0 || screen.phase == 3) {
+                        i->key = 'c';
+                        i->down = 1;
+                        return 1;
+                    }
                     screen.density = (screen.density >= 7) ? -5 : screen.density + 1;
                     if (screen.style == 1 || screen.style == 2)
                         screen.style = 0;
@@ -435,17 +543,29 @@ int sf_poll(Input *i) {
                 break;
             i->down = e.key.down;
             switch (e.key.key) {
+            case SDLK_A:
+                steer_set(0, SRC_LETTER, e.key.down);
+                break;
+            case SDLK_D:
+                steer_set(1, SRC_LETTER, e.key.down);
+                break;
+            case SDLK_W:
+                steer_set(2, SRC_LETTER, e.key.down);
+                break;
+            case SDLK_S:
+                steer_set(3, SRC_LETTER, e.key.down);
+                break;
             case SDLK_LEFT:
-                i->key = 'a';
+                steer_set(0, SRC_ARROW, e.key.down);
                 break;
             case SDLK_RIGHT:
-                i->key = 'd';
+                steer_set(1, SRC_ARROW, e.key.down);
                 break;
             case SDLK_UP:
-                i->key = 'w';
+                steer_set(2, SRC_ARROW, e.key.down);
                 break;
             case SDLK_DOWN:
-                i->key = 's';
+                steer_set(3, SRC_ARROW, e.key.down);
                 break;
             case SDLK_RETURN:
             case SDLK_KP_ENTER:
@@ -512,6 +632,11 @@ int sf_poll(Input *i) {
             default:
                 if (e.key.key > 0 && e.key.key < 128)
                     i->key = (int)e.key.key;
+            }
+            if (q_head != q_tail) {
+                *i = queue[q_head];
+                q_head = (q_head + 1) % QUEUE_CAP;
+                return 1;
             }
             if (i->key)
                 return 1;

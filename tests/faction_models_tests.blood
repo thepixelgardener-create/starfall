@@ -1,0 +1,91 @@
+/// Bespoke boss 3D hulls, ASCII sprites, bitmasks, and paint palettes across all six designs.
+namespace starfall
+
+priv fn finite_point(p: V3) -> bool {
+    p.x == p.x && p.y == p.y && p.z == p.z && p.x.abs() < 1000.0 && p.y.abs() < 1000.0 && p.z.abs() < 1000.0
+}
+
+priv fn model_bounds(m: Model) -> (f32, f32, f32, f32, f32, f32) {
+    let min_x = 1.0e9f32
+    let max_x = -1.0e9f32
+    let min_y = 1.0e9f32
+    let max_y = -1.0e9f32
+    let min_z = 1.0e9f32
+    let max_z = -1.0e9f32
+    for f in m.faces {
+        assert finite_point(f.a) && finite_point(f.b) && finite_point(f.c) && finite_point(f.normal)
+        assert f.shine == f.shine && f.shine >= 0.0
+        for p in [f.a, f.b, f.c] {
+            min_x = std.f32.min(min_x, p.x)
+            max_x = std.f32.max(max_x, p.x)
+            min_y = std.f32.min(min_y, p.y)
+            max_y = std.f32.max(max_y, p.y)
+            min_z = std.f32.min(min_z, p.z)
+            max_z = std.f32.max(max_z, p.z)
+        }
+    }
+    (min_x, max_x, min_y, max_y, min_z, max_z)
+}
+
+test "models ship six bespoke boss hulls with finite geometry and distinct silhouettes" {
+    let models = Models.new()
+    assert models.bosses.len() == 6
+    let counts: Vec<u64> = []
+    let widths: Vec<f32> = []
+    let heights: Vec<f32> = []
+    for i in 0..6u64 {
+        let boss: view Model = models.bosses[i]
+        assert !boss.faces.is_empty()
+        let (min_x, max_x, min_y, max_y, min_z, max_z) = model_bounds(boss)
+        let w = max_x - min_x
+        let h = max_y - min_y
+        // Bosses share the ~25x14 combat envelope and sit neatly beneath mounted turrets and pods.
+        assert w >= 22.0 && w <= 30.0 && h >= 12.0 && h <= 18.0
+        assert min_z >= -3.0 && max_z <= 3.5
+        counts.push(boss.faces.len())
+        widths.push(w)
+        heights.push(h)
+    }
+    // Designs 4 (Tau Manta) and 5 (Space SI Architect) are distinct bespoke hulls, not titan clones.
+    assert counts[4] != counts[3] || (widths[4] - widths[3]).abs() > 0.1 || (heights[4] - heights[3]).abs() > 0.1
+    assert counts[5] != counts[3] || (widths[5] - widths[3]).abs() > 0.1 || (heights[5] - heights[3]).abs() > 0.1
+    assert counts[4] != counts[5] || (widths[4] - widths[5]).abs() > 0.1 || (heights[4] - heights[5]).abs() > 0.1
+    // Both new bosses carry bright emissive plasma/singularity features.
+    for idx in [4u64, 5] {
+        let glowing: u64 = 0
+        for f in models.bosses[idx].faces {
+            if f.shine >= 2.0 { glowing += 1 }
+        }
+        assert glowing >= 20
+    }
+}
+
+test "all six boss designs have unique hulls, symmetric 25x7 ASCII sprites, and exact bitmasks" {
+    assert BOSS_DESIGNS == 6
+    for design in 0..BOSS_DESIGNS {
+        assert boss_hull(design) == design
+        assert boss_hull(design + BOSS_DESIGNS) == design
+        let rows = FoeKind.Boss.sprite(0, design)
+        assert rows.len() == 7
+        for row in 0..7i64 {
+            let line: view str = rows[row.to_u64()]
+            assert line.len() == 25
+            for col in 0..25i64 {
+                let ch = line.byte(col.to_u64())
+                assert ch >= 32 && ch < 127
+                assert FoeKind.Boss.solid_at(0, design, col, row) == is_solid(rows, col, row)
+            }
+        }
+    }
+    // Designs 3 (Sovereign), 4 (Tau Manta), and 5 (Space SI Architect) have distinct ASCII sprites.
+    let s3 = FoeKind.Boss.sprite(0, 3)
+    let s4 = FoeKind.Boss.sprite(0, 4)
+    let s5 = FoeKind.Boss.sprite(0, 5)
+    assert s3 != s4 && s4 != s5 && s3 != s5
+
+    // Design 4 (Tau Manta) and Design 5 (Space SI Architect) have bespoke faction palettes.
+    let p4 = FoeKind.Boss.paint(4)
+    let p5 = FoeKind.Boss.paint(5)
+    assert p4.edge == 0xE8F0FA && p4.light == 0xF0B840 && p4.core == 0x28F0FF
+    assert p5.edge == 0xB8C4E0 && p5.light == 0xFF2878 && p5.core == 0xF8E8FF
+}

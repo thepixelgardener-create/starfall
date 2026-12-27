@@ -15,10 +15,14 @@ pub const MAX_UPGRADE: u64 = 4
 pub const MIN_WIDTH: i64 = 50
 pub const MIN_HEIGHT: i64 = 18
 
-/// How long the waves of a sector last, before its boss. See `levels.blood`.
-pub const SECTOR_STEPS: u64 = 2700
-/// How long a beaten boss takes to blow up, with nothing left to fear, before the next sector.
+/// How long the waves of a regular level last (boss levels last `BOSS_LEVEL_STEPS`). See `levels.blood`.
+pub const SECTOR_STEPS: u64 = 1200
+/// How long an Overdrive Break lasts (6 seconds at 60 Hz).
+pub const OVERDRIVE_STEPS: u64 = 360
+/// How long a beaten boss takes to blow up, with nothing left to fear, before the next level.
 pub const VICTORY_STEPS: u64 = 120
+/// How long a regular non-boss level clear celebration lasts before warping to the next level.
+pub const LEVEL_CLEAR_STEPS: u64 = 72
 /// Steps of that left when the worst of the blast is over: then the fanfare sounds, and a sector
 /// without a hit is paid for.
 priv const FANFARE_AT: u64 = 60
@@ -106,7 +110,10 @@ pub struct BossPart {
 }
 
 @derive(Copy)
-pub struct Shot { x: i64, y: i64, dx: i64, dy: i64, live: bool = true }
+pub struct Shot {
+    x: i64, y: i64, dx: i64, dy: i64, live: bool = true, grazed: bool = false,
+    kind: u8 = 0, curtain: bool = false,
+}
 
 @derive(Copy)
 pub struct Drop { kind: DropKind, x: i64, y: i64, live: bool = true }
@@ -164,12 +171,24 @@ pub struct World {
     combo: u64 = 0,
     combo_left: u64 = 0,
     max_combo: u64 = 0,
-    /// Totals for the run: bosses, boss armor, waves wiped out whole, and sectors without a hit.
+    /// Totals for the run: bosses, boss armor, waves wiped out whole, and levels without a hit.
     bosses_beaten: u64 = 0,
     armors_broken: u64 = 0,
     sweeps: u64 = 0,
     parts_broken: u64 = 0,
     clean_sectors: u64 = 0,
+    /// Signature Graze -> Slipstream Overdrive core (0..100 charge, 0..360 active ticks).
+    overdrive: u64 = 0,
+    overdrive_left: u64 = 0,
+    overdrive_breaks: u64 = 0,
+    grazes: u64 = 0,
+    graze_streak: u64 = 0,
+    graze_flash: u64 = 0,
+    /// Starting level (1, 26, 51, or 76), completed 25-level Acts, and level-100 victory flag.
+    start_level: u64 = 1,
+    acts_cleared: u64 = 0,
+    campaign_won: bool = false,
+    boss_cleared: bool = false,
     /// The score that earns the next ship. It doubles each time.
     next_ship: u64 = FIRST_EXTRA_SHIP,
     sector: u64 = 1,
@@ -209,6 +228,12 @@ pub struct World {
     boss_phase: u64 = 0,
     charge: u64 = 0,
     volley: u64 = 0,
+    /// Sustained multi-tick boss special timer, archetype, locked beam columns (-1 = inactive), and post-special 2x punish window.
+    special_left: u64 = 0,
+    special_kind: u64 = 0,
+    beam_x1: i64 = -1,
+    beam_x2: i64 = -1,
+    boss_expose: u64 = 0,
     /// What is mounted on the boss, whole or broken.
     parts: Vec<BossPart> = [],
     /// The column of the safe lane through a curtain, and how long it stays marked.
@@ -226,7 +251,7 @@ pub struct World {
 
 pub fn FoeKind.points(kind: FoeKind) -> u64 {
     match kind { .Scout => 10, .Pebble => 5, .Weaver => 25, .Rock => 30, .Dart => 40, .Gunner => 60, .Boss => 1000
-        .Striker => 45, .Cruiser => 120, .Turret => 75 }
+        .Striker => 45, .Cruiser => 120, .Turret => 75, .Bulwark => 160, .Gunship => 180 }
 }
 
 /// What each kill pays, times its points, when it is the `kills`th of a chain.
@@ -234,8 +259,11 @@ pub fn combo_multiplier(kills: u64) -> u64 {
     if kills >= COMBO_FULL { 4 } else if kills >= 6 { 3 } else if kills >= 3 { 2 } else { 1 }
 }
 
-/// What the running chain pays now, from 1 to 4.
-pub fn World.multiplier(w: World) -> u64 { combo_multiplier(w.combo) }
+/// What the running chain pays now, from 1 to 4 (doubled up to 8x during Overdrive Break!).
+pub fn World.multiplier(w: World) -> u64 {
+    let base = combo_multiplier(w.combo)
+    if w.overdrive_left > 0 { base * 2 } else { base }
+}
 
 pub fn Foe.sprite(f: Foe) -> Vec<str> {
     let frame = f.age / 10 % f.kind.frames()
@@ -338,7 +366,17 @@ pub fn World.say(mut w: World, text: str, steps: u64) {
 }
 
 /// Shows a message in its turn, once those before it have had their time.
-pub fn World.say_next(mut w: World, text: str, steps: u64) { w.later.push(Notice { text: text.clone(), steps }) }
+/// Queues a message to follow the one on screen (bounded to at most 2 pending, preserving EXTRA SHIP).
+pub fn World.say_next(mut w: World, text: str, steps: u64) {
+    if w.later.len() >= 2 {
+        if w.later[0].text != EXTRA_SHIP {
+            w.later[0] = Notice { text: w.later[1].text.clone(), steps: w.later[1].steps }
+        }
+        w.later[1] = Notice { text: text.clone(), steps }
+        return
+    }
+    w.later.push(Notice { text: text.clone(), steps })
+}
 
 /// Shows the next message that is waiting, when there is none on screen.
 pub fn World.tell(mut w: World) {
@@ -387,13 +425,18 @@ pub fn World.boss_waiting(w: World) -> bool {
     w.foes[at].y + h * CELL <= 0
 }
 
-/// Bosses beaten on the way, counting one that is still blowing up.
-pub fn World.sectors_cleared(w: World) -> u64 { w.sector - 1 + (if w.victory > 0 { 1 } else { 0 }) }
+/// Levels cleared in this run, including the current celebration and excluding skipped Acts.
+pub fn World.sectors_cleared(w: World) -> u64 { w.sector - w.start_level + (if w.victory > 0 { 1 } else { 0 }) }
 
 /// Installs one of three between-stage hangar upgrades (0 = Overdrive, 1 = Aegis, 2 = Thrusters).
 pub fn World.apply_upgrade(mut w: World, choice: u64) {
-    // The hangar hid the name of the sector it opened before.
-    if w.upgrade_pending { w.say_next(sector_name(w.sector), 100) }
+    // The hangar hid the arrival notice. Show it after the upgrade, once.
+    if w.upgrade_pending {
+        if w.sector > 1 && is_act_finale(w.sector - 1) {
+            w.say_next(w.notice, 110)
+        }
+        w.say_next(sector_name(w.sector), 100)
+    }
     w.upgrade_pending = false
     if choice == 0 {
         let maxed = w.upg_fire >= MAX_UPGRADE && w.gun >= MAX_GUN
@@ -437,6 +480,7 @@ pub fn World.advance(mut w: World, steer: Steer) {
     w.age_effects()
     w.notice_left = less(w.notice_left)
     w.safe = less(w.safe)
+    w.boss_expose = less(w.boss_expose)
     w.combo_left = less(w.combo_left)
     if w.combo_left == 0 { w.combo = 0 }
     if w.boss_alarm > 0 {
@@ -467,18 +511,23 @@ pub fn World.drift(mut w: World) {
     let rush: i64 = if w.warp > 40 { 5 } else if w.warp > 0 { 3 } else { 1 }
     w.warp = less(w.warp)
     let bottom = w.height * CELL
-    for i in 0..w.stars.len() {
-        w.stars[i].y += w.stars[i].speed * rush
-        if w.stars[i].y >= bottom {
-            w.stars[i].y -= bottom
-            w.stars[i].x = w.fx.below(w.width.to_u64()).to_i64() * CELL
+    let width_u = w.width.to_u64()
+    let fx = w.fx
+    for s in mut w.stars {
+        s.y += s.speed * rush
+        if s.y >= bottom {
+            s.y -= bottom
+            s.x = fx.below(width_u).to_i64() * CELL
         }
     }
+    w.fx = fx
 }
 
 priv fn World.age_effects(mut w: World) {
     w.flash = less(w.flash)
     w.shake = less(w.shake)
+    w.graze_flash = less(w.graze_flash)
+    w.overdrive_left = less(w.overdrive_left)
     for s in mut w.sparks {
         if s.delay > 0 { s.delay -= 1 } else {
             s.age += 1
@@ -523,12 +572,14 @@ priv fn World.move_ship(mut w: World, steer: Steer) {
         w.ship_y += steer.y * sy
     }
     w.keep_ship_inside()
+    w.repel_bulwarks()
     w.ship_dx = (w.ship_dx * 7 + w.ship_x - from) / 8
     w.lean = if w.ship_x < from { -1 } else if w.ship_x > from { 1 } else { 0 }
 }
 
-/// Steps between shots (accelerated by Overdrive upgrades).
+/// Steps between shots (accelerated by Overdrive upgrades and Hyper-Stream Break).
 pub fn World.reload(w: World) -> u64 {
+    if w.overdrive_left > 0 { return 3 }
     let base: u64 = if w.gun >= 4 { 7 } else { 9 }
     let cut = std.num.min(w.upg_fire, MAX_UPGRADE)
     if base > cut + 4 { base - cut } else { 4 }
@@ -608,7 +659,7 @@ priv fn World.hit_foes(mut w: World) {
         match w.cover_with(boss_at, x, y) {
             .Part(at) => {
                 w.spend(i)
-                w.damage_part(at, 1)
+                w.damage_part(at, if w.overdrive_left > 0 { 2 } else { 1 })
                 continue
             }
             .Below => above_hull = true
@@ -618,7 +669,11 @@ priv fn World.hit_foes(mut w: World) {
             if w.foes[j].hp <= 0 || !w.shots[i].live || (above_hull && w.foes[j].kind == .Boss) { continue }
             if w.foes[j].covers(x, y) {
                 w.spend(i)
-                w.damage(j, 1)
+                let dmg: i64 = if w.overdrive_left > 0 {
+                    if w.foes[j].armor > 0 && level_faction(w.sector) == .Machines { 3 } else { 2 }
+                } else { 1 }
+                let dmg = if w.foes[j].kind == .Boss && w.boss_expose > 0 { dmg * 2 } else { dmg }
+                w.damage(j, dmg)
                 break
             }
         }
@@ -650,8 +705,53 @@ pub fn World.damage(mut w: World, at: u64, amount: i64) {
     w.foes[at].armor -= soaked
     w.foes[at].hp -= chip / 8
     w.foes[at].chip = chip % 8
-    if soaked > 0 && w.foes[at].armor == 0 { w.shatter_armor(w.foes[at]) }
+    if soaked > 0 && w.foes[at].armor == 0 {
+        if w.foes[at].kind == .Boss { w.shatter_armor(w.foes[at]) }
+        else if w.foes[at].kind == .Bulwark { w.shatter_bulwark(w.foes[at]) }
+    }
     w.settle_hit(at)
+}
+
+/// Physically blocks the player's ship from passing through a live Bulwark's active frontal energy shield.
+priv fn World.repel_bulwarks(mut w: World) {
+    if w.is_over() || w.victory > 0 { return }
+    for f in w.foes {
+        if f.kind != .Bulwark || f.hp <= 0 || f.armor <= 0 { continue }
+        let left = f.x - CELL
+        let right = f.x + 12 * CELL
+        let top = f.y
+        let front = f.y + 5 * CELL
+        if w.ship_x + SHIP_WIDTH * CELL > left && w.ship_x < right && w.ship_y < front && w.ship_y + SHIP_HEIGHT * CELL > top {
+            if w.ship_y >= f.y + 2 * CELL {
+                w.ship_y = std.num.min(front, (w.height - SHIP_HEIGHT) * CELL)
+            } else if w.ship_x + SHIP_WIDTH * CELL / 2 < f.x + 11 * CELL / 2 {
+                w.ship_x = std.num.max(left - SHIP_WIDTH * CELL, 0)
+            } else {
+                w.ship_x = std.num.min(right, (w.width - SHIP_WIDTH) * CELL)
+            }
+            if w.step % 6 == 0 {
+                let sx = w.ship_x + 2 * CELL
+                let sy = w.ship_y
+                for _ in 0..3 {
+                    w.sparks.push(Spark { x: sx, y: sy, dx: w.jitter(26), dy: 14 + w.fx.below(14).to_i64(), char: '=', life: 11 })
+                }
+                if w.step % 18 == 0 { w.ship_cue(.Shield) }
+            }
+        }
+    }
+}
+
+/// Shatters a Bulwark's frontal energy barrier, opening the blockade lane and feeding Overdrive!
+priv fn World.shatter_bulwark(mut w: World, foe: Foe) {
+    let x = foe.x + 11 * CELL / 2
+    let y = foe.y + 3 * CELL
+    w.charge_overdrive(12)
+    w.cue(.Shield, x)
+    w.shake = std.num.max(w.shake, 8)
+    w.blasts.push(Blast { kind: .Wave, x, y, size: 16, life: 24 })
+    for i in 0..24u64 {
+        w.sparks.push(Spark { x: x + w.jitter(5) * CELL, y, dx: w.jitter(28), dy: w.jitter(22), char: if i % 2 == 0 { '=' } else { '*' }, life: 18 })
+    }
 }
 
 /// Plays a hit on a foe, and finishes it off if that was its last strength.
@@ -666,7 +766,81 @@ priv fn World.settle_hit(mut w: World, at: u64) {
     w.combo += 1
     w.combo_left = COMBO_STEPS
     w.max_combo = std.num.max(w.max_combo, w.combo)
+    // Space Aliens Faction Resonance: kills during Overdrive extend Hyper-Stream!
+    if w.overdrive_left > 0 {
+        if level_faction(w.sector) == .SpaceAliens {
+            w.overdrive_left = std.num.min(w.overdrive_left + 8, OVERDRIVE_STEPS)
+        }
+    } else {
+        let gain: u64 = match foe.kind { .Bulwark => 8, .Gunship => 10, _ => 4 }
+        w.charge_overdrive(gain)
+    }
     w.destroy(foe, w.multiplier())
+}
+
+/// Charges the Slipstream Overdrive core (0..100). Ignites Overdrive Break at 100!
+pub fn World.charge_overdrive(mut w: World, amount: u64) {
+    if w.overdrive_left > 0 || w.is_over() || w.victory > 0 { return }
+    w.overdrive = std.num.min(w.overdrive + amount, 100)
+    if w.overdrive >= 100 { w.ignite_overdrive() }
+}
+
+/// Ignites 6 seconds of Slipstream Overdrive: cancels nearby enemy bullets into golden score,
+/// doubles fire rate/damage/multiplier, and activates the active faction's Resonance!
+pub fn World.ignite_overdrive(mut w: World) {
+    w.overdrive = 0
+    w.overdrive_left = OVERDRIVE_STEPS
+    w.overdrive_breaks += 1
+    w.graze_streak = 0
+    w.flash = std.num.max(w.flash, 8)
+    w.shake = std.num.max(w.shake, 10)
+    w.ring(24, 26)
+    w.ship_cue(.Overdrive)
+    let f = level_faction(w.sector)
+    let radius = (if f == .SpaceSI { 13i64 } else { 9 }) * CELL
+    let r2 = radius * radius
+    let sx = w.ship_x + 2 * CELL
+    let sy = w.ship_y + CELL
+    let canceled: u64 = 0
+    for i in 0..w.foe_shots.len() {
+        let dx = w.foe_shots[i].x - sx
+        let dy = w.foe_shots[i].y - sy
+        if dx * dx + dy * dy <= r2 {
+            let bx = w.foe_shots[i].x
+            let by = w.foe_shots[i].y
+            w.foe_shots[i].y = w.height * CELL + CELL
+            canceled += 1
+            for _ in 0..2 {
+                w.sparks.push(Spark { x: bx, y: by, dx: w.jitter(22), dy: w.jitter(22), char: '*', life: 16 })
+            }
+        }
+    }
+    if canceled > 0 {
+        w.foe_shots.retain { s => s.y < w.height * CELL }
+        let bonus = canceled * 30 * w.multiplier()
+        w.prizes.push(Prize { x: sx - CELL, y: sy - CELL, points: w.worth(bonus) })
+        w.earn(bonus)
+    }
+    w.say("OVERDRIVE: ${f.resonance_name()}", 85)
+}
+
+/// Starts the world directly at one of the 4 Faction Acts (0=Machines L1, 1=Aliens L26, 2=Tau L51, 3=Space SI L76).
+pub fn World.start_at_faction(mut w: World, faction_id: i32) {
+    let id = std.num.clamp(faction_id, 0, 3)
+    if id == 0 { return }
+    let f = faction_from_id(id)
+    let k = id.to_u64()
+    w.sector = f.start_level()
+    w.start_level = w.sector
+    w.gun = std.num.min(1 + k, MAX_GUN)
+    w.upg_fire = k
+    w.upg_hull = k
+    w.upg_engine = k
+    w.shield = std.num.min(w.shield + 1, MAX_SHIELD)
+    w.bombs += 1
+    w.lay_out()
+    w.say("ACT ${f.act_roman()}: ${f.short_name()}", 120)
+    w.say_next(sector_name(w.sector), 90)
 }
 
 /// Hurts a part of the boss. The last hit breaks it off.
@@ -689,6 +863,7 @@ pub fn World.damage_part(mut w: World, at: u64, amount: i64) {
 priv fn World.break_part(mut w: World, at: u64, part: BossPart) {
     let (x, y) = part.middle(w.foes[at])
     w.parts_broken += 1
+    w.charge_overdrive(18)
     w.cue(.Breakup, x)
     w.shake = std.num.max(w.shake, 12)
     w.blasts.push(Blast { x, y, size: 8, life: 42 })
@@ -702,6 +877,21 @@ priv fn World.break_part(mut w: World, at: u64, part: BossPart) {
     let points = PART_POINTS * w.multiplier()
     w.prizes.push(Prize { x: x - CELL, y, points: w.worth(points) })
     w.earn(points)
+    // Shattering a hardpoint vaporizes nearby enemy shots in a tactical 7-cell shockwave.
+    let r2 = (7 * CELL) * (7 * CELL)
+    let cleared = false
+    for i in 0..w.foe_shots.len() {
+        let dx = w.foe_shots[i].x - x
+        let dy = w.foe_shots[i].y - y
+        if dx * dx + dy * dy <= r2 {
+            let bx = w.foe_shots[i].x
+            let by = w.foe_shots[i].y
+            w.foe_shots[i].y = w.height * CELL + CELL
+            cleared = true
+            w.sparks.push(Spark { x: bx, y: by, dx: w.jitter(20), dy: w.jitter(20), char: '*', life: 14 })
+        }
+    }
+    if cleared { w.foe_shots.retain { s => s.y < w.height * CELL } }
     if part.kind.is_pod() {
         w.drops.push(Drop { kind: w.needed(), x: std.num.clamp(x - CELL, 0, (w.width - 3) * CELL), y })
     }
@@ -725,12 +915,12 @@ priv fn World.destroy(mut w: World, foe: Foe, times: u64) {
     let center = foe.x + width * CELL / 2
     w.cue(match foe.kind {
         .Boss => .Breakup
-        .Rock | .Gunner | .Cruiser | .Turret => .Large
+        .Rock | .Gunner | .Cruiser | .Turret | .Bulwark | .Gunship => .Large
         .Scout | .Weaver | .Striker => .Medium
         .Dart | .Pebble => .Small
     }, center)
     w.explode(foe)
-    let points = (foe.kind.points() + if foe.crystal { ORE_POINTS } else { 0 }) * w.sector * times
+    let points = (foe.kind.points() + if foe.crystal { ORE_POINTS } else { 0 }) * level_tier(w.sector) * times
     w.prizes.push(Prize { x: foe.x + (width / 2 - 1) * CELL, y: foe.y, points: w.worth(points) })
     match foe.kind {
         .Boss => w.win_sector()
@@ -747,6 +937,7 @@ priv fn World.shatter_armor(mut w: World, foe: Foe) {
     let x = foe.x + width * CELL / 2
     let y = foe.y + height * CELL / 2
     w.armors_broken += 1
+    w.charge_overdrive(25)
     w.cue(.Breakup, x)
     w.say("ARMOR SHATTERED!", 90)
     w.shake = std.num.max(w.shake, 18)
@@ -819,15 +1010,36 @@ pub fn World.earn(mut w: World, points: u64) {
     }
 }
 
+/// A non-boss wave level is cleared cleanly; quick celebration then warp straight to the next level.
+pub fn World.win_level(mut w: World) {
+    w.victory = LEVEL_CLEAR_STEPS
+    w.boss_cleared = false
+    w.foe_shots.clear()
+    w.queue.clear()
+    w.charge = 0
+    w.special_left = 0
+    w.beam_x1 = -1
+    w.beam_x2 = -1
+    w.boss_expose = 0
+    w.lane_left = 0
+    w.later.retain { n => n.text == EXTRA_SHIP }
+    w.say("* LEVEL ${w.sector} CLEAR *", LEVEL_CLEAR_STEPS - 30)
+}
+
 /// The boss is beaten: the sky clears, and `VICTORY_STEPS` go by to watch it blow up.
 priv fn World.win_sector(mut w: World) {
     w.victory = VICTORY_STEPS
+    w.boss_cleared = true
     w.boss_alarm = 0
     w.bombs += 1
     w.foe_shots.clear()
     w.queue.clear()
     w.parts.clear()
     w.charge = 0
+    w.special_left = 0
+    w.beam_x1 = -1
+    w.beam_x2 = -1
+    w.boss_expose = 0
     w.lane_left = 0
     // The boss's escorts go down with it, and drop what they carried.
     // Nobody shot them, so they add nothing to the chain.
@@ -838,37 +1050,61 @@ priv fn World.win_sector(mut w: World) {
         }
     }
     w.bosses_beaten += 1
+    if is_act_finale(w.sector) { w.acts_cleared += 1 }
+    if w.sector == TOTAL_LEVELS { w.campaign_won = true }
     // Nobody wants to hear about the fight any more, but a ship won in it is still news.
     w.later.retain { n => n.text == EXTRA_SHIP }
-    w.say("* ${boss_name(sector_kind(w.sector))} DESTROYED *", VICTORY_STEPS - FANFARE_AT)
+    w.say("* ${level_boss_name(w.sector)} DOWN *", VICTORY_STEPS - FANFARE_AT)
 }
 
-/// One step of a beaten boss's end, and at the last of them the next sector. That one waits until all
-/// the news could be read.
+/// One step of a level/boss clear celebration, and at the last of them the next level.
 pub fn World.celebrate(mut w: World) {
     if w.victory == 1 && (w.notice_left > FRESH || !w.later.is_empty()) { return }
     w.victory = less(w.victory)
-    if w.victory == FANFARE_AT { w.cue(.Sector, w.width * CELL / 2) }
-    // Not at the kill itself: a ship that rammed the boss to beat it was hit after all.
-    if w.victory == FANFARE_AT && w.hits == 0 {
-        w.clean_sectors += 1
-        let points = 500 * w.sector
-        w.prizes.push(Prize { x: (w.width / 2 - 2) * CELL, y: (w.height / 2) * CELL, points: w.worth(points) })
-        w.say("* FLAWLESS +${w.worth(points)} *", FANFARE_AT)
-        w.earn(points)
+    let fanfare = if w.boss_cleared { FANFARE_AT } else { 36 }
+    if w.victory == fanfare {
+        w.cue(.Sector, w.width * CELL / 2)
+        if w.boss_cleared && is_act_finale(w.sector) {
+            if w.lives < MAX_LIVES { w.lives += 1 }
+            let f = level_faction(w.sector)
+            if w.sector == TOTAL_LEVELS {
+                w.earn(50_000)
+                w.say("* 100/100 VICTORY! *", fanfare)
+            } else {
+                w.earn(5_000)
+                w.say("* ACT ${f.act_roman()} CLEARED! *", fanfare)
+            }
+        }
+        if w.hits == 0 {
+            w.clean_sectors += 1
+            let points = (if w.boss_cleared { 500u64 } else { 200 }) * level_tier(w.sector)
+            w.prizes.push(Prize { x: (w.width / 2 - 2) * CELL, y: (w.height / 2) * CELL, points: w.worth(points) })
+            let notice = "* FLAWLESS +${w.worth(points)} *"
+            if w.boss_cleared && is_act_finale(w.sector) { w.say_next(notice, fanfare) }
+            else { w.say(notice, fanfare) }
+            w.earn(points)
+        }
     }
     if w.victory == 0 { w.next_sector() }
 }
 
-/// Jumps to the next sector, by way of the hangar.
+/// Jumps to the next level (opening the upgrade Hangar after every 5th-level boss).
 priv fn World.next_sector(mut w: World) {
+    let prev_faction = level_faction(w.sector)
     w.sector += 1
     w.sector_step = 0
     w.boss_called = false
-    w.upgrade_pending = true
-    w.warp = 150
+    w.upgrade_pending = w.boss_cleared
+    w.boss_cleared = false
+    w.warp = if w.upgrade_pending { 150 } else { 75 }
     w.lay_out()
-    w.say(sector_name(w.sector), 150)
+    let f = level_faction(w.sector)
+    if f != prev_faction {
+        w.say("ACT ${f.act_roman()}: ${f.short_name()}", 110)
+        if !w.upgrade_pending { w.say_next(sector_name(w.sector), 100) }
+    } else {
+        w.say(sector_name(w.sector), 110)
+    }
 }
 
 priv fn World.maybe_drop(mut w: World, foe: Foe) {
@@ -876,7 +1112,7 @@ priv fn World.maybe_drop(mut w: World, foe: Foe) {
         w.drops.push(Drop { kind: w.needed(), x: std.num.clamp(foe.x + CELL, 0, (w.width - 3) * CELL), y: foe.y })
         return
     }
-    let chance: i64 = match foe.kind { .Cruiser => 50, .Gunner => 40, .Pebble => 3, _ => 10 }
+    let chance: i64 = match foe.kind { .Gunship => 65, .Bulwark => 60, .Cruiser => 50, .Gunner => 40, .Pebble => 3, _ => 10 }
     if w.roll(100) >= chance { return }
     let pick = w.roll(10)
     let kind: DropKind = if pick < 5 { .Gun } else if pick < 8 { .Shield } else { .Bomb }
@@ -907,12 +1143,39 @@ priv fn World.move_foes(mut w: World) {
                 // Hold above the top edge during the classical warning alarm, then loom smoothly down.
                 if w.boss_alarm > 56 {
                     // Suspenseful pause while the red-alert klaxon sounds.
-                } else if f.y < 0 { f.y += CELL / 8 } else if w.charge == 0 { f.x += f.dx }
+                } else if f.y < 0 {
+                    f.y += CELL / 8
+                } else {
+                    if w.charge == 0 && (w.special_left == 0 || w.beam_x1 < 0) { f.x += f.dx }
+                    // Tactical vertical swooping & aggression once settled past arrival alarm (stationary test bosses with dx == 0 stay pinned).
+                    if w.boss_alarm == 0 && f.dx != 0 && (f.age > 166 || w.boss_phase >= 2) {
+                        let phase = std.num.max(w.boss_phase, 1)
+                        let max_dip = std.num.min((phase.to_i64() + 1) * CELL, std.num.max((w.height - 14) * CELL, 2 * CELL))
+                        let goal_y: i64 = if w.boss_expose > 0 || w.lane_left > 0 {
+                            0
+                        } else if w.special_left > 0 {
+                            std.num.min(max_dip + CELL, std.num.max((w.height - 13) * CELL, 2 * CELL))
+                        } else {
+                            let cyc = (f.age % 240).to_i64()
+                            let tri = if cyc < 120 { cyc } else { 240 - cyc }
+                            tri * max_dip / 120
+                        }
+                        let step_y = if w.lane_left > 0 { CELL / 8 } else { CELL / 12 }
+                        if f.y + step_y <= goal_y { f.y += step_y }
+                        else if f.y >= goal_y + step_y { f.y -= step_y }
+                        else { f.y = goal_y }
+                    }
+                }
                 if f.x <= 0 { f.dx = f.dx.abs() }
                 if f.x >= edge { f.dx = -f.dx.abs() }
                 // Once the game is over the air has to clear, because the next one waits for it.
                 if !w.is_over() {
                     if f.hp * 2 < f.full && f.age % 5 == 0 { w.smoke(f) }
+                    if w.boss_expose > 0 && f.age % 4 == 0 {
+                        let ex = f.x + 12 * CELL + w.jitter(5) * CELL
+                        let ey = f.y + 4 * CELL + w.jitter(2) * CELL
+                        w.sparks.push(Spark { x: ex, y: ey, dx: w.jitter(18), dy: -16, char: '*', life: 16 })
+                    }
                     if f.age % 7 == 0 { w.smoke_wrecks(f) }
                 }
             }
@@ -923,7 +1186,7 @@ priv fn World.move_foes(mut w: World) {
                 if f.x >= edge { f.dx = -f.dx.abs() }
             }
             .Scout | .Gunner => f.hover()
-            .Striker | .Cruiser => {
+            .Striker | .Cruiser | .Bulwark | .Gunship => {
                 // From side to side, all the way in, around and out.
                 f.hover()
                 f.x += f.dx
@@ -1019,11 +1282,14 @@ priv fn World.smoke_wrecks(mut w: World, f: Foe) {
 
 /// Steps between the shots of a kind that glows before it fires, or 0.
 priv fn FoeKind.reload(kind: FoeKind, sector: u64) -> u64 {
+    let tier = level_tier(sector)
     match kind {
         .Gunner => gunner_reload(sector)
-        .Striker => 100 - std.num.min(sector * 4, 36)
-        .Cruiser => 150 - std.num.min(sector * 5, 50)
-        .Turret => 90 - std.num.min(sector * 3, 27)
+        .Striker => 100 - std.num.min(tier * 2, 36)
+        .Cruiser => 150 - std.num.min(tier * 3, 50)
+        .Turret => 90 - std.num.min(tier * 2, 27)
+        .Bulwark => 130 - std.num.min(tier * 2, 36)
+        .Gunship => 120 - std.num.min(tier * 2, 34)
         _ => 0
     }
 }
@@ -1100,15 +1366,60 @@ priv fn World.foe_fire(mut w: World, f: Foe) {
             if ready == 1 { w.blasts.push(Blast { kind: .Wave, x: f.x + 3 * CELL, y: f.y + 2 * CELL, size: 4, life: WINDUP }) }
             if ready == WINDUP { w.aim(f.x + 2 * CELL, f.y + 3 * CELL, 0) }
         }
+        // Heavy Shielded Blockade Ship: projects slow wide barrier pulse arcs across its lane.
+        .Bulwark => if f.windup(w.sector) == WINDUP {
+            let spd = std.num.max(w.foe_shot_speed() * 4 / 5, CELL / 6)
+            let cx = f.x + 5 * CELL
+            let cy = f.y + 4 * CELL
+            for lean in [-26i64, 0, 26] {
+                w.foe_shots.push(Shot { x: cx, y: cy, dx: lean, dy: spd, kind: 2 })
+            }
+        }
+        // Rocket Gunship with Twin Wing Turrets: alternating aimed wing-turret bolts + twin accelerating rockets!
+        .Gunship => {
+            let every = f.kind.reload(w.sector)
+            let at = f.age % every
+            // Left and right wing-mounted turrets fire crisp aimed bursts independently.
+            if at == 20 { w.aim(f.x + CELL, f.y + 3 * CELL, 0) }
+            if at == every / 2 { w.aim(f.x + 8 * CELL, f.y + 3 * CELL, 0) }
+            // Main rocket bays launch twin accelerating guided missiles on windup!
+            if f.windup(w.sector) == WINDUP {
+                let slow = std.num.max(w.foe_shot_speed() * 2 / 3, CELL / 6)
+                w.foe_shots.push(Shot { x: f.x + 2 * CELL, y: f.y + 4 * CELL, dx: -10, dy: slow, kind: 3 })
+                w.foe_shots.push(Shot { x: f.x + 7 * CELL, y: f.y + 4 * CELL, dx: 10, dy: slow, kind: 3 })
+            }
+        }
         _ => {}
     }
     if w.foe_shots.len() > before { w.cue(.Enemy, w.foe_shots[before].x) }
 }
 
 priv fn World.move_foe_shots(mut w: World) {
+    // Space SI Faction Resonance: deterministic 25% bullet-time slowdown during Overdrive!
+    if w.overdrive_left > 0 && level_faction(w.sector) == .SpaceSI && w.step % 4 == 0 { return }
+    let max_rocket_dy = w.foe_shot_speed() * 3 / 2
+    let target_x = w.ship_x + 2 * CELL
+    let has_rockets = false
     for s in mut w.foe_shots {
+        if s.kind == 3 {
+            has_rockets = true
+            // Accelerating Rocket Missile: gently steers toward the player while high up, then boosts downward!
+            if s.y + 8 * CELL < w.ship_y {
+                let pull: i64 = if target_x > s.x + CELL { 2 } else if target_x < s.x - CELL { -2 } else { 0 }
+                s.dx = std.num.clamp(s.dx + pull, -32, 32)
+            }
+            if w.step % 2 == 0 && s.dy < max_rocket_dy { s.dy += 2 }
+        }
         s.x += s.dx
         s.y += s.dy
+    }
+    if has_rockets && w.step % 3 == 0 {
+        for i in 0..w.foe_shots.len() {
+            let s = w.foe_shots[i]
+            if s.kind == 3 {
+                w.sparks.push(Spark { x: s.x, y: s.y - CELL / 2, dx: w.jitter(8), dy: -18, char: ':', life: 8 })
+            }
+        }
     }
     let right = w.width * CELL
     let bottom = w.height * CELL
@@ -1148,7 +1459,7 @@ priv fn World.hit_ship(mut w: World) {
     if w.safe > 0 || w.victory > 0 { return }
     let x = cell_of(w.ship_x)
     let y = cell_of(w.ship_y)
-    // Only the middle of the ship can be shot, so near misses are misses.
+    // Only the middle of the ship can be shot, so near misses are misses — and wing passes GRAZE!
     for i in 0..w.foe_shots.len() {
         let s = w.foe_shots[i]
         let row = cell_of(s.y) - y
@@ -1158,6 +1469,48 @@ priv fn World.hit_ship(mut w: World) {
             return
         }
     }
+    // Signature Hook: outer wing columns (x+1, x+3) graze passing enemy bullets to charge Overdrive!
+    // Accumulate Overdrive charge during iteration and trigger ignition AFTER the loop so bullet-cancel
+    // never shrinks `w.foe_shots` while iterating over it.
+    let graze_charge: u64 = 0
+    for i in 0..w.foe_shots.len() {
+        let s = w.foe_shots[i]
+        if s.grazed { continue }
+        let cx = cell_of(s.x)
+        let row = cell_of(s.y) - y
+        if (cx == x + 1 || cx == x + 3) && row >= -1 && row <= SHIP_HEIGHT {
+            w.foe_shots[i].grazed = true
+            w.grazes += 1
+            w.graze_flash = 12
+            if w.combo > 0 { w.combo_left = std.num.min(w.combo_left + 28, COMBO_STEPS) }
+            let pts = 25 * w.multiplier()
+            w.earn(pts)
+            let wx = cx * CELL + CELL / 2
+            let wy = s.y
+            w.sparks.push(Spark { x: wx, y: wy, dx: (cx - (x + 2)) * 18, dy: -16, char: '*', life: 10 })
+            w.sparks.push(Spark { x: wx, y: wy, dx: (cx - (x + 2)) * 10, dy: 14, char: '~', life: 9 })
+            if w.grazes == 1 || w.grazes % 3 == 0 {
+                w.prizes.push(Prize { x: wx - CELL, y: wy - CELL, points: w.worth(pts) })
+            }
+            w.ship_cue(.Graze)
+            // The Tau Faction Resonance: grazing during Overdrive restores +1 shield every 6 grazes!
+            if w.overdrive_left > 0 && level_faction(w.sector) == .Tau {
+                w.graze_streak += 1
+                if w.graze_streak >= 6 && w.shield < MAX_SHIELD {
+                    w.graze_streak = 0
+                    w.shield += 1
+                    w.ship_cue(.ShieldUp)
+                    w.say("PULSE AEGIS +SHIELD", 65)
+                }
+            } else {
+                graze_charge += 12
+            }
+        }
+    }
+    if graze_charge > 0 { w.charge_overdrive(graze_charge) }
+    w.repel_bulwarks()
+    let x = cell_of(w.ship_x)
+    let y = cell_of(w.ship_y)
     for i in 0..w.foes.len() {
         let f = w.foes[i]
         let (fw, fh) = f.kind.size()
@@ -1187,6 +1540,8 @@ priv fn World.hurt_ship(mut w: World) {
     w.hits += 1
     w.combo = 0
     w.combo_left = 0
+    w.overdrive_left = 0
+    w.overdrive /= 2
     if w.shield > 0 {
         w.shield -= 1
         w.ship_cue(.Shield)
@@ -1244,34 +1599,33 @@ pub fn World.bomb(mut w: World) -> bool {
     true
 }
 
-/// Enough to last through three phases, even with a full gun.
-pub fn boss_hp(sector: u64) -> i64 { 130 + std.num.min(sector, 8).to_i64() * 40 }
+/// Enough to last through three phases, scaling smoothly across all 20 faction bosses (levels 5..100).
+pub fn boss_hp(sector: u64) -> i64 { 140 + level_tier(sector).to_i64() * 24 }
 
-/// The armor a sector's boss wears over that.
+/// The armor a boss wears over its hull.
 pub fn boss_armor(sector: u64) -> i64 { boss_hp(sector) * ARMOR_SHARE / 100 }
 
 /// The strength of a part, which no single bomb can break.
 pub fn part_hp(kind: PartKind, sector: u64) -> i64 {
-    let level = std.num.min(sector, 8).to_i64()
-    if kind.is_pod() { 20 + level * 5 } else { 16 + level * 4 }
+    let tier = level_tier(sector).to_i64()
+    if kind.is_pod() { 22 + tier * 3 } else { 19 + tier * 2 }
 }
 
 /// Frames a foe takes to fall one row, quickest first. Each divides `CELL`.
 priv const TEMPO: [i64; 10] = [2, 3, 4, 5, 6, 8, 10, 12, 15, 20]
 
-/// Fall speed for a place in `TEMPO`. Foes and their shots speed up every three sectors, and are slower in a short
-/// window, where there is less time to react.
+/// Fall speed for a place in `TEMPO`. Foes and shots quicken gradually across the four acts.
 priv fn World.fall(w: World, place: u64, quickens: bool) -> i64 {
     let slower: u64 = if w.height < 24 { 2 } else if w.height < 32 { 1 } else { 0 }
-    let quicker = if quickens { std.num.min(w.sector / 3, place - 1) } else { 0 }
+    let quicker = if quickens { std.num.min((std.num.max(w.sector, 1) - 1) / 18, place - 1) } else { 0 }
     CELL / TEMPO[place + slower - quicker]
 }
 
 /// Steps between a gunner's shots.
-pub fn gunner_reload(sector: u64) -> u64 { 110 - std.num.min(sector * 6, 60) }
+pub fn gunner_reload(sector: u64) -> u64 { 110 - std.num.min(level_tier(sector) * 3, 54) }
 
 pub fn World.spawn(mut w: World, kind: FoeKind, x: i64, y: i64) {
-    let level = std.num.min(w.sector, 9).to_i64()
+    let level = std.num.min(level_tier(w.sector), 12).to_i64()
     let (width, height) = kind.size()
     let (dx, dy, hp) = match kind {
         .Scout => (0i64, w.fall(4, true), 1 + level / 6),
@@ -1285,14 +1639,19 @@ pub fn World.spawn(mut w: World, kind: FoeKind, x: i64, y: i64) {
         .Striker => (if x > w.width / 2 { -CELL / 3 } else { CELL / 3 }, w.fall(4, true), 2 + level / 3),
         .Cruiser => (if x > w.width / 2 { -CELL / 12 } else { CELL / 12 }, w.fall(7, false), 7 + level * 2),
         .Turret => (0i64, TERRAIN_SPEED, 4 + level / 2),
+        .Bulwark => (if x > w.width / 2 { -CELL / 24 } else { CELL / 24 }, w.fall(7, false), 8 + level),
+        .Gunship => (if x > w.width / 2 { -CELL / 10 } else { CELL / 10 }, w.fall(6, false), 9 + level * 2),
     }
     let (hold, stay) = match kind {
         .Striker => ((2 + w.height / 8) * CELL, 200u64),
         .Cruiser => ((1 + w.height / 7) * CELL, 260u64),
+        .Bulwark => (std.num.min((w.height * 2 / 5) * CELL, (w.height - 10) * CELL), 380u64),
+        .Gunship => ((2 + w.height / 6) * CELL, 340u64),
         _ => (0i64, 0u64),
     }
     let hp = w.scale_hp(hp)
+    let armor = if kind == .Bulwark { w.scale_hp(10 + level * 2) } else { 0 }
     let left = std.num.clamp(x, 0, w.width - width) * CELL
     let design = sector_kind(w.sector)
-    w.foes.push(Foe { kind, x: left, y: (y - height) * CELL, dx, dy, home: left, hp, full: hp, design, hold, stay })
+    w.foes.push(Foe { kind, x: left, y: (y - height) * CELL, dx, dy, home: left, hp, full: hp, armor, armor_full: armor, design, hold, stay })
 }

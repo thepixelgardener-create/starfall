@@ -26,6 +26,8 @@ priv fn same(a: World, b: World) -> bool {
     if a.step != b.step || a.score != b.score || a.lives != b.lives || a.shield != b.shield || a.bombs != b.bombs { return false }
     if a.gun != b.gun || a.sector != b.sector || a.sector_step != b.sector_step || a.ship_x != b.ship_x || a.ship_y != b.ship_y { return false }
     if a.combo != b.combo || a.max_combo != b.max_combo || a.sweeps != b.sweeps || a.notice != b.notice || a.sky != b.sky { return false }
+    if a.start_level != b.start_level || a.grazes != b.grazes || a.overdrive != b.overdrive || a.overdrive_left != b.overdrive_left { return false }
+    if a.boss_expose != b.boss_expose || a.lane_left != b.lane_left || a.campaign_won != b.campaign_won { return false }
     if a.foes.len() != b.foes.len() || a.foe_shots.len() != b.foe_shots.len() || a.shots.len() != b.shots.len() { return false }
     if a.drops.len() != b.drops.len() || a.sparks.len() != b.sparks.len() || a.stars.len() != b.stars.len() { return false }
     for i in 0..a.foes.len() {
@@ -60,8 +62,8 @@ test "a damaged profile keeps what makes sense and stays in range" {
     assert p.best_score == 500 && p.music_volume == 10 && p.effects_volume == 0 && p.sound_mode == 2
     assert p.density == -5 && p.view_style == 4 && p.medals == 0 && p.total_runs == 0 && p.best_sector == 0
     // Bits of medals that don't exist are dropped, and scores fit the display.
-    let p = Profile.decode("medals=1023\nbest_score=9000000000000000000\n")
-    assert p.medals == 63 && p.best_score == 2_000_000_000
+    let p = Profile.decode("medals=65535\nbest_score=9000000000000000000\n")
+    assert p.medals == ((1u64 << MEDAL_COUNT) - 1) && p.best_score == 2_000_000_000
     let _ = p.best_score.to_i32()
 }
 
@@ -77,7 +79,11 @@ test "each medal is won by its own deed, once" {
             2 => w.sweeps = 1
             3 => w.max_combo = COMBO_FULL
             4 => w.sector = 4
-            _ => w.score = 25_000
+            5 => w.score = 25_000
+            6 => w.grazes = 25
+            7 => w.overdrive_breaks = 3
+            8 => w.acts_cleared = 1
+            _ => w.campaign_won = true
         }
         let p = Profile {}
         let fresh = p.record(w)
@@ -90,9 +96,11 @@ test "each medal is won by its own deed, once" {
     w.max_combo = COMBO_FULL - 1
     w.sector = 3
     w.score = 24_999
+    w.grazes = 24
+    w.overdrive_breaks = 2
     let p = Profile {}
     assert p.record(w).is_empty()
-    assert !(Profile { medals: 63 }).has(MEDAL_COUNT) && !(Profile {}).has(99)
+    assert !(Profile { medals: (1u64 << MEDAL_COUNT) - 1 }).has(MEDAL_COUNT) && !(Profile {}).has(99)
 }
 
 test "records only go up, and bosses add up over runs" {
@@ -156,7 +164,7 @@ test "a profile survives a real disk" {
         let p = Profile { best_score: 77, music_volume: 2 }
         let saved = save_profile(path, p) && save_profile(path, p)
         let back = load_profile(path)
-        let files = try { std.sys.Fs.list(std.path.join(folder.path(), "a/b"))?.len() } catch { _ => 99 }
+        let files = try { std.sys.Fs.list(std.path.join(folder.path(), "a/b"))?.len() } catch { std.sys.IoError => 99 }
         folder.close()?
         assert saved && back == p && files == 1
     }
@@ -179,22 +187,22 @@ test "a replay costs little: nothing for steps where nothing changes" {
     let w = World.new(60, 24, 9)
     let r = Recorder.new(w)
     for _ in 0..5000 { r.step(Steer {}) }
-    assert r.replay.events.is_empty() && r.replay.encode() == "SFR3 9 60 24 5000\n\n"
+    assert r.replay.events.is_empty() && r.replay.encode() == "SFR4 9 60 24 5000\n\n"
     r.step(Steer { x: -1 })
     r.bomb()
     r.step(Steer { x: 1, target: .Some((1200, 600)) })
     r.step(Steer { target: .Some((1260, 540)) })
     r.step(Steer { target: .Some((1260, 540)) })
-    assert r.replay.encode() == "SFR3 9 60 24 5004\n5000k-1,0 1b m1200,600 1m60,-60\n"
+    assert r.replay.encode() == "SFR4 9 60 24 5004\n5000k-1,0 1b m1200,600 1m60,-60\n"
     assert Replay.decode(r.replay.encode()) == .Some(r.replay.clone())
 }
 
 test "text that isn't a safe replay is refused" {
-    for text in ["", "\n", "SFR3", "SFR1 1 60 24 10\n", "SFR2 1 60 24 10\n", "SFR9 1 60 24 10\n", "SFR3 1 60 24\n", "SFR3 x 60 24 10\n", "SFR3 1 10 24 10\n", "SFR3 1 60 5 10\n",
-        "SFR3 1 999999 24 10\n", "SFR3 1 60 24 99999999999\n", "SFR3 18446744073709551615 60 24 10\n", "SFR3 1 60 24 10\n5",
-        "SFR3 1 60 24 10\nz", "SFR3 1 60 24 10\n5é", "SFR3 1 60 24 10\nk5,0", "SFR3 1 60 24 10\nk1", "SFR3 1 60 24 10\nk1,1,1",
-        "SFR3 1 60 24 10\nb7", "SFR3 1 60 24 10\nr1,1", "SFR3 1 60 24 10\n8b 8b", "SFR3 1 60 24 10\nm9223372036854775807,0",
-        "SFR3 1 60 24 10\nm-9223372036854775808,0", "SFR3 1 60 24 10\n99999999999999999999b"] {
+    for text in ["", "\n", "SFR4", "SFR1 1 60 24 10\n", "SFR2 1 60 24 10\n", "SFR3 1 60 24 10\n", "SFR9 1 60 24 10\n", "SFR4 1 60 24\n", "SFR4 x 60 24 10\n", "SFR4 1 10 24 10\n", "SFR4 1 60 5 10\n",
+        "SFR4 1 999999 24 10\n", "SFR4 1 60 24 99999999999\n", "SFR4 18446744073709551615 60 24 10\n", "SFR4 1 60 24 10\n5",
+        "SFR4 1 60 24 10\nz", "SFR4 1 60 24 10\n5é", "SFR4 1 60 24 10\nk5,0", "SFR4 1 60 24 10\nk1", "SFR4 1 60 24 10\nk1,1,1",
+        "SFR4 1 60 24 10\nb7", "SFR4 1 60 24 10\nr1,1", "SFR4 1 60 24 10\n8b 8b", "SFR4 1 60 24 10\nm9223372036854775807,0",
+        "SFR4 1 60 24 10\nm-9223372036854775808,0", "SFR4 1 60 24 10\n99999999999999999999b"] {
         assert Replay.decode(text) is .None
     }
     // Every cut of a real one is either refused or safe to play.
@@ -353,9 +361,10 @@ test "replays preserve difficulty and between-stage hangar upgrades deterministi
         assert decoded == r_check && decoded.difficulty == diff
     }
 
-    // Direct recorded run on Hard with an explicit upgrade event round-trips bit-exact.
+    // Direct recorded run on Hard starting at Act III (The Tau, level 51) with upgrades round-trips bit-exact.
     let w = World.new(76, 34, 88)
     w.set_difficulty(2)
+    w.start_at_faction(2)
     let r = Recorder.new(w)
     for _ in 0..200 {
         r.step(Steer { x: 1 })
@@ -378,14 +387,29 @@ test "replays preserve difficulty and between-stage hangar upgrades deterministi
     }
     let text = r.replay.encode()
     let .Some(back) = Replay.decode(text) else { assert false; return }
-    assert back == r.replay
+    assert back == r.replay && back.start_faction == 2
     let played = back.play()
-    assert same(w, played) && played.difficulty == 2 && played.upg_fire == 1 && played.upg_engine == 1
+    assert same(w, played) && played.difficulty == 2 && played.sector == 51 && played.upg_fire == 3 && played.upg_engine == 3
 
-    // Invalid difficulty and upgrade tokens are rejected.
-    for bad in ["SFR3 1 60 24 10 d3\n", "SFR3 1 60 24 10 d-1\n", "SFR3 1 60 24 10 x\n",
-        "SFR3 1 60 24 10\nu\n", "SFR3 1 60 24 10\nu3\n", "SFR3 1 60 24 10\nu12\n"] {
+    // Invalid difficulty, faction and upgrade tokens are rejected.
+    for bad in ["SFR4 1 60 24 10 d3\n", "SFR4 1 60 24 10 d-1\n", "SFR4 1 60 24 10 f4\n", "SFR4 1 60 24 10 x\n",
+        "SFR4 1 60 24 10 d1 d2\n", "SFR4 1 60 24 10 f0 f3\n",
+        "SFR4 1 60 24 10\nu\n", "SFR4 1 60 24 10\nu3\n", "SFR4 1 60 24 10\nu12\n"] {
         assert Replay.decode(bad) is .None
+    }
+}
+
+test "every recorded Act starts with the original equipment on all difficulties" {
+    for act in 0..4i32 {
+        for diff in 0..3i32 {
+            let w = World.new(76, 46, 61)
+            w.set_difficulty(diff)
+            w.start_at_faction(act)
+            let r = Recorder.new(w)
+            let .Some(back) = Replay.decode(r.replay.encode()) else { assert false; return }
+            assert same(w, back.start())
+            if act == 0 && diff == 0 { assert w.gun == 2 }
+        }
     }
 }
 
@@ -403,28 +427,45 @@ test "profile persists difficulty and clamps invalid values" {
     assert q.difficulty == 0
 }
 
+test "profile persists reduced motion and defaults old profiles to full motion" {
+    let p = Profile { best_score: 5000, difficulty: 2, reduced_motion: true }
+    assert Profile.decode(p.encode()) == p
+    assert !Profile.decode("starfall-profile 1\nbest_score=5000\ndifficulty=2\n").reduced_motion
+    assert Profile.decode("reduced_motion=1\n").reduced_motion
+    let g = Game.new(60, 24, 7)
+    g.apply_profile(p)
+    assert g.reduced_motion
+    g.reduced_motion = false
+    let q = Profile {}
+    g.sync_profile(mut q)
+    assert !q.reduced_motion
+}
+
 test "there is always another medal to go for, until all are won" {
-    let p = Profile { medals: 0b111101 }
+    let all: u64 = (1u64 << MEDAL_COUNT) - 1
+    let p = Profile { medals: all ^ (1u64 << MEDAL_ARMOR) }
     for turn in 0..4u64 { assert p.next_goal(turn) == "NEXT MEDAL: ${MEDAL_HINTS[MEDAL_ARMOR]}" }
     let seen: Vec<str> = []
     for turn in 0..MEDAL_COUNT {
         let goal = (Profile {}).next_goal(turn)
-        assert !seen.contains(goal) && goal.len() < 50
+        assert !seen.contains(goal) && goal.len() < 55
         seen.push(goal)
     }
-    assert (Profile { medals: 63 }).next_goal(7) == "ALL 6 MEDALS WON"
+    assert (Profile { medals: all }).next_goal(7) == "ALL $MEDAL_COUNT MEDALS WON"
     assert medal_line(1u64 << MEDAL_CHAIN) == "new medal: 4x Chain"
     assert medal_line(0b11) == "new medals: Untouchable Sector, Armor Breaker" && medal_line(0b111) == "3 new medals"
 }
 
-test "Iron Veil is won with its boss, not only in the sector after it" {
-    let w = World.new(60, 24, 1)
-    w.sector = 3
-    w.boss_called = true
-    assert medals_won(w) == 0
-    w.foes.push(Foe { kind: .Boss, x: 20 * CELL, y: 2 * CELL, dx: 0, dy: 0, home: 20 * CELL, hp: 5, full: 5 })
-    assert w.bomb() && w.victory > 0
-    assert medals_won(w) == 1u64 << MEDAL_VEIL
+test "Iron Veil counts three levels cleared from the selected Act" {
+    for act in 0..4i32 {
+        let w = World.new(60, 24, 1)
+        w.start_at_faction(act)
+        assert w.sectors_cleared() == 0 && medals_won(w) == 0
+        w.sector += 2
+        assert w.sectors_cleared() == 2 && medals_won(w) == 0
+        w.win_level()
+        assert w.sectors_cleared() == 3 && medals_won(w) == 1u64 << MEDAL_VEIL
+    }
 }
 
 test "a game that was silenced from outside keeps the player's own sound setting" {

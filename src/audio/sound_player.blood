@@ -22,12 +22,19 @@ pub extern service AudioSys {
     fn quit(status: i32) = "_exit";
     fn kill(pid: i32, signal: i32) -> i32 = "kill";
     fn wait(pid: i32, mut status: i32, flags: i32) -> i32 = "waitpid";
+    fn audio_open() -> i32 = "sf_audio_open";
+    fn audio_start() -> i32 = "sf_audio_start";
+    fn audio_write(data: [u8]) -> i32 = "sf_audio_write";
+    fn audio_queued() -> i32 = "sf_audio_queued";
+    fn audio_delay(ms: i32) = "sf_audio_delay";
+    fn audio_close() = "sf_audio_close";
 }
 
 /// A single SOCK_SEQPACKET message per tick. The small fixed vocabularies keep
 /// the wire format independent of Blood's enum representation.
-priv const CUES: [Cue; 19] = [Cue.Gun, .Hit, .Small, .Medium, .Large, .BossHit, .Breakup, .Bomb, .Shield,
-    .Lost, .GunUp, .ShieldUp, .BombUp, .Extra, .Enemy, .Warning, .Sector, .Over, .Launch]
+priv const CUES: [Cue; 23] = [Cue.Gun, .Hit, .Small, .Medium, .Large, .BossHit, .Breakup, .Bomb, .Shield,
+    .Lost, .GunUp, .ShieldUp, .BombUp, .Extra, .Enemy, .Warning, .Sector, .Over, .Launch,
+    .Graze, .Overdrive, .BossCharge, .BossBeam]
 priv const THEMES: [Theme; 4] = [Theme.Title, .Flight, .Boss, .End]
 priv const MODES: [SoundMode; 3] = [SoundMode.All, .Effects, .Silent]
 
@@ -39,7 +46,7 @@ priv fn guard_parent(parent: i32) needs { AudioSys } {
 }
 
 pub fn Player.open() -> Player needs { AudioSys } {
-    let player = Player { bytes: std.bytes.Bytes.with_capacity(48) }
+    let player = Player { bytes: std.bytes.Bytes.with_capacity(64) }
     let pair = AudioPair {}
     if AudioSys.pair(1, 5, 0, mut pair) != 0 { return player }
     let size: i32 = 4096
@@ -63,6 +70,16 @@ pub fn Player.open() -> Player needs { AudioSys } {
 }
 
 priv fn run_mixer(control: i32) needs { AudioSys } {
+    let target = AudioSys.audio_open()
+    if target > 0 {
+        let ok = stream(control, -1, target)
+        AudioSys.audio_close()
+        if ok { return }
+    }
+    run_mixer_pwcat(control)
+}
+
+priv fn run_mixer_pwcat(control: i32) needs { AudioSys } {
     let pcm = AudioPair {}
     if AudioSys.pair(1, 1, 0, mut pcm) != 0 { return }
     // A small blocking PCM stream lets pw-cat's device clock pace synthesis.
@@ -86,7 +103,7 @@ priv fn run_mixer(control: i32) needs { AudioSys } {
         return
     }
     let _ = AudioSys.close(pcm.rx)
-    stream(control, pcm.tx)
+    let _ = stream(control, pcm.tx, 0)
     let _ = AudioSys.close(pcm.tx)
     let _ = AudioSys.kill(pid, 9)
     let status: i32 = 0
@@ -104,7 +121,7 @@ pub fn encode_tick(mut b: std.bytes.Bytes, state: ScoreState, sounds: [SoundEven
     b.push_byte(std.num.clamp(state.music_volume, 0, 10).to_u8())
     b.push_byte(std.num.clamp(state.effects_volume, 0, 10).to_u8())
     for e in sounds {
-        for i in 0..19u64 {
+        for i in 0..23u64 {
             if CUES[i] == e.cue {
                 b.push_byte(i.to_u8())
                 b.push_byte(std.num.clamp((128.5 + e.pan * 128.0).to_i64(), 0, 255).to_u8())
@@ -118,7 +135,7 @@ pub fn decode_tick(packet: [u8], mut events: Vec<SoundEvent>) -> ScoreState {
     for i in 0..(packet.len() - 7) / 2 {
         let k = 7 + i * 2
         let cue_id = packet[k].to_u64()
-        if cue_id < 19 {
+        if cue_id < 23 {
             events.push(SoundEvent { cue: CUES[cue_id], pan: (packet[k + 1].to_f32() - 128.0) / 128.0 })
         }
     }
@@ -142,26 +159,49 @@ priv fn send_all(fd: i32, data: [u8]) -> bool needs { AudioSys } {
     true
 }
 
-priv fn stream(control: i32, out: i32) needs { AudioSys } {
+priv fn drain_control(control: i32, mut packet: [u8], mut events: Vec<SoundEvent>, mut state: ScoreState, mut idle: u64) -> bool needs { AudioSys } {
+    for _ in 0..12 {
+        let n = AudioSys.recv(control, mut packet, 0x40)
+        if n < 0 { break }
+        if n < 7 { return false }
+        state = decode_tick(packet[0..n.to_u64()], mut events)
+        idle = 0
+    }
+    true
+}
+
+/// A positive target selects SDL. Otherwise the blocking pw-cat socket paces the mixer.
+/// Return false on a device failure so the child can try the fallback.
+priv fn stream(control: i32, out: i32, target: i32) -> bool needs { AudioSys } {
     let m = Mixer.new()
     let packet: [u8; 64] = [0; 64]
     let events: Vec<SoundEvent> = []
     let bytes = std.bytes.Bytes.with_capacity(1024)
-    let state = ScoreState {}
+    // The parent forks before loading the saved sound preferences.
+    let state = ScoreState { mode: .Silent }
     let idle: u64 = 0
+    let started = false
     loop {
         events.clear()
-        for _ in 0..12 {
-            let n = AudioSys.recv(control, mut packet, 0x40)
-            if n < 0 { break }
-            if n < 7 { return }
-            state = decode_tick(packet[0..n.to_u64()], mut events)
-            idle = 0
+        while target > 0 {
+            let queued = AudioSys.audio_queued()
+            if queued < 0 { return false }
+            if queued < target { break }
+            if !started {
+                if AudioSys.audio_start() == 0 { return false }
+                started = true
+            }
+            if events.len() >= 64 { events.clear() }
+            if !drain_control(control, mut packet, mut events, mut state, mut idle) { return true }
+            AudioSys.audio_delay(4)
         }
+        if !drain_control(control, mut packet, mut events, mut state, mut idle) { return true }
         // Keep time through resize stalls, fade after 350 ms without a heartbeat.
         idle = std.num.min(idle + 256, 48000)
         m.render(state, events, mut bytes, 256, idle > 16800)
-        if !send_all(out, bytes.view_of()) { return }
+        if target > 0 {
+            if AudioSys.audio_write(bytes.view_of()) == 0 { return false }
+        } else if !send_all(out, bytes.view_of()) { return false }
     }
 }
 

@@ -8,16 +8,20 @@ pub struct Models {
     rocks: Vec<Model>, bosses: Vec<Model>, crystal: Model, title: Model,
     striker: Model, cruiser: Model, turret: Model,
     boss_turret: Model, boss_shield: Model, crystal_rock: Model,
+    bulwark: Model, gunship: Model,
+    drop_shield: Model, drop_bomb: Model,
 }
 
 pub fn Models.new() -> Models {
     Models {
         ship: ship(), scout: scout(), weaver: weaver(), dart: dart(), gunner: gunner(),
         rocks: [rock(1), rock(2), rock(3), rock(4)],
-        bosses: [carrier(), hornet(), saucer(), titan()],
-        crystal: crystal(), title: title(),
+        bosses: [carrier(), hornet(), saucer(), titan(), manta(), architect()],
+        crystal: drop_gun(), title: title(),
         striker: striker(), cruiser: cruiser(), turret: turret(),
         boss_turret: boss_turret(), boss_shield: boss_shield(), crystal_rock: crystal_rock(),
+        bulwark: bulwark(), gunship: gunship(),
+        drop_shield: drop_shield(), drop_bomb: drop_bomb(),
     }
 }
 
@@ -214,6 +218,74 @@ priv fn turret() -> Model {
     m
 }
 
+/// Bulwark (mesh 22): Heavy Shielded Blockade Cruiser — wide armored wall prow with 5 barrier emitters.
+priv fn bulwark() -> Model {
+    let m = Model.new()
+    let steel = Skin { ink: 0x3C4C68, grain: 0.24 }
+    let plate = Skin { ink: 0x627A9E, grain: 0.20 }
+    let dark = Skin { ink: 0x1E2638, grain: 0.25 }
+    let barrier = Skin { ink: 0x2CEEFF, shine: 2.9, grain: 0.08 }
+    let gold = Skin { ink: 0xF2BA3E, shine: 1.4, grain: 0.14 }
+    // Armored central citadel + glowing cyan shield-capacitor dome.
+    m.hull(v3(0.0, -0.3, 0.0), [rib(-2.8, 1.7, 1.0, 0.7), rib(-0.6, 2.5, 1.4, 0.9), rib(1.6, 2.3, 1.25, 0.8), rib(2.7, 1.4, 0.85, 0.6)], 4, steel)
+    m.spun(v3(0.0, 0.2, 1.15), [(1.25, 0.0), (0.92, 0.72), (0.0, 1.08)], 6, barrier)
+    // Massive wide forward-curved armored barricade wings spanning x in [-5.3, +5.3].
+    m.wings(v3(1.8, -2.0, 0.55), v3(5.35, -0.4, 0.22), v3(5.35, 2.9, 0.22), v3(1.8, 2.5, 0.55), 0.92, dark)
+    m.wings(v3(2.1, -1.2, 0.92), v3(5.05, 0.1, 0.62), v3(5.05, 2.6, 0.62), v3(2.1, 2.1, 0.92), 0.42, plate)
+    // Heavy frontal bunker bumper bar across the full width with glowing cyan shield emitter strips.
+    m.block(v3(0.0, 2.65, 0.45), v3(5.25, 0.52, 0.58), dark)
+    m.block(v3(0.0, 3.08, 0.58), v3(4.95, 0.22, 0.22), barrier)
+    // 5 forward-projecting shield emitter pylons along the barricade face.
+    for i in -2..=2i64 {
+        let ex = i.to_f32() * 2.15
+        m.block(v3(ex, 3.38, 0.52), v3(0.36, 0.34, 0.36), gold)
+        m.block(v3(ex, 3.68, 0.52), v3(0.20, 0.16, 0.22), barrier)
+    }
+    // Twin rear stabilizer thrusters.
+    m.hulls(v3(2.4, -2.95, 0.15), [rib(-0.32, 0.44, 0.42, 0.36), rib(0.24, 0.58, 0.56, 0.48)], 4, Skin { ink: 0x48B8FF, shine: 2.5 })
+    m
+}
+
+/// Gunship (mesh 23): Heavy Rocket Ship with Twin Wing-Mounted Turrets & Underslung Missile Tubes.
+priv fn gunship() -> Model {
+    let m = Model.new()
+    let ivory = Skin { ink: 0xDCE6F4, grain: 0.18 }
+    let crimson = Skin { ink: 0xD83244, grain: 0.20 }
+    let dark = Skin { ink: 0x242C3E, grain: 0.25 }
+    let steel = Skin { ink: 0x5E6C84, grain: 0.22 }
+    let nozzle = Skin { ink: 0xFF7C28, shine: 3.1, grain: 0.1 }
+    let muzzle = Skin { ink: 0xFFE460, shine: 2.8, grain: 0.1 }
+    // Bold vertical cylindrical retro-rocket fuselage with pointed crimson warhead nosecone.
+    m.hull(v3(0.0, 0.0, 0.15), [
+        rib(-4.1, 1.35, 1.15, 1.05), rib(-2.6, 1.55, 1.35, 1.15),
+        rib(1.4, 1.48, 1.28, 1.10), rib(2.8, 1.05, 0.92, 0.80),
+        rib(4.55, 0.08, 0.08, 0.08),
+    ], 8, ivory)
+    // Crimson rocket nose band & mid-hull stripe.
+    m.hull(v3(0.0, 2.9, 0.18), [rib(-0.55, 1.18, 1.02, 0.90), rib(0.65, 0.72, 0.62, 0.55), rib(1.68, 0.06, 0.06, 0.06)], 8, crimson)
+    m.block(v3(0.0, -0.5, 1.36), v3(0.72, 0.58, 0.22), Skin { ink: 0x2CEEFF, shine: 2.6 })
+    // Flared dark-steel aft rocket engine bell + glowing exhaust core + twin retro rocket tailfins.
+    m.hull(v3(0.0, -4.35, 0.15), [rib(-0.52, 1.62, 1.42, 1.32), rib(0.32, 1.18, 1.04, 0.96)], 8, dark)
+    m.hull(v3(0.0, -4.75, 0.15), [rib(-0.18, 1.15, 1.02, 0.94), rib(0.18, 0.68, 0.62, 0.56)], 8, nozzle)
+    m.wings(v3(1.15, -4.25, 0.12), v3(2.65, -4.55, 0.35), v3(2.45, -2.55, 0.25), v3(1.25, -2.15, 0.12), 0.22, crimson)
+    // Heavy swept mid-fuselage gun wings supporting twin armored turrets.
+    m.wings(v3(1.25, -1.6, 0.15), v3(4.35, -0.8, 0.08), v3(4.25, 1.35, 0.08), v3(1.25, 1.45, 0.15), 0.44, steel)
+    // Twin Wing-Mounted Rotating Turret Domes + Dual Forward Gun Barrels at x = +-3.35!
+    for side in [-1.0f32, 1.0] {
+        let tx = side * 3.35
+        m.spun(v3(tx, 0.15, 0.42), [(1.12, 0.0), (0.98, 0.62), (0.52, 0.96), (0.0, 1.05)], 6, dark)
+        m.block(v3(tx, 0.25, 1.28), v3(0.42, 0.28, 0.16), crimson)
+        for bx in [-0.36f32, 0.36] {
+            m.hull(v3(tx + bx, 1.45, 0.82), [rib(-0.95, 0.20, 0.20, 0.20), rib(1.35, 0.14, 0.14, 0.14)], 4, steel)
+            m.hull(v3(tx + bx, 2.82, 0.82), [rib(0.0, 0.18, 0.18, 0.18), rib(0.28, 0.09, 0.09, 0.09)], 4, muzzle)
+        }
+        // Underslung twin rocket-missile launch tubes tucked beside the fuselage.
+        m.hull(v3(side * 1.92, 1.65, -0.15), [rib(-1.2, 0.34, 0.34, 0.34), rib(1.25, 0.30, 0.30, 0.30)], 6, dark)
+        m.hull(v3(side * 1.92, 2.95, -0.15), [rib(0.0, 0.24, 0.24, 0.24), rib(0.32, 0.06, 0.06, 0.06)], 6, crimson)
+    }
+    m
+}
+
 priv const TURNS: u64 = 7
 priv const BANDS: u64 = 5
 
@@ -332,7 +404,7 @@ priv fn saucer() -> Model {
     m
 }
 
-/// Boss 4/5/6 (SOVEREIGN / GLACIER / NEXUS): Colossal angular flagship dreadnought.
+/// Boss 4 (SOVEREIGN): Colossal angular flagship dreadnought.
 priv fn titan() -> Model {
     let m = Model.new()
     let hull = Skin { ink: 0x6A7E9E, grain: 0.25 }
@@ -353,6 +425,215 @@ priv fn titan() -> Model {
     m.hulls(v3(12.0, -4.8, 0.35), [rib(-0.4, 0.78, 0.78, 0.72), rib(0.22, 1.12, 1.12, 0.92)], 4, Skin { ink: 0x42DCFF, shine: 2.9 })
     m.hulls(v3(2.4, -7.4, 0.3), [rib(-0.5, 0.72, 0.72, 0.66), rib(0.22, 1.08, 1.08, 0.88)], 4, Skin { ink: 0x42DCFF, shine: 2.8 })
     m.spun(v3(0.0, 4.4, 1.6), [(0.0, 1.5), (1.15, 1.08), (1.75, 0.0)], 6, core)
+    m
+}
+
+/// Boss 5 (TAU MANTA): Swept forward-curving stealth delta-manta railgun carrier in ivory-ceramic,
+/// cobalt-slate armor, gold trim, and luminous cyan plasma conduits.
+priv fn manta() -> Model {
+    let m = Model.new()
+    let ivory = Skin { ink: 0xE8F0FA, grain: 0.14 }
+    let ceramic = Skin { ink: 0xCEDCF0, grain: 0.16 }
+    let cobalt = Skin { ink: 0x26446E, grain: 0.20 }
+    let navy = Skin { ink: 0x162946, grain: 0.22 }
+    let gold = Skin { ink: 0xF0B840, grain: 0.14 }
+    let plasma = Skin { ink: 0x28F0FF, shine: 2.8, grain: 0.08 }
+    let core_glow = Skin { ink: 0xD4FFFF, shine: 3.7, grain: 0.05 }
+
+    // 1. Central aerodynamic manta fuselage: cobalt-slate underhull + sleek ivory-ceramic carapace.
+    m.hull(v3(0.0, -1.0, -0.10), [
+        rib(-6.0, 1.5, 0.75, 0.65),
+        rib(-3.6, 3.6, 1.45, 0.95),
+        rib(0.2, 4.3, 1.75, 1.05),
+        rib(2.8, 3.5, 1.30, 0.85),
+        rib(3.9, 1.9, 0.72, 0.55),
+    ], 6, cobalt)
+    m.hull(v3(0.0, -1.2, 0.28), [
+        rib(-5.5, 1.15, 0.85, 0.25),
+        rib(-3.1, 2.95, 1.45, 0.35),
+        rib(0.2, 3.45, 1.62, 0.35),
+        rib(2.3, 2.55, 1.15, 0.28),
+        rib(3.1, 1.35, 0.62, 0.20),
+    ], 6, ivory)
+    // Gold dorsal trim chevrons framing the central carapace.
+    m.wings(v3(0.75, -4.6, 1.58), v3(2.45, -2.1, 1.38), v3(2.35, -1.45, 1.38), v3(0.75, -3.9, 1.58), 0.14, gold)
+    m.wings(v3(1.05, -0.4, 1.78), v3(2.85, 1.0, 1.44), v3(2.65, 1.55, 1.40), v3(1.05, 0.3, 1.74), 0.14, gold)
+
+    // 2. Crisp dorsal sensor array, command cowl & twin swept dorsal fins.
+    m.hull(v3(0.0, -2.0, 1.55), [
+        rib(-2.8, 0.55, 0.45, 0.0),
+        rib(-1.2, 1.35, 0.98, 0.0),
+        rib(0.8, 1.45, 1.02, 0.0),
+        rib(2.2, 0.78, 0.58, 0.0),
+        rib(2.9, 0.20, 0.22, 0.0),
+    ], 6, cobalt)
+    m.hull(v3(0.0, -2.0, 1.92), [
+        rib(-2.2, 0.35, 0.42, 0.0),
+        rib(-0.4, 0.92, 0.72, 0.0),
+        rib(1.4, 0.68, 0.52, 0.0),
+        rib(2.3, 0.16, 0.18, 0.0),
+    ], 4, ivory)
+    for i in 0..3u64 {
+        let sy = -3.0 + i.to_f32() * 0.95
+        m.block(v3(0.0, sy, 2.66 - i.to_f32() * 0.06), v3(0.58 - i.to_f32() * 0.08, 0.14, 0.08), plasma)
+    }
+    m.wings(v3(1.25, -4.4, 1.72), v3(2.15, -5.0, 2.52), v3(2.05, -2.1, 2.42), v3(1.30, -1.6, 1.75), 0.14, ceramic)
+    m.wings(v3(1.92, -4.8, 2.46), v3(2.20, -5.05, 2.60), v3(2.10, -2.2, 2.48), v3(1.88, -2.0, 2.38), 0.10, gold)
+
+    // 3. Recessed glowing plasma core nestled in the forward U-bay between the twin rail prongs.
+    m.spun(v3(0.0, 3.15, 0.35), [(2.15, 0.0), (1.95, 0.65), (1.45, 0.95)], 6, navy)
+    m.spun(v3(0.0, 3.15, 0.85), [(0.0, 1.18), (0.92, 0.82), (1.35, 0.15), (0.95, -0.35)], 6, plasma)
+    m.spun(v3(0.0, 3.15, 1.45), [(0.0, 0.78), (0.62, 0.42), (0.72, 0.0)], 6, core_glow)
+    m.wings(v3(1.05, 2.85, 1.28), v3(2.45, 2.85, 1.22), v3(2.45, 3.45, 1.22), v3(1.05, 3.45, 1.28), 0.20, plasma)
+
+    // 4. Twin long forward rail-accelerator prongs flanking the recessed plasma core.
+    m.hulls(v3(3.15, 3.4, 0.35), [
+        rib(-4.2, 1.15, 0.92, 0.68),
+        rib(-1.6, 1.32, 1.02, 0.72),
+        rib(1.4, 1.05, 0.82, 0.58),
+        rib(3.4, 0.62, 0.50, 0.36),
+        rib(4.35, 0.14, 0.16, 0.12),
+    ], 6, ivory)
+    m.hulls(v3(2.25, 4.0, 0.50), [
+        rib(-2.9, 0.52, 0.50, 0.40),
+        rib(0.6, 0.46, 0.44, 0.34),
+        rib(2.9, 0.26, 0.26, 0.20),
+    ], 4, cobalt)
+    // Luminous cyan accelerator rail conduits & bright muzzle tips.
+    m.wings(v3(1.86, 1.60, 1.08), v3(2.22, 1.60, 1.08), v3(2.22, 6.85, 0.88), v3(1.90, 6.85, 0.88), 0.24, plasma)
+    m.hulls(v3(2.14, 7.05, 0.72), [rib(-0.30, 0.24, 0.22, 0.20), rib(0.45, 0.07, 0.07, 0.07)], 4, core_glow)
+    for i in 0..3u64 {
+        let ry = 2.3 + i.to_f32() * 1.65
+        let w = 0.92 - i.to_f32() * 0.16
+        let z = 1.32 - i.to_f32() * 0.13
+        m.wings(v3(2.45, ry - 0.18, z), v3(2.45 + w, ry - 0.18, z - 0.08), v3(2.45 + w, ry + 0.18, z - 0.08), v3(2.45, ry + 0.18, z), 0.16, gold)
+    }
+
+    // 5. Wide forward-curving stealth delta-manta wings (three smoothly chained curved segments).
+    m.wings(v3(2.55, -5.2, 0.72), v3(6.9, -4.1, 0.56), v3(7.1, 2.7, 0.50), v3(3.15, 2.4, 0.72), 0.82, cobalt)
+    m.wings(v3(2.75, -4.4, 1.18), v3(6.8, -3.4, 0.98), v3(7.0, 2.2, 0.90), v3(3.25, 1.9, 1.16), 0.42, ivory)
+    m.wings(v3(6.7, -4.1, 0.58), v3(10.7, -1.7, 0.34), v3(10.9, 4.1, 0.28), v3(6.9, 2.7, 0.52), 0.68, cobalt)
+    m.wings(v3(6.7, -3.4, 0.98), v3(10.5, -1.2, 0.72), v3(10.7, 3.6, 0.66), v3(6.9, 2.2, 0.90), 0.36, ivory)
+    // Outer razor forward-swept stealth manta wingtip blades.
+    m.wings(v3(10.5, -1.7, 0.64), v3(13.3, 2.3, 0.16), v3(12.6, 6.2, 0.04), v3(10.6, 4.1, 0.56), 0.42, ivory)
+    m.wings(v3(10.4, -1.2, 0.74), v3(12.3, 1.6, 0.44), v3(11.8, 4.8, 0.34), v3(10.5, 3.5, 0.68), 0.22, cobalt)
+    // Gold wing trim bands & luminous cyan curved plasma conduits across the full wingspan.
+    m.wings(v3(3.4, -0.80, 1.26), v3(6.8, -0.10, 1.06), v3(6.9, 0.42, 1.06), v3(3.4, -0.28, 1.26), 0.12, gold)
+    m.wings(v3(6.8, -0.10, 1.06), v3(10.5, 1.60, 0.80), v3(10.6, 2.12, 0.80), v3(6.9, 0.42, 1.06), 0.12, gold)
+    m.wings(v3(10.6, 3.40, 0.56), v3(12.8, 5.10, 0.22), v3(12.6, 6.10, 0.14), v3(10.6, 4.00, 0.52), 0.12, gold)
+    m.wings(v3(3.3, 0.65, 1.28), v3(6.9, 1.15, 1.08), v3(6.95, 1.50, 1.08), v3(3.3, 1.00, 1.28), 0.14, plasma)
+    m.wings(v3(6.9, 1.15, 1.08), v3(10.6, 2.55, 0.82), v3(10.65, 2.90, 0.82), v3(6.95, 1.50, 1.08), 0.14, plasma)
+    m.wings(v3(10.6, 2.55, 0.82), v3(12.5, 4.55, 0.46), v3(12.35, 4.90, 0.44), v3(10.65, 2.90, 0.82), 0.12, plasma)
+
+    // 6. Glowing curved wing intake vents & sleek rear grav-ion drive exhausts.
+    m.hulls(v3(5.3, -1.6, 1.05), [rib(-1.6, 0.85, 0.45, 0.15), rib(0.2, 0.98, 0.52, 0.15), rib(1.3, 0.78, 0.38, 0.15)], 4, navy)
+    for i in 0..3u64 {
+        let vy = -2.1 + i.to_f32() * 0.62
+        m.wings(v3(4.68, vy, 1.54), v3(5.92, vy + 0.20, 1.48), v3(5.92, vy + 0.48, 1.48), v3(4.68, vy + 0.28, 1.54), 0.10, plasma)
+    }
+    m.hulls(v3(8.4, -0.3, 0.86), [rib(-1.3, 0.72, 0.38, 0.12), rib(0.3, 0.82, 0.42, 0.12), rib(1.2, 0.64, 0.30, 0.12)], 4, navy)
+    for i in 0..2u64 {
+        let vy = -0.75 + i.to_f32() * 0.68
+        m.wings(v3(7.90, vy, 1.28), v3(8.92, vy + 0.30, 1.20), v3(8.92, vy + 0.56, 1.20), v3(7.90, vy + 0.26, 1.28), 0.10, plasma)
+    }
+    m.hulls(v3(2.2, -6.5, 0.10), [rib(-0.35, 0.72, 0.64, 0.56), rib(0.65, 0.88, 0.76, 0.64)], 6, navy)
+    m.hulls(v3(2.2, -6.95, 0.10), [rib(-0.30, 0.42, 0.38, 0.34), rib(0.16, 0.64, 0.56, 0.48)], 6, plasma)
+    m.hulls(v3(5.1, -4.6, 0.45), [rib(-0.35, 0.56, 0.46, 0.38), rib(0.55, 0.68, 0.54, 0.44)], 6, navy)
+    m.hulls(v3(5.1, -5.05, 0.45), [rib(-0.28, 0.34, 0.28, 0.24), rib(0.14, 0.48, 0.40, 0.34)], 6, plasma)
+    m
+}
+
+/// Boss 6 (THE ARCHITECT): Floating post-biological Space SI Singularity Engine in dark obsidian,
+/// brushed platinum, and blazing crimson-violet / event-horizon white-violet energy conduits.
+priv fn architect() -> Model {
+    let m = Model.new()
+    let obsidian = Skin { ink: 0x181A28, grain: 0.18 }
+    let void_slate = Skin { ink: 0x262840, grain: 0.20 }
+    let platinum = Skin { ink: 0xB8C4E0, grain: 0.14 }
+    let crimson = Skin { ink: 0xFF2878, shine: 2.9, grain: 0.08 }
+    let horizon = Skin { ink: 0xF8E8FF, shine: 3.8, grain: 0.05 }
+    let violet = Skin { ink: 0xA838FF, shine: 2.3, grain: 0.08 }
+
+    // 1. Outer segmented octagonal-diamond geometric ring enclosing open space around the core.
+    // Rear crown segments + brushed platinum bevels + central crimson-violet keystone emitter.
+    m.wings(v3(0.45, -7.1, 1.35), v3(4.35, -5.2, 1.20), v3(3.45, -3.65, 1.05), v3(0.45, -5.05, 1.15), 1.35, obsidian)
+    m.wings(v3(0.65, -6.65, 1.54), v3(4.05, -4.95, 1.38), v3(3.75, -4.45, 1.36), v3(0.65, -6.10, 1.50), 0.18, platinum)
+    m.block(v3(0.0, -6.05, 1.18), v3(0.55, 0.78, 0.26), crimson)
+    m.block(v3(0.0, -6.05, 1.50), v3(0.22, 0.46, 0.10), horizon)
+
+    // Upper-side diagonal ring arcs + cantilevered geometric pod-mount nodes under mounted pods.
+    m.wings(v3(4.75, -4.75, 1.25), v3(7.05, -0.55, 1.25), v3(5.05, -0.45, 1.05), v3(3.65, -3.25, 1.05), 1.35, obsidian)
+    m.wings(v3(4.90, -4.45, 1.44), v3(6.85, -0.75, 1.44), v3(6.35, -0.70, 1.42), v3(4.55, -4.05, 1.42), 0.18, platinum)
+    m.wings(v3(3.45, -2.55, 1.15), v3(5.35, -2.55, 1.15), v3(5.35, -1.55, 1.15), v3(3.45, -1.55, 1.15), 0.85, void_slate)
+    m.wings(v3(3.55, -2.35, 1.34), v3(4.85, -2.35, 1.34), v3(4.85, -1.75, 1.34), v3(3.55, -1.75, 1.34), 0.16, platinum)
+
+    // Lower-side diagonal ring arcs + equatorial crimson/white energy capacitor bars.
+    m.wings(v3(5.05, 0.45, 1.05), v3(7.05, 0.55, 1.25), v3(4.75, 4.95, 1.25), v3(3.65, 3.45, 1.05), 1.35, obsidian)
+    m.wings(v3(6.35, 0.70, 1.42), v3(6.85, 0.75, 1.44), v3(4.90, 4.65, 1.44), v3(4.55, 4.25, 1.42), 0.18, platinum)
+    m.wings(v3(5.15, -0.38, 1.16), v3(6.95, -0.38, 1.16), v3(6.95, 0.38, 1.16), v3(5.15, 0.38, 1.16), 0.36, crimson)
+    m.wings(v3(5.30, -0.15, 1.34), v3(6.85, -0.15, 1.34), v3(6.85, 0.15, 1.34), v3(5.30, 0.15, 1.34), 0.14, horizon)
+
+    // Forward prow singularity calipers + focused event-horizon emitter lens.
+    m.wings(v3(3.45, 3.85, 1.08), v3(4.35, 5.35, 1.28), v3(1.15, 7.55, 1.02), v3(0.85, 5.65, 1.12), 1.25, obsidian)
+    m.wings(v3(3.85, 4.75, 1.44), v3(4.25, 5.25, 1.46), v3(1.22, 7.45, 1.20), v3(1.00, 6.85, 1.22), 0.18, platinum)
+    m.spun(v3(0.0, 6.05, 0.85), [(0.0, 0.85), (0.72, 0.35), (0.85, 0.0), (0.62, -0.45)], 4, crimson)
+    m.spun(v3(0.0, 6.05, 1.30), [(0.0, 0.55), (0.38, 0.15), (0.0, -0.25)], 4, horizon)
+    // Glowing diagonal segmentation seams in the outer geometric frame.
+    m.wings(v3(3.55, -4.65, 1.22), v3(4.65, -5.05, 1.22), v3(4.85, -4.75, 1.22), v3(3.75, -4.35, 1.22), 0.32, crimson)
+    m.wings(v3(3.75, 4.45, 1.22), v3(4.85, 4.85, 1.22), v3(4.65, 5.20, 1.22), v3(3.55, 4.80, 1.22), 0.32, crimson)
+
+    // 2. Crystalline inner polyhedral singularity reactor core + platinum gyroscopic brackets.
+    m.spun(v3(0.0, 0.0, -0.35), [(0.0, -0.55), (2.45, 0.10), (1.85, 0.45)], 8, obsidian)
+    m.spun(v3(0.0, 0.0, 0.70), [(0.0, 1.65), (1.65, 0.85), (2.30, 0.0), (1.65, -0.65), (0.0, -1.10)], 6, crimson)
+    m.spun(v3(0.0, 0.0, 1.25), [(0.0, 1.60), (0.98, 0.82), (1.30, 0.10), (0.75, -0.45)], 4, horizon)
+    for i in 0..4u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * 1.5707964 + 0.7853982)
+        m.plate(spoke(s, c, 2.05, -0.38, 1.92), spoke(s, c, 3.05, -0.22, 1.22), spoke(s, c, 3.05, 0.22, 1.22), spoke(s, c, 2.05, 0.38, 1.92), 0.30, platinum)
+        m.plate(spoke(s, c, 2.20, -0.20, 0.96), spoke(s, c, 4.95, -0.16, 0.96), spoke(s, c, 4.95, 0.16, 0.96), spoke(s, c, 2.20, 0.20, 0.96), 0.24, crimson)
+        m.plate(spoke(s, c, 2.25, -0.07, 1.12), spoke(s, c, 4.90, -0.06, 1.12), spoke(s, c, 4.90, 0.06, 1.12), spoke(s, c, 2.25, 0.07, 1.12), 0.10, horizon)
+    }
+    // Horizontal inner singularity tethers connecting core directly to equatorial ring capacitors.
+    m.wings(v3(2.15, -0.22, 1.02), v3(5.30, -0.22, 1.02), v3(5.30, 0.22, 1.02), v3(2.15, 0.22, 1.02), 0.24, crimson)
+    m.wings(v3(2.20, -0.08, 1.18), v3(5.25, -0.08, 1.18), v3(5.25, 0.08, 1.18), v3(2.20, 0.08, 1.18), 0.10, horizon)
+
+    // 3. Floating detached monolith wing pylons on left & right (separated by open vacuum gaps).
+    m.hulls(v3(9.65, 0.2, 0.25), [
+        rib(-4.8, 0.18, 0.20, 0.18),
+        rib(-3.0, 1.20, 1.18, 0.78),
+        rib(0.4, 1.38, 1.32, 0.85),
+        rib(3.4, 1.12, 1.08, 0.74),
+        rib(5.5, 0.16, 0.18, 0.16),
+    ], 4, obsidian)
+    m.hulls(v3(9.65, 0.4, 0.45), [rib(-2.4, 0.95, 1.05, 0.40), rib(2.2, 0.90, 1.00, 0.40)], 6, void_slate)
+    // Brushed platinum dorsal spine & inner crimson energy slit on each floating monolith.
+    m.wings(v3(9.45, -3.5, 1.68), v3(9.85, -3.5, 1.68), v3(9.85, 4.1, 1.56), v3(9.45, 4.1, 1.56), 0.18, platinum)
+    m.wings(v3(8.48, -3.0, 1.06), v3(8.78, -3.0, 1.06), v3(8.78, 3.8, 1.02), v3(8.48, 3.8, 1.02), 0.24, crimson)
+    // Detached outer floating razor winglet blade beyond a second vacuum gap.
+    m.wings(v3(11.75, -2.8, 0.86), v3(13.25, -0.6, 0.44), v3(13.10, 4.5, 0.24), v3(11.75, 3.3, 0.72), 0.72, obsidian)
+    m.wings(v3(12.60, -1.6, 0.96), v3(13.30, -0.5, 0.56), v3(13.15, 4.5, 0.36), v3(12.55, 3.8, 0.82), 0.18, platinum)
+    m.wings(v3(11.82, -2.3, 1.00), v3(12.14, -2.1, 0.96), v3(12.14, 3.5, 0.86), v3(11.82, 3.1, 0.90), 0.20, violet)
+    // Levitating corner diamond shards orbiting the outer diagonal facets.
+    m.hulls(v3(7.8, -5.6, 0.65), [rib(-1.05, 0.10, 0.10, 0.10), rib(0.0, 0.68, 0.62, 0.42), rib(1.05, 0.10, 0.10, 0.10)], 4, obsidian)
+    m.wings(v3(7.55, -5.85, 1.32), v3(8.05, -5.85, 1.32), v3(8.05, -5.35, 1.32), v3(7.55, -5.35, 1.32), 0.14, platinum)
+    m.hulls(v3(7.6, 5.7, 0.65), [rib(-1.05, 0.10, 0.10, 0.10), rib(0.0, 0.66, 0.60, 0.40), rib(1.05, 0.10, 0.10, 0.10)], 4, obsidian)
+    m.wings(v3(7.35, 5.45, 1.30), v3(7.85, 5.45, 1.30), v3(7.85, 5.95, 1.30), v3(7.35, 5.95, 1.30), 0.14, platinum)
+
+    // 4. Stark emissive energy conduits bridging every floating gap.
+    // Ring <-> Main Monolith Pylon (upper, center primary, and lower energy bridges anchored cleanly into ring walls).
+    m.wings(v3(5.65, -2.02, 1.02), v3(8.55, -2.02, 1.02), v3(8.55, -1.58, 1.02), v3(5.65, -1.58, 1.02), 0.24, crimson)
+    m.wings(v3(5.75, -1.88, 1.14), v3(8.50, -1.88, 1.14), v3(8.50, -1.72, 1.14), v3(5.75, -1.72, 1.14), 0.10, horizon)
+    m.wings(v3(6.75, -0.30, 1.12), v3(8.60, -0.30, 1.12), v3(8.60, 0.30, 1.12), v3(6.75, 0.30, 1.12), 0.30, crimson)
+    m.wings(v3(6.80, -0.11, 1.28), v3(8.55, -0.11, 1.28), v3(8.55, 0.11, 1.28), v3(6.80, 0.11, 1.28), 0.12, horizon)
+    m.wings(v3(5.65, 1.68, 1.02), v3(8.55, 1.68, 1.02), v3(8.55, 2.12, 1.02), v3(5.65, 2.12, 1.02), 0.24, crimson)
+    m.wings(v3(5.75, 1.82, 1.14), v3(8.50, 1.82, 1.14), v3(8.50, 1.98, 1.14), v3(5.75, 1.98, 1.14), 0.10, horizon)
+    // Main Monolith Pylon <-> Detached Outer Winglet Blade.
+    m.wings(v3(10.65, -1.08, 0.96), v3(11.95, -1.08, 0.92), v3(11.95, -0.72, 0.92), v3(10.65, -0.72, 0.96), 0.20, crimson)
+    m.wings(v3(10.70, -0.96, 1.08), v3(11.90, -0.96, 1.04), v3(11.90, -0.84, 1.04), v3(10.70, -0.84, 1.08), 0.09, horizon)
+    m.wings(v3(10.65, 1.52, 0.92), v3(11.95, 1.52, 0.88), v3(11.95, 1.88, 0.88), v3(10.65, 1.88, 0.92), 0.20, crimson)
+    m.wings(v3(10.70, 1.64, 1.04), v3(11.90, 1.64, 1.00), v3(11.90, 1.76, 1.00), v3(10.70, 1.76, 1.04), 0.09, horizon)
+    // Ring <-> Levitating Orbit Shards.
+    m.wings(v3(5.25, -4.45, 0.95), v3(7.45, -5.50, 0.92), v3(7.35, -5.25, 0.92), v3(5.15, -4.20, 0.95), 0.16, violet)
+    m.wings(v3(5.15, 4.30, 0.95), v3(7.25, 5.45, 0.92), v3(7.15, 5.70, 0.92), v3(5.05, 4.55, 0.95), 0.16, violet)
     m
 }
 
@@ -385,10 +666,64 @@ priv fn boss_shield() -> Model {
     m
 }
 
-/// What a pick-up looks like: a razor-cut neon prism gem.
-priv fn crystal() -> Model {
+/// Weapon Power-Up (mesh 12): Twin-Barrel Plasma Cannon Module with neon emerald core & prongs.
+priv fn drop_gun() -> Model {
     let m = Model.new()
-    m.spun(v3(0.0, 0.0, 0.0), [(0.0, 1.95), (1.8, 0.35), (1.8, -0.35), (0.0, -1.95)], 4, Skin { ink: 0xFFFFFF, shine: 0.28 })
+    let steel = Skin { ink: 0x263448, grain: 0.16 }
+    let trim = Skin { ink: 0xC8F0D8, grain: 0.12 }
+    let neon = Skin { ink: 0x58FF6C, shine: 2.9, grain: 0.06 }
+    let core = Skin { ink: 0xE2FFC8, shine: 3.6, grain: 0.04 }
+    // Armored weapon pod chassis + twin swept stabilizer fins.
+    m.hull(v3(0.0, 0.15, 0.0), [rib(-1.4, 0.55, 0.55, 0.45), rib(0.0, 1.05, 0.78, 0.65), rib(1.35, 0.72, 0.52, 0.45)], 6, steel)
+    m.wings(v3(0.75, -0.55, 0.0), v3(1.85, 0.45, 0.0), v3(1.65, 1.25, 0.0), v3(0.65, 0.95, 0.0), 0.24, trim)
+    // Twin forward glowing plasma rail barrels!
+    m.hulls(v3(0.92, -1.05, 0.18), [rib(-1.35, 0.14, 0.14, 0.14), rib(0.35, 0.28, 0.28, 0.24), rib(1.45, 0.24, 0.24, 0.22)], 4, trim)
+    m.hulls(v3(0.92, -2.42, 0.18), [rib(-0.28, 0.18, 0.18, 0.18), rib(0.14, 0.22, 0.22, 0.22)], 4, core)
+    // Central blazing green power-cell diamond.
+    m.spun(v3(0.0, 0.0, 0.25), [(0.0, -0.55), (0.85, 0.35), (0.0, 1.15)], 4, neon)
+    m.block(v3(0.0, -0.45, 0.85), v3(0.22, 0.92, 0.12), core)
+    m
+}
+
+/// Shield Power-Up (mesh 24): Faceted Hexagonal Aegis Crest with blazing cyan diamond core.
+priv fn drop_shield() -> Model {
+    let m = Model.new()
+    let rim = Skin { ink: 0x3664B8, grain: 0.16 }
+    let silver = Skin { ink: 0xD4EAFF, grain: 0.12 }
+    let cyan = Skin { ink: 0x2AE8FF, shine: 3.1, grain: 0.06 }
+    let core = Skin { ink: 0xE8FFFF, shine: 3.8, grain: 0.04 }
+    // Beveled hexagonal Aegis shield plate.
+    m.spun(v3(0.0, 0.0, -0.15), [(0.0, -0.55), (1.92, -0.15), (1.92, 0.22), (1.42, 0.62), (0.0, 0.68)], 6, rim)
+    // 6 raised metallic crest ribs framing the inner energy core.
+    for i in 0..6u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * 1.0471976 + 0.5235988)
+        m.plate(spoke(s, c, 0.92, -0.22, 0.65), spoke(s, c, 1.98, -0.26, 0.18), spoke(s, c, 1.98, 0.26, 0.18), spoke(s, c, 0.92, 0.22, 0.65), 0.24, silver)
+    }
+    // Blazing cyan Aegis prism heart (front & back).
+    m.spun(v3(0.0, 0.0, 0.0), [(0.0, -1.15), (1.05, 0.0), (0.0, 1.38)], 4, cyan)
+    m.spun(v3(0.0, 0.0, 0.28), [(0.0, 0.0), (0.58, 0.65), (0.0, 1.48)], 4, core)
+    m
+}
+
+/// Smart Bomb Power-Up (mesh 25): Finned Nova Fusion Warhead with molten amber core rings.
+priv fn drop_bomb() -> Model {
+    let m = Model.new()
+    let dark = Skin { ink: 0x242838, grain: 0.20 }
+    let gold = Skin { ink: 0xF5B832, grain: 0.14 }
+    let nova = Skin { ink: 0xFF7B20, shine: 3.0, grain: 0.08 }
+    let core = Skin { ink: 0xFFF4B8, shine: 3.8, grain: 0.04 }
+    // Tapered cylindrical Nova warhead canister.
+    m.hull(v3(0.0, 0.0, 0.0), [
+        rib(-2.05, 0.18, 0.18, 0.18), rib(-1.25, 0.88, 0.88, 0.88),
+        rib(0.65, 0.96, 0.96, 0.96), rib(1.55, 0.62, 0.62, 0.62), rib(2.05, 0.44, 0.44, 0.44),
+    ], 8, dark)
+    // Glowing molten fusion energy bands around the warhead belly + bright nose detonator.
+    m.hull(v3(0.0, -0.35, 0.0), [rib(-0.48, 1.04, 1.04, 1.04), rib(0.48, 1.04, 1.04, 1.04)], 8, nova)
+    m.hull(v3(0.0, -0.35, 0.0), [rib(-0.18, 1.12, 1.12, 1.12), rib(0.18, 1.12, 1.12, 1.12)], 8, core)
+    m.hull(v3(0.0, -1.85, 0.0), [rib(-0.32, 0.10, 0.10, 0.10), rib(0.32, 0.46, 0.46, 0.46)], 8, gold)
+    // 4 cruciform armored tail fins!
+    m.wings(v3(0.58, 0.75, 0.0), v3(1.78, 1.35, 0.0), v3(1.72, 2.08, 0.0), v3(0.45, 1.92, 0.0), 0.18, gold)
+    m.block(v3(0.0, 1.45, 0.0), v3(0.16, 0.62, 1.55), gold)
     m
 }
 
@@ -406,8 +741,8 @@ priv fn title() -> Model {
     for row in 0..LETTERS.len() {
         let line: [u8] = LETTERS[row]
         let from: u64 = 0
-        for col in 0..=line.len {
-            if col < line.len && line[col] == '#' { continue }
+        for col in 0..=line.len() {
+            if col < line.len() && line[col] == '#' { continue }
             if col > from {
                 let half = (col - from).to_f32() * 0.5
                 let inks: [u32; 5] = [0xFFF0B0, 0xFFD868, 0xF8B030, 0xE88420, 0xD05A20]

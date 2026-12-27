@@ -9,7 +9,7 @@ Run the following commands in the directory containing [package.blood](../packag
 - **Git** for fetching the dependencies pinned in [package.lock](../package.lock).
 - **Clang** with C23 `#embed` and `-std=c23` support, system development headers, SDL3 and OpenGL development files. The [manifest](../package.blood) links SDL3, GL and libm into one executable, including for terminal play.
 - **OpenGL 4.5 Core** for the window and offscreen benchmark. A real terminal is sufficient to play with `--terminal`.
-- **PipeWire** with `pw-cat` for audio. The game can run silently.
+- **SDL3 audio** for playback in the isolated mixer child (with **PipeWire** `pw-cat` fallback on Linux; the game also runs silently).
 
 On Arch Linux, use the following command to install the build and rendering packages.
 
@@ -43,7 +43,7 @@ blood build starfall.main --release -o ./starfall
 
 The first fetch uses the network. With dependencies already cached, `blood pkg fetch --offline` checks local availability. See [testing](testing.md) for the release suite and GPU checks.
 
-The compiler reads the Blood sources and builds [three C files](../gpu/). The C preprocessor embeds [the shaders](../gpu/shaders/) at build time. You can run the resulting executable outside the repository. Rebuild whenever the Blood, native code or shaders change.
+The compiler reads the Blood sources and builds [four C files](../gpu/) (`video.c`, `window.c`, `hud.c`, `audio.c`). The C preprocessor embeds [the shaders](../gpu/shaders/) at build time. You can run the resulting executable outside the repository. Rebuild whenever the Blood, native code or shaders change.
 
 ## Optional desktop installation
 
@@ -65,5 +65,5 @@ The desktop session must have `$HOME/.local/bin` on its PATH. The optional **Pla
 | Unknown `#embed` directive | Check `clang --version`. Select a compiler that supports C23 embedding with `BLOOD_CC=/path/to/clang`. |
 | SDL3 header or link error | Check `pkg-config --modversion sdl3` and the OpenGL development package. |
 | Black window or context error | Use `STARFALL_STATS=1 ./starfall --windowed` to inspect the driver or try the [software renderer](testing.md#offscreen-rendering). |
-| No audio | Check `command -v pw-cat` and the PipeWire session. Press **M** to cycle audio modes. |
+| No audio | Check SDL3 audio device availability or test fallback with `STARFALL_AUDIO=pw-cat ./starfall --windowed` (verify `command -v pw-cat`). Press **M** to cycle audio modes. |
 | Terminal says it needs a TTY | Run the executable directly in an interactive terminal with both input and output attached. |

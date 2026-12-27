@@ -69,7 +69,7 @@ pub fn main() -> u8 {
 /// Prints a line, and returns the exit code that goes with it.
 priv fn print_line(text: str) -> u8 needs { std.sys.Stdio } {
     let line = "$text\n"
-    try { std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())?; 0 } catch { _ => 1 }
+    try { std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())?; 0 } catch { std.sys.IoError => 1 }
 }
 
 /// Moves the game on by exactly one step, draws it, and reads keys until the frame is due. Frames go

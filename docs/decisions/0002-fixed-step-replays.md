@@ -16,8 +16,9 @@ The window interpolates between steps for display. Gameplay and cosmetic
 effects draw from separate seeded random streams.
 
 `Recorder` records changes in steering, bombs, resizes and upgrade choices
-just before they reach the world. The `SFR3` header carries the seed, initial
-dimensions, step count and optional difficulty. Event delays count world
+just before they reach the world. The [campaign update](0006-campaign-overdrive-direction.md)
+replaced `SFR3` with `SFR4`. Its header carries the seed, initial dimensions,
+step count, optional difficulty and starting Act. Event delays count world
 steps. `Playback.advance` applies all events due at a step in order, including
 events after the final movement.
 

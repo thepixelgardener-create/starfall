@@ -32,6 +32,8 @@ jobs:
           blood check
           desktop-file-validate packaging/linux/Starfall.desktop
       - name: Run release tests
+        env:
+          SDL_AUDIO_DRIVER: dummy
         run: blood test --release
       - name: Build Starfall
         run: |

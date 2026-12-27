@@ -204,21 +204,62 @@ priv fn draw_spark(mut s: Screen, spark: Spark) {
     s.put(cell_of(spark.x), cell_of(spark.y), char, ink)
 }
 
-priv fn draw_world(mut s: Screen, w: World) {
+/// Draws steady corridor guide brackets along a boss curtain's safe lane in playfield coordinates.
+priv fn draw_lane_classic(mut s: Screen, w: World) {
+    if w.lane_left > 0 {
+        let left = w.lane - 4
+        let right = w.lane + 4
+        let ink: u32 = 0x5DFFBF
+        let gy = if w.parts.is_empty() { w.height - 1 } else { std.num.max(w.height - 2, 0) }
+        for y in 0..gy {
+            if y % 2 == 0 {
+                if left >= 0 && left < w.width { s.put(left, y, '|', ink) }
+                if right >= 0 && right < w.width { s.put(right, y, '|', ink) }
+            }
+        }
+        if gy > 0 {
+            let gx = std.num.clamp(w.lane - 2, 0, std.num.max(w.width - 5, 0))
+            s.write(gx, gy, "^GAP^", ink)
+        }
+    }
+}
+
+/// Both terminal looks mark the same tracking, locked and firing columns.
+priv fn draw_beams(mut s: Screen, w: World, left: f32, top: f32, zoom: f32) {
+    if w.beam_x1 >= 0 && (w.charge > 0 || w.special_left > 0) {
+        let firing = w.charge == 0
+        let locked = w.charge <= 22
+        let ch: u8 = if firing { '|' } else if locked { '!' } else { ':' }
+        let ink: u32 = if firing { WHITE } else if locked { RED } else { GOLD }
+        for bx in [w.beam_x1, w.beam_x2] {
+            if bx < 0 { continue }
+            let col = (left + (cell_of(bx).to_f32() + 0.5) * zoom).to_i64()
+            let first = (top + 6.0 * zoom).to_i64()
+            let last = (top + w.height.to_f32() * zoom).to_i64()
+            for y in first..last {
+                if firing || y % 2 == 0 { s.put(col, y, ch, ink) }
+            }
+        }
+    }
+}
+
+priv fn draw_world(mut s: Screen, w: World, reduced_motion: bool) {
     if is_surface(w.sector) {
         draw_nebula(mut s, w)
         draw_canyon(mut s, w)
     } else {
-        draw_sky(mut s, w)
+        draw_sky(mut s, w, reduced_motion)
     }
+    draw_lane_classic(mut s, w)
+    draw_beams(mut s, w, 0.0, 0.0, 1.0)
     for d in w.drops {
-        let (letter, ink) = match d.kind { .Gun => ("G", GREEN), .Shield => ("S", BLUE), .Bomb => ("B", GOLD) }
+        let (glyph, ink) = match d.kind { .Gun => ("^", GREEN), .Shield => ("+", ICE), .Bomb => ("*", GOLD) }
         let x = cell_of(d.x)
         let y = cell_of(d.y)
         let open = w.step / 8 % 2 == 0
-        s.put(x, y, if open { '(' } else { '[' }, ink)
-        s.write(x + 1, y, letter, WHITE)
-        s.put(x + 2, y, if open { ')' } else { ']' }, ink)
+        s.put(x, y, if open { '<' } else { '[' }, ink)
+        s.write(x + 1, y, glyph, WHITE)
+        s.put(x + 2, y, if open { '>' } else { ']' }, ink)
     }
     for f in w.foes { draw_foe(mut s, f, w) }
     for shot in w.shots {
@@ -228,10 +269,27 @@ priv fn draw_world(mut s: Screen, w: World) {
     }
     for spark in w.sparks { draw_spark(mut s, spark) }
     draw_ship(mut s, w)
+    let fac_ink: u32 = match level_faction(w.sector) {
+        .Machines => GOLD
+        .SpaceAliens => GREEN
+        .Tau => ICE
+        .SpaceSI => 0xFF66E0
+    }
     for shot in w.foe_shots {
         let hot = (w.step / 5) % 2 == 0
-        s.put(cell_of(shot.x - shot.dx * 4), cell_of(shot.y - shot.dy * 4), '.', 0x9A3A50)
-        s.put(cell_of(shot.x), cell_of(shot.y), if hot { 'O' } else { 'o' }, if hot { 0xFFD0D8 } else { RED })
+        if shot.kind == 1 {
+            s.put(cell_of(shot.x - shot.dx * 3), cell_of(shot.y - shot.dy * 3), ':', fac_ink)
+            s.put(cell_of(shot.x), cell_of(shot.y), if hot { '!' } else { '|' }, if hot { WHITE } else { fac_ink })
+        } else if shot.kind == 2 {
+            s.put(cell_of(shot.x - shot.dx * 4), cell_of(shot.y - shot.dy * 4), '.', fac_ink)
+            s.put(cell_of(shot.x), cell_of(shot.y), if hot { '@' } else { '*' }, if hot { WHITE } else { fac_ink })
+        } else if shot.kind == 3 {
+            s.put(cell_of(shot.x - shot.dx * 3), cell_of(shot.y - shot.dy * 3), ':', GOLD)
+            s.put(cell_of(shot.x), cell_of(shot.y), if hot { 'V' } else { 'v' }, if hot { WHITE } else { RED })
+        } else {
+            s.put(cell_of(shot.x - shot.dx * 4), cell_of(shot.y - shot.dy * 4), '.', 0x9A3A50)
+            s.put(cell_of(shot.x), cell_of(shot.y), if hot { 'O' } else { 'o' }, if hot { 0xFFD0D8 } else { RED })
+        }
     }
     for p in w.prizes {
         s.write(cell_of(p.x), cell_of(p.y), "+${p.points}", dim(GOLD, 100 - p.age.to_i64() * 3 / 2))
@@ -268,12 +326,18 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
     let blink = g.clock / 30 % 2 == 0
     // For a moment after M, what can be heard.
     if g.clock < g.mix_until {
-        s.message(big, if g.phase == .Title { 4 } else { 3 }, "MUSIC ${g.music_volume}  FX ${g.effects_volume}", ICE)
+        let row: i64 = match g.phase { .Title => 4, .Over => -2, _ => 3 }
+        s.message(big, row, "MUSIC ${g.music_volume}  FX ${g.effects_volume}", ICE)
     }
     if g.clock < g.sound_until {
         let state = match g.sound { .All => "SOUND: ALL", .Effects => "SOUND: EFFECTS ONLY", .Silent => "SOUND: OFF" }
         let lines = if big { BIG_ROWS + 1 } else { 1 }
         s.message(big, s.height * 2 / 5 / lines, state, ICE)
+    }
+    if g.clock < g.motion_until {
+        let state = if g.reduced_motion { "MOTION: REDUCED" } else { "MOTION: FULL" }
+        let lines = if big { BIG_ROWS + 1 } else { 1 }
+        s.message(big, s.height * 2 / 5 / lines - 1, state, if g.reduced_motion { GOLD } else { ICE })
     }
     match g.phase {
         .Title => {
@@ -283,26 +347,32 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
                 return
             }
             if g.classic { draw_logo(mut s, s.height / 2 - 9) }
-            s.message(big, -2, "steer: arrows, WASD or mouse", TEXT)
-            s.message(big, -1, "bomb: space or click   pause: P", TEXT)
-            s.message(big, 0, "your gun fires by itself", TEXT)
+            let fac = faction_from_id(g.start_faction)
+            let act_range = "${fac.start_level()}-${fac.start_level() + 24}"
+            s.message(big, -3, "100 LEVELS // 4 FACTIONS // GRAZE -> OVERDRIVE", GOLD)
+            s.message(big, -2, "campaign [C]: ACT ${fac.act_roman()} ${fac.name()} (LV $act_range)", ICE)
+            s.message(big, -1, "steer: WASD/arrows/mouse   bomb: space   pause: P", TEXT)
+            s.message(big, 0, "graze bullets on your wings to ignite OVERDRIVE", GREEN)
             s.difficulty(big, 1, g.difficulty)
-            s.message(big, 2, "catch  (G) gun  (S) shield  (B) bomb", GREEN)
-            s.message(big, 3, if g.classic { "M: sound   V: rendered look" } else { "M: sound   V: plain look" }, FAINT)
+            s.message(big, 2, "catch  <^> gun  <+> shield  <*> bomb", GREEN)
+            s.message(big, 3, if g.classic { "M: sound   R: motion   V: rendered look" } else { "M: sound   R: motion   V: plain look" }, FAINT)
             s.message(big, 5, "[ press SPACE to launch ]", if blink { ICE } else { FAINT })
             if g.classic { s.message(big, 7, g.profile.next_goal(g.clock / (6 * STEPS_PER_SECOND)), FAINT) }
         }
         .Paused => {
-            s.message(big, -1, "= PAUSED =", GOLD)
-            s.message(big, 0, "1 2 music    3 4 effects", FAINT)
+            s.message(big, -2, "= PAUSED =", GOLD)
+            s.message(big, -1, "1 2 music    3 4 effects", FAINT)
+            s.message(big, 0, if g.reduced_motion { "R: reduced motion [ON]" } else { "R: reduced motion [OFF]" }, if g.reduced_motion { GOLD } else { FAINT })
             s.message(big, 1, "P to go on, T for the title, Q to quit", TEXT)
         }
         .Over => {
-            s.message(big, -3, "=== GAME OVER ===", RED)
+            s.message(big, -3, if w.campaign_won { "=== 100/100 CAMPAIGN VICTORY ===" } else { "=== GAME OVER ===" }, if w.campaign_won { GOLD } else { RED })
             s.message(big, -1, if g.new_best { "score ${w.score}   a new best!" } else { "score ${w.score}   best ${g.best}" }, if g.new_best { GOLD } else { TEXT })
-            s.message(big, 0, "sector ${w.sector}   bosses ${w.bosses_beaten}   best chain ${w.max_combo}", TEXT)
+            s.message(big, 0, "level ${w.sector}/100 (${level_faction(w.sector).short_name()})  grazes ${w.grazes}  bosses ${w.bosses_beaten}", TEXT)
             if g.fresh != 0 { s.message(big, 1, medal_line(g.fresh), GOLD) }
-            s.message(big, 2, "[ SPACE to fly again, T for the title, Q to quit ]", if blink { ICE } else { FAINT })
+            let retry = faction_from_id(g.start_faction)
+            s.message(big, 2, "retry [C]: ACT ${retry.act_roman()} ${retry.name()}", ICE)
+            s.message(big, 3, "[ SPACE to fly again, T title, Q quit ]", if blink { ICE } else { FAINT })
             s.difficulty(big, 4, g.difficulty)
         }
         .Playing => {
@@ -321,7 +391,42 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
                 s.message(big, 3, "PRESS 1/2/3 OR ARROWS + SPACE TO INSTALL", if g.hangar_ready() { WHITE } else { FAINT })
                 return
             }
-            if w.notice_left > 0 && (w.notice_left > 20 || w.notice_left % 6 < 3) {
+            // Live Overdrive & Graze readout (right side) + Chain readout (left side).
+            let oy: i64 = if big { BIG_ROWS + 1 } else if g.classic || s.width >= 120 { 2 } else { 3 }
+            if w.overdrive_left > 0 {
+                let fill = (w.overdrive_left * 8 + OVERDRIVE_STEPS - 1) / OVERDRIVE_STEPS
+                let tag = "* OVERDRIVE x${w.multiplier()} [${bar(fill.to_i64(), 8)}] *"
+                let ox = std.num.max(s.width - tag.len().to_i64() - 1, 1)
+                s.clear_box(ox - 1, oy, tag.len().to_i64() + 2, 1)
+                s.write(ox, oy, tag, GOLD)
+            } else if w.overdrive > 0 || w.grazes > 0 {
+                let fill = (w.overdrive * 8) / 100
+                let tag = "DRIVE [${bar(fill.to_i64(), 8)}] GRZ ${w.grazes}"
+                let ox = std.num.max(s.width - tag.len().to_i64() - 1, 1)
+                s.clear_box(ox - 1, oy, tag.len().to_i64() + 2, 1)
+                s.write(ox, oy, tag, if w.overdrive >= 75 { GOLD } else { ICE })
+            }
+            // Live chain multiplier readout matching the OpenGL window's chain meter.
+            if w.combo >= 2 {
+                let mult = w.multiplier()
+                let fill = (w.combo_left * 6 + COMBO_STEPS - 1) / COMBO_STEPS
+                let tag = "CHAIN ${w.combo} x$mult [${bar(fill.to_i64(), 6)}]"
+                let col: u32 = if mult >= 4 { RED } else if mult == 3 { GOLD } else if mult == 2 { ICE } else { TEXT }
+                let cy: i64 = if big { BIG_ROWS + 1 } else if g.classic || s.width >= 120 { 2 } else { 3 }
+                let cx: i64 = if g.classic { 1 } else { g.frame.left.to_i64() + 1 }
+                s.clear_box(cx - 1, cy, tag.len().to_i64() + 2, 1)
+                s.write(cx, cy, tag, col)
+            }
+            let boss_banner = w.boss_called && w.boss_alarm > 0 && w.victory == 0
+            if boss_banner {
+                let pulse = g.reduced_motion || (g.clock / 10 % 2 == 0)
+                let hdr = if s.width >= 54 { "=== WARNING // APPROACHING HUGE BATTLESHIP ===" } else { "== WARNING: HUGE BATTLESHIP ==" }
+                let name = if w.notice.starts_with("!") { w.notice.clone() } else { "!! ${level_boss_name(w.sector)} !!" }
+                s.message(big, -2, hdr, if pulse { GOLD } else { RED })
+                s.message(big, -1, name, if pulse { RED } else { WHITE })
+            }
+            let show_notice = w.notice_left > 0 && !(boss_banner && w.notice.starts_with("!"))
+            if show_notice && (g.reduced_motion || w.notice_left > 20 || w.notice_left % 6 < 3) {
                 let lines = if big { BIG_ROWS + 1 } else { 1 }
                 s.message(big, -(s.height / 6 / lines), w.notice, if w.notice.starts_with("!") { RED } else if w.notice.starts_with("*") { GREEN } else { GOLD })
             }
@@ -333,8 +438,17 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
                     s.clear_box(left - 2, 0, 83, BIG_ROWS)
                     s.write_big(left, 0, "BOSS", RED)
                     s.big_bar(left + 18, 0, (f.hp * 60 + f.full - 1) / f.full, 60, 1, RED)
+                    if f.armor_full > 0 && f.armor > 0 {
+                        s.center(BIG_ROWS, "ARMOR [${bar((f.armor * 24 + f.armor_full - 1) / f.armor_full, 24)}]", GOLD)
+                    }
                 } else {
-                    s.center(if g.classic || s.width >= 120 { 0 } else { 1 }, "BOSS [${bar((f.hp * 30 + f.full - 1) / f.full, 30)}]", RED)
+                    let boss_row: i64 = if g.classic || s.width >= 120 { 0 } else { 1 }
+                    s.center(boss_row, "BOSS [${bar((f.hp * 30 + f.full - 1) / f.full, 30)}]", if w.boss_expose > 0 { GOLD } else { RED })
+                    if w.boss_expose > 0 {
+                        s.center(boss_row + 1, "* CORE EXPOSED 2X DMG *", GOLD)
+                    } else if f.armor_full > 0 && f.armor > 0 {
+                        s.center(boss_row + 1, "ARMOR [${bar((f.armor * 20 + f.armor_full - 1) / f.armor_full, 20)}]", GOLD)
+                    }
                 }
                 // Below the ship, where it hides neither the boss nor the gauges.
                 draw_parts_status(mut s, w, s.height - (if big { BIG_ROWS + 1 } else if g.classic { 1 } else { 2 }))
@@ -419,8 +533,9 @@ priv fn draw_big_gauges(mut s: Screen, g: Game, left: i64, width: i64, low: i64)
     s.write_big(x, 0, padded(w.score), WHITE)
     let x = s.big_label(x + 28, 0, "BEST", 24)
     s.write_big(x, 0, padded(std.num.max(g.best, w.score)), TEXT)
-    let done = (std.num.min(w.sector_step, SECTOR_STEPS) * 24 / SECTOR_STEPS).to_i64()
-    let label = "SECTOR ${w.sector}"
+    let steps_total = level_steps(w.sector)
+    let done = (std.num.min(w.sector_step, steps_total) * 24 / steps_total).to_i64()
+    let label = "LV ${w.sector}/100"
     let x = s.big_label(left + width - label.len().to_i64() * BIG_COLS - 27, 0, label, 24)
     s.big_bar(x, 0, done, 24, 1, GOLD)
 
@@ -442,10 +557,13 @@ priv fn draw_big_gauges(mut s: Screen, g: Game, left: i64, width: i64, low: i64)
 priv fn draw_gauges(mut s: Screen, g: Game, left: i64, width: i64, top: i64, low: i64) {
     let w: view World = g.world
     let x = gauge(mut s, left, top, "SCORE", padded(w.score), WHITE)
-    let _ = gauge(mut s, x, top, "BEST", padded(std.num.max(g.best, w.score)), TEXT)
-    let done = (std.num.min(w.sector_step, SECTOR_STEPS) * 12 / SECTOR_STEPS).to_i64()
+    let after_best = gauge(mut s, x, top, "BEST", padded(std.num.max(g.best, w.score)), TEXT)
+    let steps_total = level_steps(w.sector)
+    let done = (std.num.min(w.sector_step, steps_total) * 12 / steps_total).to_i64()
     let progress = "[${bar(done, 12)}]"
-    let label = "SECTOR ${w.sector}"
+    let level = "LV ${w.sector}/100"
+    let label = "$level ${level_faction(w.sector).short_name()}"
+    if left + width - progress.len().to_i64() - label.len().to_i64() - 1 < after_best { label = level }
     let _ = gauge(mut s, left + width - progress.len().to_i64() - label.len().to_i64() - 1, top, label, progress, GOLD)
 
     let x = gauge(mut s, left, low, "SHIPS", repeat("A ", w.lives), ICE)
@@ -487,8 +605,26 @@ priv fn Stage.draw_rendered(mut s: Stage, g: Game, cols: i64, rows: i64) needs {
     let w: view World = g.world
     let f = g.frame
     let big = is_big(cols, rows)
+    s.scene.reduced_motion = g.reduced_motion
     s.scene.draw(w, cols, rows, f, g.phase == .Title && !g.attract, g.clock)
     s.text.reset(cols, rows, 0)
+    if g.phase == .Playing { draw_beams(mut s.text, w, f.left, f.top, f.zoom) }
+    // Steady curtain safe-lane corridor markers over the rendered scene.
+    if w.lane_left > 0 && g.phase == .Playing {
+        let ink: u32 = 0x5DFFBF
+        let lx = (f.left + (w.lane - 4).to_f32() * f.zoom).to_i64()
+        let rx = (f.left + (w.lane + 4).to_f32() * f.zoom).to_i64()
+        let top_y = f.top.to_i64()
+        let bot_y = std.num.min((f.top + f.height.to_f32() * f.zoom).to_i64() - 1, rows - (if big { BIG_ROWS + 2 } else { 3 }))
+        let y = top_y
+        while y < bot_y {
+            s.text.put(lx, y, '|', ink)
+            s.text.put(rx, y, '|', ink)
+            y += 2
+        }
+        let gx = (f.left + w.lane.to_f32() * f.zoom).to_i64() - 2
+        s.text.write(gx, bot_y, "^GAP^", ink)
+    }
     for p in w.prizes {
         let x = f.left + p.x.to_f32() / CELL.to_f32() * f.zoom
         let y = f.top + p.y.to_f32() / CELL.to_f32() * f.zoom
@@ -496,16 +632,10 @@ priv fn Stage.draw_rendered(mut s: Stage, g: Game, cols: i64, rows: i64) needs {
         if big { s.text.write_big(x.to_i64(), y.to_i64(), "+${p.points}", ink) } else { s.text.write(x.to_i64(), y.to_i64(), "+${p.points}", ink) }
     }
     for d in w.drops {
-        let letter = match d.kind { .Gun => "G", .Shield => "S", .Bomb => "B" }
-        let x = (f.left + (d.x.to_f32() / CELL.to_f32() + 1.5) * f.zoom).to_i64()
-        let y = (f.top + (d.y.to_f32() / CELL.to_f32() + 0.5) * f.zoom).to_i64()
-        if big {
-            s.text.clear_box(x - 2, y - 1, 5, BIG_ROWS)
-            s.text.write_big(x - 1, y - 1, letter, WHITE)
-        } else {
-            for i in -1..=1i64 { s.text.put(x + i, y, ' ', NIGHT) }
-            s.text.write(x, y, letter, WHITE)
-        }
+        let (tag, ink) = match d.kind { .Gun => ("GUN", GREEN), .Shield => ("SHLD", ICE), .Bomb => ("BOMB", GOLD) }
+        let x = (f.left + (d.x.to_f32() / CELL.to_f32() + 1.5) * f.zoom).to_i64() - tag.len().to_i64() / 2
+        let y = (f.top + (d.y.to_f32() / CELL.to_f32() + 2.0) * f.zoom).to_i64()
+        s.text.write(x, y, tag, ink)
     }
     draw_messages(mut s.text, g, big)
     let (left, width) = (f.left.to_i64() + 1, (f.width.to_f32() * f.zoom).to_i64() - 2)
@@ -520,11 +650,11 @@ priv fn draw_plain(mut s: Screen, mut field: Screen, g: Game, cols: i64, rows: i
     let w: view World = g.world
     s.reset(cols, rows)
     field.reset(width, height)
-    draw_world(mut field, w)
+    draw_world(mut field, w, g.reduced_motion)
     draw_messages(mut field, g, false)
-    // A jolt shifts the picture a cell to the side.
-    let jolt: i64 = if w.shake % 4 >= 2 { 1 } else { 0 }
-    let white = w.flash > 9
+    // A jolt shifts the picture a cell to the side (suppressed under reduced motion).
+    let jolt: i64 = if g.reduced_motion { 0 } else if w.shake % 4 >= 2 { 1 } else { 0 }
+    let white = !g.reduced_motion && w.flash > 9
     for y in 0..height {
         for x in 0..width - jolt {
             let at = (y * width + x).to_u64()
@@ -532,7 +662,7 @@ priv fn draw_plain(mut s: Screen, mut field: Screen, g: Game, cols: i64, rows: i
         }
     }
 
-    let edge = if w.flash > 0 { WHITE } else if w.shake > 0 { RED } else { BORDER }
+    let edge = if g.reduced_motion { BORDER } else if w.flash > 0 { WHITE } else if w.shake > 0 { RED } else { BORDER }
     let rule = "+${repeat("-", width.to_u64())}+"
     s.write(left - 1, top - 1, rule, edge)
     s.write(left - 1, top + height, rule, edge)

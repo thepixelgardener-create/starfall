@@ -4,7 +4,7 @@ Package {
     entry: "starfall.main"
     // SDL3/OpenGL host, terminal services and Linux audio child process.
     ffi: Ffi { symbols: ["socketpair", "setsockopt", "send", "recv", "open", "close", "dup2", "fork", "getpid", "getppid", "prctl", "execlp", "_exit", "kill", "waitpid", "sf_*"]
-        linux: Link { c_sources: ["gpu/video.c", "gpu/window.c", "gpu/hud.c"], c_flags: ["-std=c23"], libs: ["SDL3", "GL", "m"] }
+        linux: Link { c_sources: ["gpu/video.c", "gpu/window.c", "gpu/hud.c", "gpu/audio.c"], c_flags: ["-std=c23"], libs: ["SDL3", "GL", "m"] }
     }
     deps: [
         Dep { name: "audio", source: .Blood, caps: [.Fs] }

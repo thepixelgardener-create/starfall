@@ -34,7 +34,7 @@ static const char quad[] = "#version 450 core\n"
 
 enum { SKY, MESH, FX, CELLS, BLUR, FINISH, PROGRAMS };
 enum { IMAGE, GLOW, HALO, GRID, GRAIN, LETTERS, STROKES, WARP, TEXTURES };
-enum { MODELS = 20 };
+enum { MODELS = 26 };
 enum { MAX_INSTANCES = 1024, MAX_PARTICLES = 8192, MAX_LAMPS = 64 };
 enum { WARP_W = 64, WARP_H = 36 };
 
@@ -52,6 +52,8 @@ static Instance *inst_map;
 static Particle *fx_map;
 static float *lamp_map;
 static GLsync ring_fence[RING_SLOTS];
+static GLuint gpu_query[RING_SLOTS];
+static bool gpu_query_armed[RING_SLOTS];
 static int ring_slot;
 
 static int sw, sh, bw, bh, cols, rows;
@@ -224,12 +226,12 @@ static void warp_push(float u, float v, float radius_u, float power) {
 }
 
 static void warp_step(const FrameData *s, const Particle *fx, size_t count) {
-    if (s->phase != 1) {
+    if (s->phase != 1 || s->reduced_motion) {
         if (warp_active)
             warp_reset();
         warp_last_phase = s->phase;
         warp_last_step = s->step;
-        warp_last_flash = 0.f;
+        warp_last_flash = s->flash;
         return;
     }
     int dstep = (warp_last_phase == 1 && s->step >= warp_last_step) ? SDL_min(s->step - warp_last_step, 4) : 1;
@@ -330,9 +332,11 @@ bool renderer_open(void) {
 
     inst_map = (Instance *)ring_create(&inst_ssbo, (size_t)RING_SLOTS * MAX_INSTANCES * sizeof(Instance));
     fx_map = (Particle *)ring_create(&fx_ssbo, (size_t)RING_SLOTS * MAX_PARTICLES * sizeof(Particle));
-    lamp_map = (float *)ring_create(&lamp_ssbo, (size_t)RING_SLOTS * MAX_LAMPS * 4 * sizeof(float));
+    lamp_map = (float *)ring_create(&lamp_ssbo, (size_t)RING_SLOTS * MAX_LAMPS * 8 * sizeof(float));
     if (!inst_map || !fx_map || !lamp_map)
         return false;
+    glGenQueries(RING_SLOTS, gpu_query);
+    memset(gpu_query_armed, 0, sizeof gpu_query_armed);
 
     static uint8_t noise[256 * 256 * 3];
     uint32_t n = 544117;
@@ -365,7 +369,10 @@ void renderer_close(void) {
             glDeleteSync(ring_fence[i]);
             ring_fence[i] = NULL;
         }
+        gpu_query_armed[i] = false;
     }
+    glDeleteQueries(RING_SLOTS, gpu_query);
+    memset(gpu_query, 0, sizeof gpu_query);
     ring_slot = 0;
     warp_active = false;
     warp_last_step = -1;
@@ -548,8 +555,9 @@ static bool fit(const FrameData *s) {
         if (!alloc_tex(GRID, GL_RGBA8, cols, rows, GL_NEAREST))
             return false;
     }
-    view[0] = (screen.left + s->shake * sinf(s->step * 1.758f) * screen.unit) / w;
-    view[1] = (screen.top + s->shake * cosf(s->step * 2.351f) * screen.unit) / h;
+    float shake = s->reduced_motion ? 0.f : s->shake;
+    view[0] = (screen.left + shake * sinf(s->step * 1.758f) * screen.unit) / w;
+    view[1] = (screen.top + shake * cosf(s->step * 2.351f) * screen.unit) / h;
     view[2] = screen.unit / w;
     view[3] = screen.unit / h;
     return true;
@@ -607,7 +615,7 @@ static void models(const Instance *objects, size_t count, const Particle *fx, si
         if (id < MODELS) {
             const Instance *o = &objects[j];
             sorted[cursor[id]++] = *o;
-            float pad = ((id >= 9 && id <= 11) || id == 16) ? 16.f : fmaxf(4.f, o->scale * 3.5f);
+            float pad = ((id >= 9 && id <= 11) || id == 16 || id == 20 || id == 21) ? 16.f : fmaxf(4.f, o->scale * 3.5f);
             min_x = fminf(min_x, o->x - pad);
             max_x = fmaxf(max_x, o->x + pad);
             min_y = fminf(min_y, o->y - pad);
@@ -616,31 +624,35 @@ static void models(const Instance *objects, size_t count, const Particle *fx, si
     }
     stream_copy(inst_map + (size_t)ring_slot * MAX_INSTANCES, sorted, (size_t)total * sizeof(Instance));
 
-    // Collect up to 64 nearby dynamic lights (explosions & shockwaves prioritized first;
+    // Collect up to 64 nearby full-spectrum RGB dynamic lights (explosions & shockwaves prioritized first;
     // skip dim background star streaks and lights far outside the mesh bounding box).
-    float lights[MAX_LAMPS * 4];
+    float lights[MAX_LAMPS * 8];
     int num = 0;
     for (int pass = 0; pass < 2 && num < MAX_LAMPS; pass++) {
-        float reach = pass == 0 ? 28.f : 14.f;
+        float reach = pass == 0 ? 28.f : 15.f;
         for (size_t i = 0; i < n && num < MAX_LAMPS; i++) {
             int k = (int)fx[i].kind;
             bool major = (k == 6 || k == 5);
-            bool minor = (k == 3) || (k == 2 && fx[i].power >= 0.45f);
+            bool minor = (k == 3 || k == 4 || k == 8) || (k == 2 && fx[i].power >= 0.45f);
             if ((pass == 0 && !major) || (pass == 1 && !minor))
                 continue;
             float lx = fx[i].x, ly = fx[i].y;
             if (lx < min_x - reach || lx > max_x + reach || ly < min_y - reach || ly > max_y + reach)
                 continue;
-            float *l = lights + num * 4;
+            float *l = lights + num * 8;
             l[0] = lx;
             l[1] = ly;
-            l[2] = major ? .06f : .45f;
-            l[3] = fx[i].power * (fx[i].r > .6f ? .79f : -.39f);
+            l[2] = major ? .06f : .42f;
+            l[3] = fx[i].power * (major ? .82f : .54f);
+            l[4] = fx[i].r;
+            l[5] = fx[i].g;
+            l[6] = fx[i].b;
+            l[7] = 0.f;
             num++;
         }
     }
     if (num)
-        stream_copy(lamp_map + (size_t)ring_slot * MAX_LAMPS * 4, lights, (size_t)num * 4 * sizeof(float));
+        stream_copy(lamp_map + (size_t)ring_slot * MAX_LAMPS * 8, lights, (size_t)num * 8 * sizeof(float));
 
     GLuint p = prog[MESH];
     glUseProgram(p);
@@ -651,8 +663,8 @@ static void models(const Instance *objects, size_t count, const Particle *fx, si
                       (GLintptr)((size_t)ring_slot * MAX_INSTANCES * sizeof(Instance)),
                       (GLsizeiptr)(MAX_INSTANCES * sizeof(Instance)));
     glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 1, lamp_ssbo,
-                      (GLintptr)((size_t)ring_slot * MAX_LAMPS * 4 * sizeof(float)),
-                      (GLsizeiptr)(MAX_LAMPS * 4 * sizeof(float)));
+                      (GLintptr)((size_t)ring_slot * MAX_LAMPS * 8 * sizeof(float)),
+                      (GLsizeiptr)(MAX_LAMPS * 8 * sizeof(float)));
     glBindVertexArray(mesh_vao);
     for (int id = 0; id < MODELS; id++) {
         if (!buckets[id] || !mesh_count[id])
@@ -723,11 +735,18 @@ static void finish(const FrameData *s) {
     else
         glUniform4f(1, screen.left / screen.w, screen.top / screen.h,
                     (screen.left + screen.wide) / screen.w, (screen.top + screen.tall) / screen.h);
-    glUniform4f(2, (float)screen.style, s->flash, 1.f - .6f * SDL_clamp(s->panel, 0.f, 1.f), s->damage);
-    float alarm_pulse = (s->phase == 1 && s->boss == 2) ? (.5f + .5f * sinf(s->time * 11.5f)) : 0.f;
-    float low_hull = (s->phase == 1 && s->lives == 1) ? (.5f + .5f * sinf(s->time * 7.5f)) : 0.f;
+    float v_flash = s->reduced_motion ? s->flash * 0.25f : s->flash;
+    float v_damage = s->reduced_motion ? s->damage * 0.40f : s->damage;
+    glUniform4f(2, (float)screen.style, v_flash, 1.f - .6f * SDL_clamp(s->panel, 0.f, 1.f), v_damage);
+    float alarm_pulse = (s->phase == 1 && s->boss == 2)
+                            ? (s->reduced_motion ? 0.45f : (.5f + .5f * sinf(s->time * 11.5f)))
+                            : 0.f;
+    float low_hull = (s->phase == 1 && s->lives == 1)
+                         ? (s->reduced_motion ? 0.35f : (.5f + .5f * sinf(s->time * 7.5f)))
+                         : 0.f;
     glUniform2f(3, alarm_pulse, low_hull);
     glUniform2f(4, 1.f / (float)sw, 1.f / (float)sh);
+    glUniform1f(5, s->reduced_motion ? 1.f : 0.f);
     triangle();
 }
 
@@ -764,7 +783,23 @@ int sf_frame(const FrameData *s, const Instance *objects, size_t n, const Partic
     // A demo takes the same buttons as the title behind it.
     screen.phase = s->demo ? 0 : s->phase;
     ring_wait();
+    if (gpu_query[ring_slot] && gpu_query_armed[ring_slot]) {
+        GLuint avail = 0;
+        glGetQueryObjectuiv(gpu_query[ring_slot], GL_QUERY_RESULT_AVAILABLE, &avail);
+        if (avail) {
+            GLuint64 ns = 0;
+            glGetQueryObjectui64v(gpu_query[ring_slot], GL_QUERY_RESULT, &ns);
+            float ms = (float)ns * 1e-6f;
+            screen.gpu_ms = screen.gpu_ms > 0.f ? screen.gpu_ms * 0.85f + ms * 0.15f : ms;
+        }
+        gpu_query_armed[ring_slot] = false;
+    }
     pad_update_rumble(s);
+
+    if (gpu_query[ring_slot]) {
+        glBeginQuery(GL_TIME_ELAPSED, gpu_query[ring_slot]);
+        gpu_query_armed[ring_slot] = true;
+    }
 
     size_t fx_total = SDL_min(count, (size_t)MAX_PARTICLES);
     size_t fx_behind = SDL_min(behind, fx_total);
@@ -786,10 +821,11 @@ int sf_frame(const FrameData *s, const Instance *objects, size_t n, const Partic
     glUseProgram(prog[SKY]);
     glBindTextureUnit(0, tex[GRAIN]);
     glBindTextureUnit(1, tex[WARP]);
-    glUniform4f(0, s->time, screen.w / (float)screen.h, (float)((s->sector - 1) % 6), s->phase == 0 ? 1.f : 0.f);
+    glUniform4f(0, s->time, screen.w / (float)screen.h, (float)(s->sky_theme % 6), s->phase == 0 ? 1.f : 0.f);
     glUniform1f(1, s->boss ? 1.f : s->progress);
-    glUniform2f(2, s->warp, s->pan);
+    glUniform3f(2, s->warp, s->reduced_motion ? s->pan * 0.35f : s->pan, s->dust_offset);
     glUniform2f(3, beat, warp_active ? 1.f : 0.f);
+    glUniform1f(4, (float)s->faction);
     triangle();
 
     if (s->phase != 0) {
@@ -814,6 +850,9 @@ int sf_frame(const FrameData *s, const Instance *objects, size_t n, const Partic
     label(c, text, n3);
     label(d, news, n4);
     draw_hud(ring_slot, s, a, b, c, d, objects, n, marks, total);
+
+    if (gpu_query[ring_slot] && gpu_query_armed[ring_slot])
+        glEndQuery(GL_TIME_ELAPSED);
 
     ring_mark();
     present();

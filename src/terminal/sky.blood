@@ -44,7 +44,7 @@ priv fn square_root(n: i64) -> i64 {
     }
 }
 
-const RAMP: str = " ..,:;=+*#%@"
+priv const RAMP: str = " ..,:;=+*#%@"
 
 /// One planet drifts by in each sector: a lit ball with cloud bands, and sometimes a ring.
 priv fn draw_planet(mut s: Screen, w: World) {
@@ -81,7 +81,17 @@ priv fn draw_planet(mut s: Screen, w: World) {
     }
 }
 
-priv fn draw_stars(mut s: Screen, w: World) {
+priv fn draw_stars(mut s: Screen, w: World, reduced_motion: bool) {
+    // Keep a steady field while the simulation's decorative stars warp past.
+    if reduced_motion {
+        let field = std.rand.seeded(w.seed)
+        for star in w.stars {
+            let x = field.below(w.width.to_u64()).to_i64()
+            let y = field.below((w.height * CELL).to_u64()).to_i64() + w.sky / 6 * star.speed
+            s.put(x, cell_of(y) % w.height, '.', 0x7A84AC)
+        }
+        return
+    }
     for star in w.stars {
         let y = cell_of(star.y)
         let ink: u32 = if star.speed <= 8 { 0x4A5272 } else if star.speed <= 12 { 0x7A84AC } else { 0xB4BEDC }
@@ -94,8 +104,8 @@ priv fn draw_stars(mut s: Screen, w: World) {
     }
 }
 
-pub fn draw_sky(mut s: Screen, w: World) {
+pub fn draw_sky(mut s: Screen, w: World, reduced_motion: bool) {
     draw_nebula(mut s, w)
-    draw_stars(mut s, w)
+    draw_stars(mut s, w, reduced_motion)
     draw_planet(mut s, w)
 }

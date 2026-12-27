@@ -16,15 +16,16 @@ A file target selects that suite. A name filter matches test descriptions. Use t
 
 ```sh
 blood check
-blood test --release
+SDL_AUDIO_DRIVER=dummy blood test --release
 blood build starfall.main --release -o ./starfall
 ./starfall --version
+cc -std=c23 -Wall -Wextra -Werror -fsyntax-only gpu/audio.c gpu/video.c gpu/window.c gpu/hud.c
 git diff --exit-code -- package.lock
 ```
 
-Tests cover the paths they reach. The executable build also exercises the entry point and native link. When you need every test to execute again, use `BLOOD_NO_VERDICT_CACHE=1 blood test --release`.
+Tests cover the paths they reach. `SDL_AUDIO_DRIVER=dummy` lets the native SDL3 audio stream tests run cleanly on headless hosts and CI. The executable build also exercises the entry point and native link. When you need every test to execute again, use `BLOOD_NO_VERDICT_CACHE=1 blood test --release`.
 
-Run `blood lint` separately. The existing code reports warnings about unused exports, fallback handlers and clones in test loops, so Blood 0.0.19 returns a nonzero status. Compare diagnostics with the starting revision and investigate new ones. The [CI workflow](../.github/workflows/ci.yml) checks the package, desktop entry, release tests, build, lockfile and software rendering.
+Run `blood lint src/ tests/` separately (configured by [`blood-lint.json`](../blood-lint.json) with `{"lexicon": true}`). Intentional `unwired_export` warnings remain on `Replay` / `Playback` / `Game.replay` until Replay Theater wires them into `main`, so Blood 0.0.19 still exits nonzero; verify zero new warnings and inspect new advice. See [`invariants.md`](invariants.md) for the review bar and the [CI workflow](../.github/workflows/ci.yml) for automated gates.
 
 ## Offscreen rendering
 
@@ -38,11 +39,11 @@ For software rendering on Mesa, add `LIBGL_ALWAYS_SOFTWARE=1` to the command. An
 
 ## Reproduce a scene
 
-This example starts in Kestrel Canyon and writes the final frame to a temporary directory.
+This example starts in Kestrel Trench and writes the final frame to a temporary directory.
 
 ```sh
 capture_dir=$(mktemp -d)
-SDL_VIDEO_DRIVER=offscreen STARFALL_SIZE=1920x1080 STARFALL_SECTOR=4 \
+SDL_VIDEO_DRIVER=offscreen STARFALL_SIZE=1920x1080 STARFALL_SECTOR=16 \
   STARFALL_STEP=480 STARFALL_FRAMES=240 STARFALL_CAPTURE="$capture_dir/canyon.png" \
   ./starfall --benchmark
 printf '%s\n' "$capture_dir/canyon.png"
@@ -53,7 +54,7 @@ printf '%s\n' "$capture_dir/canyon.png"
 | `STARFALL_SIZE` | Drawable size, for example `1280x720` |
 | `STARFALL_STEP` | Initial simulation steps, default 480. Set 0 for the title |
 | `STARFALL_FRAMES` | Measured frames, 1–10,000, default 240 |
-| `STARFALL_SECTOR` | Sectors 1–6, or 7–12 for the next loop. Use a positive start step |
+| `STARFALL_SECTOR` | Starting level 1–100. Use a positive start step |
 | `STARFALL_STYLE` | 0 shaded ASCII, 1 clean 3D, 2 ultra 3D, 3 dense ASCII, 4 retro low |
 | `STARFALL_DENSITY` | ASCII density from −5 to +7 |
 | `STARFALL_SCREEN` | `pause`, `hangar`, `medal`, `demo`, `victory` or `over` |

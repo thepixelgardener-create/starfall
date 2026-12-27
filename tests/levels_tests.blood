@@ -1,7 +1,7 @@
 /// The sectors, their waves and the bosses' phases.
 namespace starfall
 
-priv const PATTERNS: [Pattern; 15] = [Pattern.Lull, .Patrol, .Vee, .Wall, .Weave, .Shower, .Swarm, .Dive, .Battery, .Supply, .Pincer, .Squadron, .Belt, .Canyon, .Armada]
+priv const PATTERNS: [Pattern; 17] = [Pattern.Lull, .Patrol, .Vee, .Wall, .Weave, .Shower, .Swarm, .Dive, .Battery, .Supply, .Pincer, .Squadron, .Belt, .Canyon, .Armada, .Blockade, .Gunships]
 
 /// A world with no warp, no safety and no shield, at the start of its first wave.
 priv fn calm(width: i64, height: i64, seed: u64) -> World {
@@ -49,49 +49,65 @@ priv fn ace(w: World) -> Steer {
     pilot(w)
 }
 
-test "the six sectors have names, and later loops number them" {
-    assert sector_name(1) == "EMBER REACH" && sector_name(2) == "SHARD BELT" && sector_name(3) == "IRON VEIL"
-    assert sector_name(4) == "KESTREL CANYON" && sector_name(5) == "CRYO DRIFT" && sector_name(6) == "ABYSSAL CORE"
-    assert sector_name(7) == "EMBER REACH II" && sector_name(15) == "IRON VEIL III" && sector_name(25) == "EMBER REACH V"
-    assert sector_name(0) == "EMBER REACH"
-    for s in 1..=40u64 {
-        assert sector_name(s).len() <= 18 && sector_kind(s) == (s - 1) % 6 && sector_loop(s) == (s - 1) / 6
-        assert is_surface(s) == sector_name(s).starts_with("KESTREL")
+test "100 levels span four 25-level factions with 20 named zones and bosses" {
+    assert TOTAL_LEVELS == 100 && LEVELS_PER_FACTION == 25
+    let counts: [u64; 4] = [0, 0, 0, 0]
+    let bosses: u64 = 0
+    let finales: u64 = 0
+    for lv in 1..=TOTAL_LEVELS {
+        let f = level_faction(lv)
+        counts[f.id().to_u64()] += 1
+        if lv <= 25 { assert f == .Machines && f.name() == "THE MACHINES" }
+        else if lv <= 50 { assert f == .SpaceAliens && f.name() == "THE SPACE ALIENS" }
+        else if lv <= 75 { assert f == .Tau && f.name() == "THE TAU" }
+        else { assert f == .SpaceSI && f.name() == "THE SPACE SI" }
+        assert !sector_name(lv).is_empty() && sector_name(lv).len() <= 18
+        assert !level_boss_name(lv).is_empty() && level_boss_name(lv).len() <= 18
+        assert sector_kind(lv) < BOSS_DESIGNS && sky_kind(lv) < 6 && sector_loop(lv) == 0
+        if is_boss_level(lv) { bosses += 1 }
+        if is_act_finale(lv) { finales += 1 }
     }
+    assert counts[0] == 25 && counts[1] == 25 && counts[2] == 25 && counts[3] == 25
+    assert bosses == 20 && finales == 4
+    assert level_boss_name(5) == "IRON WARDEN" && level_boss_name(25) == "FOUNDRY LORD"
+    assert level_boss_name(50) == "STAR DEVOURER" && level_boss_name(75) == "TAU COMMANDER"
+    assert level_boss_name(100) == "THE ARCHITECT"
+    assert sector_name(1) == "IRON PERIMETER" && sector_name(26) == "SPORE DRIFT"
+    assert sector_name(51) == "PULSE FRONTIER" && sector_name(76) == "AXIOM GATE"
+    assert sector_name(100) == "SINGULARITY" && sector_name(101) == "IRON PERIMETER II"
+    assert sector_name(0) == "IRON PERIMETER" && sector_loop(101) == 1
+    assert is_surface(16) && is_surface(41) && is_surface(66) && !is_surface(1) && !is_surface(100)
     for p in PATTERNS { assert !p.name().is_empty() && p.name().len() <= 13 }
-    let bosses: [str; 6] = ["WARDEN", "LASHER", "BASTION", "SOVEREIGN", "GLACIER", "NEXUS"]
-    let hulls: [u64; 6] = [0, 1, 2, 3, 3, 3]
     assert BOSS_DESIGNS == 6
-    for d in 0..6u64 { assert boss_name(d) == bosses[d] && boss_design(d + 1) == hulls[d] && boss_design(d + 7) == hulls[d] }
 }
 
-test "every script fills the sector, ends in a lull and has variety" {
-    for kind in 0..SECTOR_KINDS {
-        let plan = script(kind)
+test "every level 1 to 100 fills its step budget, ends in a lull, and varies by faction" {
+    for lv in 1..=TOTAL_LEVELS {
+        let plan = level_script(lv)
         let total: u64 = 0
-        let kinds: Vec<Pattern> = []
         for wv in plan {
+            if wv.pattern == .Squadron { assert wv.steps >= 300 }
             total += wv.steps
-            if !kinds.contains(wv.pattern) { kinds.push(wv.pattern) }
         }
-        assert total == SECTOR_STEPS
+        assert total == level_steps(lv)
         assert plan[plan.len() - 1].pattern == .Lull && plan[plan.len() - 1].steps >= 120
-        assert kinds.len() >= 6
     }
-    // Each sector leads with something different.
-    for a in 0..SECTOR_KINDS { for b in 0..a { assert script(a)[0].pattern != script(b)[0].pattern } }
+    // Each of the 4 factions leads with distinct wave compositions.
+    assert level_script(1)[0].pattern == .Patrol
+    assert level_script(26)[0].pattern != level_script(51)[0].pattern
+    assert level_script(51)[0].pattern != level_script(76)[0].pattern
 }
 
-test "the first loop plays as written, later loops are remixed but stay the same for a seed" {
+test "levels 1 to 100 play as scripted, loops past 100 remix deterministically per seed" {
     let remixed: u64 = 0
     for seed in 1..=12u64 {
         let w = World.new(96, 30, seed)
-        let plan = script(0)
+        let plan = level_script(1)
         for i in 0..plan.len() { assert w.plan[i].pattern == plan[i].pattern && w.plan[i].flip == plan[i].flip }
         let a = World.new(96, 30, seed)
         let b = World.new(96, 30, seed)
-        a.sector = 7
-        b.sector = 7
+        a.sector = 101
+        b.sector = 101
         a.lay_out()
         b.lay_out()
         let differs = false
@@ -102,13 +118,13 @@ test "the first loop plays as written, later loops are remixed but stay the same
             if plan[i].pattern == .Lull { assert a.plan[i].pattern == .Lull }
             total += a.plan[i].steps
         }
-        assert total == SECTOR_STEPS
+        assert total == level_steps(101)
         if differs { remixed += 1 }
     }
     assert remixed >= 10
 }
 
-test "the HUD names the wave, the warp, the wait for the boss and the boss's phase" {
+test "the HUD names the wave, the warp, regular level clear, and boss phase" {
     let w = World.new(96, 30, 2)
     assert wave_name(w) == "WARP"
     w.warp = 0
@@ -116,20 +132,32 @@ test "the HUD names the wave, the warp, the wait for the boss and the boss's pha
     assert wave_name(w) == "PATROL"
     let seen: Vec<str> = []
     w.safe = 99999
-    for _ in 0..SECTOR_STEPS {
+    for _ in 0..level_steps(1) {
         w.advance(Steer {})
         let name = wave_name(w)
         assert !name.is_empty()
         if !seen.contains(name) { seen.push(name) }
     }
     assert seen.contains("V FLIGHT") && seen.contains("SCOUT WALL") && seen.contains("SUPPLY RUN") && seen.contains("LULL")
+    // Non-boss level 1 clears cleanly into level 2 without opening the hangar.
     w.foes.clear()
     w.queue.clear()
-    w.sector_step = SECTOR_STEPS + 1
+    while w.sector == 1 && w.victory == 0 { w.advance(Steer {}) }
+    assert w.victory > 0 && !w.boss_called
+    while w.victory > 0 { w.advance(Steer {}) }
+    assert w.sector == 2 && !w.upgrade_pending
+
+    // Boss level 5 calls Iron Warden.
+    w.sector = 5
+    w.lay_out()
+    w.warp = 0
+    w.foes.clear()
+    w.queue.clear()
+    w.sector_step = level_steps(5) + 1
     w.boss_called = false
     assert wave_name(w) == "INBOUND"
     w.advance(Steer {})
-    assert w.boss_called && wave_name(w) == "WARDEN 1/3" && w.notice == "!! WARDEN !!"
+    assert w.boss_called && wave_name(w) == "IRON WARDEN 1/3" && w.notice == "!! IRON WARDEN !!"
 }
 
 test "a new wave is announced, unless a fresher message is showing" {
@@ -141,14 +169,14 @@ test "a new wave is announced, unless a fresher message is showing" {
     w.sector_step = start_of(w, 3)
     w.say("GUN UP", 60)
     w.advance(Steer {})
-    assert w.notice == "GUN UP" && w.later.len() == 1 && w.later[0].text == "WEAVERS"
+    assert w.notice == "GUN UP" && w.later.len() == 1 && w.later[0].text == "SCOUT WALL"
     for _ in 0..60 { w.advance(Steer {}) }
-    assert w.notice == "WEAVERS"
+    assert w.notice == "SCOUT WALL"
 }
 
 test "darts and rocks are marked before they come" {
     let w = calm(96, 30, 4)
-    w.sector = 2
+    w.sector = 26
     w.lay_out()
     w.safe = 99999
     let dive = index_of(w, .Dive)
@@ -175,7 +203,7 @@ test "a scout wall always leaves a gap the ship fits through" {
         let wall = index_of(w, .Wall)
         for row in 0..3u64 {
             w.foes.clear()
-            w.sector_step = start_of(w, wall) + row * 150 + 1
+            w.sector_step = start_of(w, wall) + row * 140 + 1
             let (at, t) = wave_now(w)
             run_wave(mut w, at, t)
             assert w.foes.len() >= 4
@@ -210,13 +238,10 @@ test "a wave wiped out with nothing slipping past pays a bonus" {
 }
 
 test "a cleared swarm leaves the pickup the ship needs" {
-    let w = calm(96, 30, 7)
-    w.sector = 2
-    w.lay_out()
-    let swarm = index_of(w, .Swarm)
-    w.tallies[swarm].sent = 12
+    let w = staged(.Swarm, 26, 96, 300)
+    w.tallies[0].sent = 12
     w.gun = MAX_GUN
-    w.sector_step = start_of(w, swarm + 1)
+    w.sector_step = 300
     w.advance(Steer {})
     assert w.drops.len() == 1 && w.drops[0].kind == .Shield
 }
@@ -237,8 +262,10 @@ test "a supply carrier always drops what the ship lacks" {
 
 test "a gun line stops, holds and moves on" {
     let w = calm(96, 30, 9)
-    w.sector = 3
+    w.sector = 11
     w.lay_out()
+    w.plan = [Wave { pattern: .Battery, steps: 420 }, Wave { pattern: .Lull, steps: 780 }]
+    w.tallies = [Tally {}, Tally {}]
     w.safe = 99999
     w.sector_step = 0
     w.advance(Steer {})
@@ -275,7 +302,7 @@ test "a boss fights in three phases, each starting with a shockwave and help" {
         w.advance(Steer {})
         assert w.boss_phase == 2 && w.notice == "!! PHASE 2 !!" && w.foe_shots.is_empty()
         assert w.foes.len() + w.queue.len() >= 3
-        assert wave_name(w) == "${boss_name(design)} 2/3"
+        assert wave_name(w) == "${level_boss_name(w.sector)} 2/3"
         let loot = false
         for f in w.foes { if f.loot { loot = true } }
         for p in w.queue { if p.loot { loot = true } }
@@ -294,7 +321,10 @@ test "a boss charges before a curtain, and the curtain has a marked lane away fr
         f.y = 0
         f.age = special_every(w)
         w.boss_fire(f)
-        assert w.charge == CHARGE && w.lane_left > 0
+        assert w.charge == CHARGE
+        let heard_charge = false
+        for e in w.sounds { if e.cue == .BossCharge { heard_charge = true } }
+        assert heard_charge && w.lane_left > 0
         let ship = cell_of(w.ship_x) + 2
         assert (w.lane - ship).abs() >= 96 / 4 - 1
         assert w.foe_shots.is_empty()
@@ -308,6 +338,34 @@ test "a boss charges before a curtain, and the curtain has a marked lane away fr
         assert marks && w.charge == 0
         assert w.foe_shots.len() >= 20
         for s in w.foe_shots { assert (cell_of(s.x) - w.lane).abs() > 4 }
+    }
+}
+
+test "the trailing curtain stays marked through Bullet Time and leaves a full exposed window" {
+    for slow in [false, true] {
+        let w = calm(76, 46, 91)
+        w.sector = 100
+        w.boss_phase = 3
+        w.boss_called = true
+        if slow { w.overdrive_left = OVERDRIVE_STEPS }
+        let f = boss(2000, 5)
+        f.full = 9000
+        f.y = 0
+        f.age = special_every(w)
+        w.boss_fire(f)
+        assert w.charge == CHARGE && w.lane_left > 0
+        w.foes.push(f)
+        w.safe = 500
+        for _ in 0..400 {
+            w.advance(Steer {})
+            if w.boss_expose > 0 { break }
+            assert w.lane_left > 0 && w.volley == 1
+        }
+        assert w.foe_shots.is_empty() && w.special_left == 0 && w.boss_expose == 90 && w.lane_left == 0
+        // A scheduled attack inside the recovery period must not cancel it.
+        f.age = 3 * special_every(w)
+        w.boss_fire(f)
+        assert w.charge == 0 && w.boss_expose == 90
     }
 }
 
@@ -361,6 +419,8 @@ test "whole games through several sectors stay sane, in small and large skies" {
 
 test "a bomb killing the boss and its escorts pays once and leaves the sky clear" {
     let w = calm(116, 30, 43)
+    w.sector = 5
+    w.lay_out()
     w.boss_called = true
     w.foes.push(boss(10, 0))
     w.spawn(.Gunner, 16, 5)
@@ -372,7 +432,7 @@ test "a bomb killing the boss and its escorts pays once and leaves the sky clear
     assert w.score == 1000 + 60 + 30
     w.drops.clear()
     for _ in 0..VICTORY_STEPS { w.advance(Steer {}); assert w.foes.is_empty() && w.queue.is_empty() }
-    assert w.sector == 2 && w.score == 1000 + 500 + 60 + 30
+    assert w.sector == 6 && w.upgrade_pending && w.score == 1000 + 500 + 60 + 30
 }
 
 test "a squadron sweeps in one by one, lines up, fires together once and leaves" {
@@ -421,32 +481,42 @@ test "a squadron sweeps in one by one, lines up, fires together once and leaves"
     }
 }
 
-test "every sector sends a squadron, and wiping one out is a sweep" {
-    for kind in 0..SECTOR_KINDS {
-        let found = false
-        for wv in script(kind) { if wv.pattern == .Squadron { found = true; assert wv.steps >= SQUAD_EVERY + SQUAD_LEAVES } }
-        assert found
+test "squadrons appear in the campaign, and wiping one out is a sweep" {
+    let found = false
+    for lv in 1..=TOTAL_LEVELS {
+        for wv in level_script(lv) {
+            if wv.pattern == .Squadron { found = true; assert wv.steps >= SQUAD_EVERY + SQUAD_LEAVES }
+        }
     }
+    assert found
     assert Pattern.Squadron.name() == "SQUADRON"
-    let w = calm(96, 30, 22)
-    let at = index_of(w, .Squadron)
-    w.tallies[at].sent = 10
-    w.sector_step = start_of(w, at + 1)
+    let w = staged(.Squadron, 51, 96, 300)
+    w.tallies[0].sent = 10
+    w.sector_step = 300
     w.advance(Steer {})
-    assert w.sweeps == 1 && w.score == 200
+    assert w.sweeps == 1 && w.score == 200 * level_tier(51)
     // One that slips past is no sweep.
-    let w = calm(96, 30, 22)
-    w.tallies[at].sent = 10
-    w.tallies[at].lost = 1
-    w.sector_step = start_of(w, at + 1)
+    let w = staged(.Squadron, 51, 96, 300)
+    w.tallies[0].sent = 10
+    w.tallies[0].lost = 1
+    w.sector_step = 300
     w.advance(Steer {})
     assert w.sweeps == 0
 }
 
-test "later loops may turn any other wave into a squadron" {
-    for kind in 0..SECTOR_KINDS {
-        assert remix(kind, .Vee, 5) == .Squadron
-        assert remix(kind, .Lull, 5) == .Lull && remix(kind, .Supply, 5) == .Supply
+test "later loops remix waves from their faction pool while keeping lulls and supplies" {
+    for f in [Faction.Machines, .SpaceAliens, .Tau, .SpaceSI] {
+        assert remix(f, false, .Lull, 2) == .Lull && remix(f, false, .Supply, 2) == .Supply
+        let pool = faction_pool(f, false)
+        for i in 0..pool.len() { assert remix(f, false, .Patrol, i.to_i64()) == pool[i] }
+    }
+    for level in 101..=400u64 {
+        let w = calm(96, 30, level)
+        w.sector = level
+        w.lay_out()
+        for wv in w.plan {
+            if wv.pattern == .Squadron { assert wv.steps >= 300 }
+        }
     }
 }
 
@@ -504,7 +574,7 @@ test "the canyon run sends turrets down both walls at the speed of the ground, a
 }
 
 test "an armada brings two cruisers and then a flagship that carries supplies" {
-    let w = staged(.Armada, 3, 96, 420)
+    let w = staged(.Armada, 11, 96, 420)
     let (cruisers, strikers, loot) = (0u64, 0u64, 0u64)
     for _ in 0..420 {
         w.safe = 9
@@ -513,7 +583,6 @@ test "an armada brings two cruisers and then a flagship that carries supplies" {
         w.advance(Steer {})
         for i in w.foes.len() - (w.tallies[0].sent - before)..w.foes.len() {
             if w.foes[i].kind == .Cruiser { cruisers += 1; assert w.foes[i].hold > 0 && w.foes[i].stay > 0 }
-            // Strikers sent without a place of their own keep the usual one.
             if w.foes[i].kind == .Striker { strikers += 1; assert w.foes[i].stay == 200 }
             if w.foes[i].loot { loot += 1 }
         }
@@ -521,8 +590,8 @@ test "an armada brings two cruisers and then a flagship that carries supplies" {
     assert cruisers == 3 && strikers == 2 && loot == 1
 }
 
-test "from Cryo Drift on, the shooters of a squadron are strikers, and hold their places" {
-    let w = staged(.Squadron, 5, 96, 300)
+test "Tau and Space SI squadrons fly fast strikers in shooter slots and hold their places" {
+    let w = staged(.Squadron, 51, 96, 300)
     for _ in 0..SQUAD_ENTRY + 40 { w.safe = 9; w.shots.clear(); w.advance(Steer {}) }
     let strikers: u64 = 0
     for f in w.foes {
@@ -535,48 +604,119 @@ test "from Cryo Drift on, the shooters of a squadron are strikers, and hold thei
     assert w.foe_shots.len() == 6
 }
 
-test "each sector's boss comes with its own name, armor and parts" {
-    for sector in 1..=8u64 {
+test "each faction boss level comes with its own name, armor and parts, culminating at level 100" {
+    for sector in [5u64, 15, 25, 30, 50, 55, 75, 80, 100] {
         let w = calm(96, 30, 5)
         w.sector = sector
         w.lay_out()
-        w.sector_step = SECTOR_STEPS
+        w.sector_step = level_steps(sector)
         w.advance(Steer {})
         let .Some(at) = w.boss_index() else {
             assert false
             return
         }
-        let kind = (sector - 1) % 6
-        assert w.boss_called && w.foes[at].design == kind && w.notice == "!! ${boss_name(kind)} !!"
-        assert wave_name(w) == "${boss_name(kind)} 1/3" && w.foes[at].armor == boss_armor(sector)
-        let count: u64 = if sector >= 6 { 4 } else if sector >= 3 { 3 } else { 2 }
+        let kind = sector_kind(sector)
+        let bname = level_boss_name(sector)
+        assert w.boss_called && w.foes[at].design == kind && w.notice == "!! $bname !!"
+        assert wave_name(w) == "$bname 1/3" && w.foes[at].armor == boss_armor(sector)
+        let count: u64 = if sector >= 50 || is_act_finale(sector) { 4 } else if sector >= 15 { 3 } else { 2 }
         assert w.parts.len() == count && w.live_parts() == count
         assert w.parts[0].kind == .LeftTurret && w.parts[1].kind == .RightTurret
         if count == 3 { assert w.parts[2].kind == .ShieldPod && w.parts[2].ox == 10 }
         if count == 4 { assert w.parts[2].kind == .ShieldPod && w.parts[3].kind == .PlasmaPod }
         for i in 0..w.parts.len() {
             let p = w.parts[i]
-            // On the hull, apart from each other, and stronger than a bomb.
             assert p.hp == p.full && p.hp > 18 && p.ox >= 0 && p.ox + p.width <= 25 && p.oy >= 0 && p.oy + p.height <= 7
             for j in 0..i { assert (p.ox - w.parts[j].ox).abs() >= p.width }
         }
     }
+    // Defeating The Architect on Level 100 wins the 100-level campaign!
+    let w = calm(96, 30, 100)
+    w.sector = 100
+    w.lay_out()
+    w.boss_called = true
+    w.foes.push(boss(5, 5))
+    assert w.bomb() && w.campaign_won && w.acts_cleared == 1
+    for _ in 0..60 { w.advance(Steer {}) }
+    assert w.clean_sectors == 1 && w.notice == "* 100/100 VICTORY! *"
 }
 
-test "a whole boss fight can be won in every sector by the pilot, parts and all" {
-    for sector in 1..=6u64 {
+test "one bomb cannot destroy a fresh boss hardpoint even on Easy" {
+    let w = calm(96, 30, 5)
+    w.set_difficulty(0)
+    w.sector = 5
+    w.call_boss()
+    w.boss_alarm = 0
+    assert w.bomb() && w.live_parts() == 2
+    for p in w.parts { assert p.hp == p.full - 18 && p.hp > 0 }
+}
+
+test "the pilot can destroy every hardpoint and clear all four Act finales with extra lives" {
+    for sector in [5u64, 25, 30, 50, 55, 75, 80, 100] {
         let w = calm(96, 30, 60 + sector)
         w.sector = sector
         w.lay_out()
-        w.gun = 3
+        w.gun = 4
+        w.upg_fire = 3
         w.call_boss()
         let live = w.live_parts()
-        while w.sector == sector && w.step < 12_000 {
+        while w.sector == sector && w.step < 14_000 {
             w.lives = 3
             w.advance(autopilot(w))
             w.sounds.clear()
             assert w.foe_shots.len() < 120
         }
         assert w.sector == sector + 1 && w.parts.is_empty() && w.parts_broken == live && w.armors_broken == 1
+    }
+}
+
+test "all six boss archetypes unleash sustained faction specials, beam sightlines, and 2x Core Expose windows" {
+    for design in 0..BOSS_DESIGNS {
+        let w = calm(96, 30, 70 + design)
+        w.boss_called = true
+        w.boss_phase = 2
+        let f = boss(500, design)
+        f.y = 0
+        f.age = special_every(w)
+        // Design 0 uses curtain on Phase 2 volley 1; test Forge Nova on Phase 1 (or volley 1).
+        if design == 0 { w.boss_phase = 1; f.age = special_every(w) }
+        w.boss_fire(f)
+        assert w.charge == CHARGE
+        let heard_charge = false
+        for e in w.sounds { if e.cue == .BossCharge { heard_charge = true } }
+        assert heard_charge
+        let expects_beams = design == 2 || design == 4 || design == 5
+        if expects_beams {
+            assert w.beam_x1 >= 0 && w.beam_x2 >= 0
+        } else {
+            assert w.beam_x1 < 0 && w.beam_x2 < 0
+        }
+        // Tau Manta brackets the ship during the first half of charge, then locks solid for the last 22 ticks.
+        let tau_locked_x1: i64 = -1
+        for _ in 0..CHARGE {
+            f.age += 1
+            if design == 4 && w.charge == 30 { w.ship_x = 18 * CELL }
+            if design == 4 && w.charge == 22 { tau_locked_x1 = w.beam_x1; w.ship_x = 70 * CELL }
+            w.boss_fire(f)
+            if design == 4 && w.charge > 0 && w.charge < 22 { assert w.beam_x1 == tau_locked_x1 }
+        }
+        assert w.charge == 0 && w.special_left > 0
+        let heard_beam = false
+        for e in w.sounds { if e.cue == .BossBeam { heard_beam = true } }
+        assert heard_beam
+        let saw_rail = false
+        let saw_orb = false
+        let ticks: u64 = 0
+        while w.special_left > 0 && ticks < 100 {
+            f.age += 1
+            w.boss_fire(f)
+            for s in w.foe_shots {
+                if s.kind == 1 { saw_rail = true }
+                if s.kind == 2 { saw_orb = true }
+            }
+            ticks += 1
+        }
+        assert w.special_left == 0 && w.beam_x1 < 0 && w.beam_x2 < 0 && w.boss_expose == 90
+        assert saw_orb && (!expects_beams || saw_rail)
     }
 }

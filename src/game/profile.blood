@@ -8,13 +8,20 @@ pub const MEDAL_SWEEP: u64 = 2
 pub const MEDAL_CHAIN: u64 = 3
 pub const MEDAL_VEIL: u64 = 4
 pub const MEDAL_ACE: u64 = 5
-pub const MEDAL_COUNT: u64 = 6
-pub const MEDAL_NAMES: [str; 6] = [
+pub const MEDAL_GRAZE: u64 = 6
+pub const MEDAL_OVERDRIVE: u64 = 7
+pub const MEDAL_ACT: u64 = 8
+pub const MEDAL_ARCHITECT: u64 = 9
+pub const MEDAL_COUNT: u64 = 10
+pub const MEDAL_NAMES: [str; 10] = [
     "Untouchable Sector", "Armor Breaker", "Full Wave Sweep", "4x Chain", "Iron Veil Victor", "Ace Pilot 25k",
+    "Wing Walker", "Overdrive Ace", "Faction Bane", "Architect Slayer",
 ]
-pub const MEDAL_HINTS: [str; 6] = [
-    "Clear a sector without a hit", "Shatter a boss's armor", "Destroy every ship of a wave",
-    "Chain 10 kills", "Beat the boss of Iron Veil", "Score 25,000 in one run",
+pub const MEDAL_HINTS: [str; 10] = [
+    "Clear a level without a hit", "Shatter a boss's armor", "Destroy every ship of a wave",
+    "Chain 10 kills", "Clear 3 levels in one run", "Score 25,000 in one run",
+    "Graze 25 enemy bullets in one run", "Ignite 3 Overdrive Breaks in one run",
+    "Clear a 25-level Faction Act", "Defeat The Architect on Level 100",
 ]
 
 priv const ACE_SCORE: u64 = 25_000
@@ -40,6 +47,7 @@ pub struct Profile {
     view_style: i32 = 0,
     density: i32 = 0,
     difficulty: i32 = 1,
+    reduced_motion: bool = false,
     /// One bit for each medal earned.
     medals: u64 = 0,
 }
@@ -75,13 +83,15 @@ priv fn Profile.bounded(p: Profile) -> Profile {
         view_style: std.num.clamp(p.view_style, 0, 4),
         density: std.num.clamp(p.density, -5, 7),
         difficulty: std.num.clamp(p.difficulty, 0, 2),
+        reduced_motion: p.reduced_motion,
         medals: p.medals & ((1u64 << MEDAL_COUNT) - 1),
     }
 }
 
 pub fn Profile.encode(p: Profile) -> str {
-    let p = p.bounded()
-    "$HEADER\nbest_score=${p.best_score}\ntotal_runs=${p.total_runs}\nbest_sector=${p.best_sector}\nbosses_beaten=${p.bosses_beaten}\nmax_combo=${p.max_combo}\nmusic_volume=${p.music_volume}\neffects_volume=${p.effects_volume}\nsound_mode=${p.sound_mode}\nview_style=${p.view_style}\ndensity=${p.density}\ndifficulty=${p.difficulty}\nmedals=${p.medals}\n"
+    let clean = p.bounded()
+    let calm: i32 = if clean.reduced_motion { 1 } else { 0 }
+    "$HEADER\nbest_score=${clean.best_score}\ntotal_runs=${clean.total_runs}\nbest_sector=${clean.best_sector}\nbosses_beaten=${clean.bosses_beaten}\nmax_combo=${clean.max_combo}\nmusic_volume=${clean.music_volume}\neffects_volume=${clean.effects_volume}\nsound_mode=${clean.sound_mode}\nview_style=${clean.view_style}\ndensity=${clean.density}\ndifficulty=${clean.difficulty}\nreduced_motion=$calm\nmedals=${clean.medals}\n"
 }
 
 /// Reads a profile back. A line that is missing or makes no sense leaves its default, one with an
@@ -91,7 +101,7 @@ pub fn Profile.decode(text: str) -> Profile {
     for line in text.lines() {
         let parts = line.split("=")
         if parts.len() != 2 { continue }
-        let n = std.num.parse_i64(parts[1].trim()) catch { _ => continue }
+        let n = std.num.parse_i64(parts[1].trim()) catch { std.Malformed | std.Overflow => continue }
         let count = std.num.max(n, 0).to_u64()
         let small = std.num.clamp(n, -100, 100).to_i32()
         let key = parts[0].trim()
@@ -106,6 +116,7 @@ pub fn Profile.decode(text: str) -> Profile {
         else if key == "view_style" { p.view_style = small }
         else if key == "density" { p.density = small }
         else if key == "difficulty" { p.difficulty = small }
+        else if key == "reduced_motion" { p.reduced_motion = n != 0 }
         else if key == "medals" { p.medals = count }
     }
     p.bounded()
@@ -113,9 +124,10 @@ pub fn Profile.decode(text: str) -> Profile {
 
 /// The medals a run has earned so far, one bit each.
 pub fn medals_won(w: World) -> u64 {
-    let won: [bool; 6] = [
+    let won: [bool; 10] = [
         w.clean_sectors > 0, w.armors_broken > 0, w.sweeps > 0,
         w.max_combo >= COMBO_FULL, w.sectors_cleared() >= 3, w.score >= ACE_SCORE,
+        w.grazes >= 25, w.overdrive_breaks >= 3, w.acts_cleared > 0, w.campaign_won,
     ]
     let bits: u64 = 0
     for i in 0..MEDAL_COUNT { if won[i] { bits |= 1u64 << i } }
@@ -144,15 +156,16 @@ pub fn Profile.record(mut p: Profile, w: World) -> Vec<str> {
 
 /// Sets a game up the way the player left it.
 pub fn Game.apply_profile(mut g: Game, p: Profile) {
-    let p = p.bounded()
-    g.profile = p
-    g.best = std.num.max(g.best, p.best_score)
-    g.music_volume = p.music_volume
-    g.effects_volume = p.effects_volume
-    g.sound = match p.sound_mode { 0 => .All, 1 => .Effects, _ => .Silent }
-    g.view_style = p.view_style
-    g.density = p.density
-    g.difficulty = p.difficulty
+    let clean = p.bounded()
+    g.profile = clean
+    g.best = std.num.max(g.best, clean.best_score)
+    g.music_volume = clean.music_volume
+    g.effects_volume = clean.effects_volume
+    g.sound = match clean.sound_mode { 0 => .All, 1 => .Effects, _ => .Silent }
+    g.view_style = clean.view_style
+    g.density = clean.density
+    g.difficulty = clean.difficulty
+    g.reduced_motion = clean.reduced_motion
 }
 
 /// Silences the game from outside. That is no wish of the player's, so it isn't kept.
@@ -171,6 +184,7 @@ pub fn Game.sync_profile(g: Game, mut p: Profile) {
     p.view_style = g.view_style
     p.density = g.density
     p.difficulty = g.difficulty
+    p.reduced_motion = g.reduced_motion
     p = p.bounded()
 }
 
@@ -185,7 +199,7 @@ pub fn Game.save(mut g: Game, path: str) -> bool needs { std.sys.Fs } {
 
 /// The profile at `path`, or a new one when there is none that can be read.
 pub fn load_profile(path: str) -> Profile needs { std.sys.Fs } {
-    try { Profile.decode(std.sys.Fs.read_regular_bounded(path, MAX_FILE)?.to_str()?) } catch { _ => Profile {} }
+    try { Profile.decode(std.sys.Fs.read_regular_bounded(path, MAX_FILE)?.to_str()?) } catch { std.sys.IoError | std.Malformed => Profile {} }
 }
 
 /// Saves to a new file that then takes the old one's place, so a crash or a full disk never
@@ -197,5 +211,5 @@ pub fn save_profile(path: str, p: Profile) -> bool needs { std.sys.Fs } {
         if !folder.is_empty() { std.sys.Fs.make_dir_all(folder)? }
         std.sys.Fs.write_atomic(path, p.encode())?
         true
-    } catch { _ => false }
+    } catch { std.sys.IoError | std.NotFound => false }
 }
