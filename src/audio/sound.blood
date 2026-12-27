@@ -5,7 +5,7 @@ namespace starfall
 pub enum Cue {
     Gun, Hit, Small, Medium, Large, BossHit, Breakup, Bomb, Shield, Lost,
     GunUp, ShieldUp, BombUp, Extra, Enemy, Warning, Sector, Over, Launch,
-    Graze, Overdrive, BossCharge, BossBeam
+    Graze, Overdrive, BossCharge, BossBeam, Damage
 }
 
 @derive(Copy, Eq)
@@ -234,8 +234,23 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
                     0.095, sp, 320.0, 2.5, k.to_f32() * 14.0, 2.5, 0.48, 0.0, 1.15, 0.36)
             }
         }
+        // A shield lost. The first snap kicks down into a second, lower bark.
+        // Leave the bright harmonic deflection above for enemy barriers.
+        .Damage => {
+            m.graze_left = 0
+            m.sfx.layer(.Noise, .BandPass, 0.0, 0.0, 1.0, 4400.0, 530.0, 1.45,
+                0.19, p, 43.0, 0.7, 0.0, 1.0, 0.0, 1.0, 2.4, 0.12)
+            m.sfx.layer(.Sine, .LowPass, 265.0, 69.0, 21.0, 860.0, 175.0, 1.1,
+                0.27, p * 0.34, 214.0, 0.9, 0.0, 1.45, 0.23, 0.0, 2.1, 0.05)
+            for k in 0..2u64 {
+                let ratio: f32 = if k == 0 { 1.0 } else { 0.66 }
+                m.sfx.layer(.Pulse, .LowPass, 685.0 * ratio, 210.0 * ratio, 32.0, 2250.0 * ratio, 370.0, 1.55,
+                    0.177, p, 145.0, 1.8, k.to_f32() * 84.0, 1.0, 0.0, 0.085, 1.85, 0.13)
+            }
+        }
         // Player ship destroyed: heavy hull breach + descending power failure groan
         .Lost => {
+            m.graze_left = 0
             m.sfx_blast(98.0, 24.0, 0.38, p * 0.4, 680.0, 0.0, 0.48)
             m.sfx.layer(.Saw, .LowPass, 340.0, 58.0, 290.0, 1650.0, 190.0, 2.6,
                 0.17, p * 0.5, 620.0, 6.0, 24.0, 1.0, 0.0, 0.08, 1.75, 0.34)
@@ -342,33 +357,42 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
                     0.125, sp, 320.0 + k.to_f32() * 50.0, 3.0, d, 1.0, 0.0, 0.0, 1.25, 0.38)
             }
         }
-        // A bounded E minor pentatonic run. Pitch stays independent of the
-        // other effects' random draws, even in a dense stream of bullets.
+        // Ascend one minor pentatonic octave in the route's key. Keep the
+        // opening bell above the guns, then leave room for rapid repeats.
         .Graze => {
-            let scale: [i64; 6] = [76, 79, 81, 83, 86, 88]
+            let scale: [i64; 6] = [0, 3, 5, 7, 10, 12]
+            let tonic = if m.theme == .Boss { 64 } else { flight_tonic(m.cue_sector) }
+            let start = if tonic < 65 { tonic + 12 } else { tonic }
             m.graze_step = if m.graze_left == 0 { 0 } else { std.num.min(m.graze_step + 1, 5) }
             m.graze_left = 28800
-            let f = hz(scale[m.graze_step])
-            m.sfx.zip.trigger(f, 0.134, p, false)
+            let f = hz(start + scale[m.graze_step])
+            if m.graze_step == 0 { m.sfx.chime(f * 2.0, 0.14, p, 115.0, 0.0) }
+            m.sfx.zip.trigger(f, 0.234 - 0.014 * m.graze_step.to_f32(), p, false)
             m.sfx.layer(.Sine, .BandPass, f * 2.0, f * 3.0, 14.0, 4600.0, 1800.0, 1.8,
-                0.057, p, 64.0, 0.8, 2.0, 2.0, 0.19, 0.02, 1.25, 0.24, false, toward * 0.52)
+                0.080, p, 64.0, 0.8, 2.0, 2.0, 0.19, 0.02, 1.25, 0.24, false, toward * 0.52)
             m.sfx.layer(.Noise, .BandPass, 0.0, 0.0, 1.0, 6400.0, 2600.0, 1.5,
-                0.048, p, 18.0, 0.5, 0.0, 1.0, 0.0, 1.0, 1.4, 0.14)
+                0.059, p, 18.0, 0.5, 0.0, 1.0, 0.0, 1.0, 1.4, 0.14)
         }
         // Ignition punches through the beat, then opens into the sounding pad chord.
         .Overdrive => {
             let f0 = hz(root)
             m.sfx.layer(.Sine, .LowPass, 158.0, f0 * 0.125, 29.0, 680.0, 130.0, 0.95,
                 0.30, 0.0, 260.0, 1.2, 0.0, 2.0, 0.10, 0.0, 1.85, 0.08)
-            m.sfx.bloom.trigger(f0, 0.203, p * 0.28, true)
+            // An octave scoop under the chord, then increasingly close
+            // chimes land on a high root an eighth note after ignition.
+            m.sfx.layer(.Tri, .LowPass, f0 * 0.5, f0, 12.0, 1450.0, 760.0, 1.2,
+                0.168, p * 0.42, 136.0, 1.4, 0.0, 1.0, 0.0, 0.0, 1.7, 0.22)
+            m.sfx.bloom.trigger(f0, 0.224, p * 0.28, true)
             for side in [-1.0f32, 1.0f32] {
                 let f = f0 * (1.0 + side * 0.006)
                 m.sfx.layer(.Saw, .BandPass, f * 0.5, f * 2.0, 160.0, 520.0, 4200.0, 1.8,
                     0.098, p * 0.18, 240.0, 8.0, 4.0 + side * 4.0, 1.0, 0.0, 0.09, 1.35, 0.40, true, side * 0.86)
             }
+            let climb: [f32; 4] = [42.0, 114.0, 168.0, 204.0]
+            m.sfx.chime(f0 * 4.0, 0.131, 0.0, 435.0, 240.0)
             for k in 0..4u64 {
                 let f = hz(m.chord[k] + 12)
-                let d = 60.0 + k.to_f32() * 60.0
+                let d = climb[k]
                 let sp = (k.to_f32() - 1.5) * 0.40
                 m.sfx.chime(f, 0.142, sp, 330.0 + k.to_f32() * 50.0, d)
                 m.sfx.layer(.Sine, .Bypass, f * 2.012, f * 2.0, 80.0, 4000.0, 4000.0, 1.0,
@@ -462,7 +486,7 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
         .Gun | .Graze => 0.0
         .Enemy | .Hit | .BossHit => 0.08
         .BossCharge => 0.18
-        .BossBeam => 0.36
+        .Damage | .BossBeam => 0.36
         .Large => 0.44
         .Breakup | .Bomb => 0.58
         .Lost | .Over => 0.52

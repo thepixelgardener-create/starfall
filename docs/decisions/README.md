@@ -12,6 +12,7 @@ live in [`docs/invariants.md`](../invariants.md).
 | [0004](0004-audio-process.md) | Isolate audio synthesis and playback from the game loop | Accepted |
 | [0005](0005-sdl3-audio-stream.md) | Play audio via SDL3 stream inside the isolated mixer child | Accepted |
 | [0006](0006-campaign-overdrive-direction.md) | Four-faction 100-level campaign and Overdrive combat direction | Accepted |
+| [0007](0007-flight-feedback.md) | Teach wing passes in flight and separate campaign records | Accepted |
 
 ## Adding a decision
 

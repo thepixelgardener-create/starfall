@@ -111,7 +111,9 @@ pub struct BossPart {
 
 @derive(Copy)
 pub struct Shot {
-    x: i64, y: i64, dx: i64, dy: i64, live: bool = true, grazed: bool = false,
+    x: i64, y: i64, dx: i64, dy: i64, live: bool = true, skimming: bool = false,
+    /// Training pair only, -1 for the left wing and 1 for the right.
+    guide: i64 = 0,
     kind: u8 = 0, curtain: bool = false,
 }
 
@@ -123,7 +125,7 @@ pub struct Drop { kind: DropKind, x: i64, y: i64, live: bool = true }
 pub struct Spark { x: i64, y: i64, dx: i64, dy: i64, char: u8, delay: u64 = 0, age: u64 = 0, life: u64 }
 
 @derive(Copy, Eq)
-pub enum BlastKind { Fire, Wave }
+pub enum BlastKind { Fire, Wave, Impact, Break }
 
 /// An explosion, or just a ring of light. `size` is in cells across from its middle. The rendered
 /// look draws these; they never touch anything.
@@ -184,6 +186,8 @@ pub struct World {
     grazes: u64 = 0,
     graze_streak: u64 = 0,
     graze_flash: u64 = 0,
+    graze_gain: u64 = 0,
+    drill_lane: i64 = 0,
     /// Starting level (1, 26, 51, or 76), completed 25-level Acts, and level-100 victory flag.
     start_level: u64 = 1,
     acts_cleared: u64 = 0,
@@ -428,7 +432,7 @@ pub fn World.boss_waiting(w: World) -> bool {
 /// Levels cleared in this run, including the current celebration and excluding skipped Acts.
 pub fn World.sectors_cleared(w: World) -> u64 { w.sector - w.start_level + (if w.victory > 0 { 1 } else { 0 }) }
 
-/// Installs one of three between-stage hangar upgrades (0 = Overdrive, 1 = Aegis, 2 = Thrusters).
+/// Installs one of three between-stage hangar upgrades (0 = Rapid Fire, 1 = Aegis, 2 = Thrusters).
 pub fn World.apply_upgrade(mut w: World, choice: u64) {
     // The hangar hid the arrival notice. Show it after the upgrade, once.
     if w.upgrade_pending {
@@ -445,9 +449,9 @@ pub fn World.apply_upgrade(mut w: World, choice: u64) {
         w.ship_cue(.GunUp)
         if maxed {
             w.earn(1000)
-            w.say("OVERDRIVE MAX +${w.worth(1000)}", 50)
+            w.say("RAPID FIRE MAX +${w.worth(1000)}", 50)
         } else {
-            w.say("OVERDRIVE LV ${w.upg_fire}", 50)
+            w.say("RAPID FIRE LV ${w.upg_fire}", 50)
         }
     } else if choice == 1 {
         let maxed = w.upg_hull >= MAX_UPGRADE && w.lives >= MAX_LIVES && w.shield >= MAX_SHIELD
@@ -527,7 +531,8 @@ priv fn World.age_effects(mut w: World) {
     w.flash = less(w.flash)
     w.shake = less(w.shake)
     w.graze_flash = less(w.graze_flash)
-    w.overdrive_left = less(w.overdrive_left)
+    // Preserve the earned six seconds through celebration, hangar and warp.
+    if w.victory == 0 && w.warp == 0 && !w.boss_waiting() { w.overdrive_left = less(w.overdrive_left) }
     for s in mut w.sparks {
         if s.delay > 0 { s.delay -= 1 } else {
             s.age += 1
@@ -577,7 +582,7 @@ priv fn World.move_ship(mut w: World, steer: Steer) {
     w.lean = if w.ship_x < from { -1 } else if w.ship_x > from { 1 } else { 0 }
 }
 
-/// Steps between shots (accelerated by Overdrive upgrades and Hyper-Stream Break).
+/// Steps between shots (accelerated by Rapid Fire upgrades and Hyper-Stream Break).
 pub fn World.reload(w: World) -> u64 {
     if w.overdrive_left > 0 { return 3 }
     let base: u64 = if w.gun >= 4 { 7 } else { 9 }
@@ -598,7 +603,7 @@ priv fn World.fire(mut w: World) {
         w.shots.push(Shot { x: nose - 2 * CELL, y: y + CELL, dx: -lean, dy: -CELL })
         w.shots.push(Shot { x: nose + 2 * CELL, y: y + CELL, dx: lean, dy: -CELL })
     }
-    // A full gun can't reload any faster, so the last level of Overdrive widens it.
+    // A full gun can't reload any faster, so the last level of Rapid Fire widens it.
     if w.gun >= MAX_GUN && w.upg_fire >= MAX_UPGRADE {
         w.shots.push(Shot { x: nose - 2 * CELL, y: y + CELL, dx: -CELL / 3, dy: -CELL })
         w.shots.push(Shot { x: nose + 2 * CELL, y: y + CELL, dx: CELL / 3, dy: -CELL })
@@ -794,7 +799,7 @@ pub fn World.ignite_overdrive(mut w: World) {
     w.graze_streak = 0
     w.flash = std.num.max(w.flash, 8)
     w.shake = std.num.max(w.shake, 10)
-    w.ring(24, 26)
+    w.ring(24, 26, .Break)
     w.ship_cue(.Overdrive)
     let f = level_faction(w.sector)
     let radius = (if f == .SpaceSI { 13i64 } else { 9 }) * CELL
@@ -803,6 +808,7 @@ pub fn World.ignite_overdrive(mut w: World) {
     let sy = w.ship_y + CELL
     let canceled: u64 = 0
     for i in 0..w.foe_shots.len() {
+        if w.foe_shots[i].guide != 0 { continue }
         let dx = w.foe_shots[i].x - sx
         let dy = w.foe_shots[i].y - sy
         if dx * dx + dy * dy <= r2 {
@@ -820,8 +826,10 @@ pub fn World.ignite_overdrive(mut w: World) {
         let bonus = canceled * 30 * w.multiplier()
         w.prizes.push(Prize { x: sx - CELL, y: sy - CELL, points: w.worth(bonus) })
         w.earn(bonus)
+        w.say("BREAK / ${canceled} CLEARED", 85)
+    } else {
+        w.say("OVERDRIVE: ${f.resonance_name()}", 85)
     }
-    w.say("OVERDRIVE: ${f.resonance_name()}", 85)
 }
 
 /// Starts the world directly at one of the 4 Faction Acts (0=Machines L1, 1=Aliens L26, 2=Tau L51, 3=Space SI L76).
@@ -1023,7 +1031,7 @@ pub fn World.win_level(mut w: World) {
     w.boss_expose = 0
     w.lane_left = 0
     w.later.retain { n => n.text == EXTRA_SHIP }
-    w.say("* LEVEL ${w.sector} CLEAR *", LEVEL_CLEAR_STEPS - 30)
+    w.say("* LEVEL ${level_number(w.sector)} CLEAR *", LEVEL_CLEAR_STEPS - 30)
 }
 
 /// The boss is beaten: the sky clears, and `VICTORY_STEPS` go by to watch it blow up.
@@ -1051,7 +1059,7 @@ priv fn World.win_sector(mut w: World) {
     }
     w.bosses_beaten += 1
     if is_act_finale(w.sector) { w.acts_cleared += 1 }
-    if w.sector == TOTAL_LEVELS { w.campaign_won = true }
+    if level_number(w.sector) == TOTAL_LEVELS { w.campaign_won = true }
     // Nobody wants to hear about the fight any more, but a ship won in it is still news.
     w.later.retain { n => n.text == EXTRA_SHIP }
     w.say("* ${level_boss_name(w.sector)} DOWN *", VICTORY_STEPS - FANFARE_AT)
@@ -1067,7 +1075,7 @@ pub fn World.celebrate(mut w: World) {
         if w.boss_cleared && is_act_finale(w.sector) {
             if w.lives < MAX_LIVES { w.lives += 1 }
             let f = level_faction(w.sector)
-            if w.sector == TOTAL_LEVELS {
+            if level_number(w.sector) == TOTAL_LEVELS {
                 w.earn(50_000)
                 w.say("* 100/100 VICTORY! *", fanfare)
             } else {
@@ -1456,58 +1464,47 @@ priv fn World.bonus(mut w: World, d: Drop) {
 }
 
 priv fn World.hit_ship(mut w: World) {
-    if w.safe > 0 || w.victory > 0 { return }
+    if w.victory > 0 { return }
+    // Easy launch protection can outlast the first pair on short terminal fields.
+    if w.safe > 0 && w.drill_lane == 0 { return }
     let x = cell_of(w.ship_x)
     let y = cell_of(w.ship_y)
     // Only the middle of the ship can be shot, so near misses are misses — and wing passes GRAZE!
     for i in 0..w.foe_shots.len() {
         let s = w.foe_shots[i]
         let row = cell_of(s.y) - y
+        if w.safe > 0 && s.guide == 0 { continue }
         if cell_of(s.x) == x + 2 && row >= 0 && row < SHIP_HEIGHT {
             w.foe_shots[i].y = w.height * CELL
+            if s.guide != 0 { continue }
             w.hurt_ship()
             return
         }
     }
-    // Signature Hook: outer wing columns (x+1, x+3) graze passing enemy bullets to charge Overdrive!
-    // Accumulate Overdrive charge during iteration and trigger ignition AFTER the loop so bullet-cancel
-    // never shrinks `w.foe_shots` while iterating over it.
-    let graze_charge: u64 = 0
+    // A wing spark is provisional. The shot can still cross the nose until
+    // it passes the tail. Retire completed shots before ignition can cancel them.
+    let before = w.grazes
     for i in 0..w.foe_shots.len() {
         let s = w.foe_shots[i]
-        if s.grazed { continue }
-        let cx = cell_of(s.x)
         let row = cell_of(s.y) - y
-        if (cx == x + 1 || cx == x + 3) && row >= -1 && row <= SHIP_HEIGHT {
-            w.foe_shots[i].grazed = true
+        if w.safe > 0 && s.guide == 0 { continue }
+        if !s.skimming {
+            let side = cell_of(s.x) - x - 2
+            if side.abs() != 1 || row < -1 || row >= SHIP_HEIGHT { continue }
+            w.foe_shots[i].skimming = true
+            w.sparks.push(Spark { x: s.x, y: s.y, dx: side * 18, dy: -16, char: '~', life: 10 })
+        } else if row >= SHIP_HEIGHT && s.y < w.height * CELL {
+            w.foe_shots[i].live = false
             w.grazes += 1
-            w.graze_flash = 12
             if w.combo > 0 { w.combo_left = std.num.min(w.combo_left + 28, COMBO_STEPS) }
-            let pts = 25 * w.multiplier()
-            w.earn(pts)
-            let wx = cx * CELL + CELL / 2
-            let wy = s.y
-            w.sparks.push(Spark { x: wx, y: wy, dx: (cx - (x + 2)) * 18, dy: -16, char: '*', life: 10 })
-            w.sparks.push(Spark { x: wx, y: wy, dx: (cx - (x + 2)) * 10, dy: 14, char: '~', life: 9 })
-            if w.grazes == 1 || w.grazes % 3 == 0 {
-                w.prizes.push(Prize { x: wx - CELL, y: wy - CELL, points: w.worth(pts) })
-            }
-            w.ship_cue(.Graze)
-            // The Tau Faction Resonance: grazing during Overdrive restores +1 shield every 6 grazes!
-            if w.overdrive_left > 0 && level_faction(w.sector) == .Tau {
-                w.graze_streak += 1
-                if w.graze_streak >= 6 && w.shield < MAX_SHIELD {
-                    w.graze_streak = 0
-                    w.shield += 1
-                    w.ship_cue(.ShieldUp)
-                    w.say("PULSE AEGIS +SHIELD", 65)
-                }
-            } else {
-                graze_charge += 12
-            }
+            w.earn(25 * w.multiplier())
         }
     }
-    if graze_charge > 0 { w.charge_overdrive(graze_charge) }
+    if w.grazes > before {
+        w.foe_shots.retain { s => s.live }
+        w.finish_graze(w.grazes - before)
+    }
+    if w.safe > 0 { return }
     w.repel_bulwarks()
     let x = cell_of(w.ship_x)
     let y = cell_of(w.ship_y)
@@ -1530,9 +1527,28 @@ priv fn World.hit_ship(mut w: World) {
     }
 }
 
+/// Settle simultaneous passes together, with one chime and one legible readout.
+priv fn World.finish_graze(mut w: World, count: u64) {
+    w.graze_flash = 42
+    w.graze_gain = 0
+    w.ship_cue(.Graze)
+    if w.overdrive_left == 0 {
+        w.graze_gain = std.num.min(100 - w.overdrive, count * 12)
+        w.charge_overdrive(w.graze_gain)
+    } else if level_faction(w.sector) == .Tau {
+        w.graze_streak += count
+        if w.graze_streak >= 6 && w.shield < MAX_SHIELD {
+            w.graze_streak %= 6
+            w.shield += 1
+            w.ship_cue(.ShieldUp)
+            w.say("PULSE AEGIS +SHIELD", 65)
+        }
+    }
+}
+
 /// A ring of light running outwards from the ship.
-priv fn World.ring(mut w: World, size: i64, life: u64) {
-    w.blasts.push(Blast { kind: .Wave, x: w.ship_x + SHIP_WIDTH * CELL / 2, y: w.ship_y + SHIP_HEIGHT * CELL / 2, size, life })
+priv fn World.ring(mut w: World, size: i64, life: u64, kind: BlastKind = .Wave) {
+    w.blasts.push(Blast { kind, x: w.ship_x + SHIP_WIDTH * CELL / 2, y: w.ship_y + SHIP_HEIGHT * CELL / 2, size, life })
 }
 
 priv fn World.hurt_ship(mut w: World) {
@@ -1542,10 +1558,11 @@ priv fn World.hurt_ship(mut w: World) {
     w.combo_left = 0
     w.overdrive_left = 0
     w.overdrive /= 2
+    w.graze_flash = 0
     if w.shield > 0 {
         w.shield -= 1
-        w.ship_cue(.Shield)
-        w.ring(7, 22)
+        w.ship_cue(.Damage)
+        w.ring(7, 22, .Impact)
         w.say("SHIELD HIT", 60)
         return
     }
@@ -1564,7 +1581,7 @@ priv fn World.hurt_ship(mut w: World) {
     }
     w.shake = 24
     w.blasts.push(Blast { x: w.ship_x + SHIP_WIDTH * CELL / 2, y: w.ship_y + SHIP_HEIGHT * CELL / 2, size: 8, life: 46 })
-    w.ring(20, 40)
+    w.ring(20, 40, .Impact)
     w.lives -= 1
     w.ship_cue(.Lost)
     if w.gun > 1 { w.gun -= 1 }
@@ -1573,7 +1590,9 @@ priv fn World.hurt_ship(mut w: World) {
 
 /// Whether there is anything in the sky for a bomb to hit. A boss on its way in is out of reach.
 pub fn World.has_targets(w: World) -> bool {
-    !w.foe_shots.is_empty() || w.foes.len() > (if w.boss_waiting() { 1 } else { 0 })
+    if w.foes.len() > (if w.boss_waiting() { 1 } else { 0 }) { return true }
+    for shot in w.foe_shots { if shot.guide == 0 { return true } }
+    false
 }
 
 /// Clears the sky: destroys every shot and small foe, and hurts a boss and all its parts. A bomb is
@@ -1584,7 +1603,7 @@ pub fn World.bomb(mut w: World) -> bool {
     w.ship_cue(.Bomb)
     w.flash = 14
     w.ring(64, 44)
-    w.foe_shots.clear()
+    w.foe_shots.retain { s => s.guide != 0 }
     let boss_offscreen = w.boss_waiting()
     // The parts go first, so a boss that loses its shield pod takes the full force.
     if !boss_offscreen {

@@ -38,7 +38,9 @@ pub struct Game {
     reduced_motion: bool = false,
     motion_until: u64 = 0,
     world: World,
+    /// Best so far in this category and the score to beat at launch.
     best: u64 = 0,
+    start_best: u64 = 0,
     seed: u64,
     held: Held = Held {},
     /// Counts every step, playing or not.
@@ -62,6 +64,8 @@ pub struct Game {
     start_faction: i32 = 0,
     /// Between-stage ship upgrade hangar state, and the `clock` when it opened.
     upgrading: bool = false,
+    /// The Architect's defeat pauses at the hangar entrance until the player opts into a loop.
+    summary: bool = false,
     upgrade_pick: i32 = 0,
     opened: u64 = 0,
     /// Flies a demo behind the title instead of just drifting, until `demo_ends` on the `clock`.
@@ -112,10 +116,13 @@ priv fn Game.launch(mut g: Game) {
     g.world = World.new(width, height, g.seed)
     g.world.set_difficulty(g.difficulty)
     g.world.start_at_faction(g.start_faction)
+    g.best = g.selected_score()
+    g.start_best = g.best
     // Keys that are down already steer from the first step.
     g.mouse = .None
     g.attract = false
     g.upgrading = false
+    g.summary = false
     g.upgrade_pick = 0
     g.counted = false
     g.fresh = 0
@@ -137,9 +144,31 @@ pub fn Game.finish_run(mut g: Game) {
 }
 
 priv fn Game.note_best(mut g: Game) {
-    if g.world.score <= g.best { return }
-    g.best = g.world.score
-    g.new_best = true
+    g.best = std.num.max(g.best, g.world.score)
+    g.new_best = g.world.score > g.start_best
+}
+
+/// The active leaderboard changes only on the title or on launch.
+pub fn Game.display_best(g: Game) -> u64 {
+    if g.phase == .Title { g.selected_score() } else if g.new_best { g.start_best } else { g.best }
+}
+
+/// A shot still in flight can take down the Architect after the last ship is lost.
+pub fn Game.last_shot_win(g: Game) -> bool {
+    g.phase == .Over && g.world.victory > 0 && g.world.boss_cleared && level_number(g.world.sector) == TOTAL_LEVELS
+}
+
+/// During the victory summary the world has prepared the next level behind the scenes.
+pub fn Game.display_sector(g: Game) -> u64 {
+    if g.summary { g.world.sector - 1 } else { g.world.sector }
+}
+
+pub fn Game.loop_label(g: Game) -> str { "LOOP ${sector_loop(g.world.sector) + 1}" }
+
+pub fn Game.run_summary(g: Game) -> str {
+    let count = g.world.sectors_cleared()
+    let levels = if count == 1 { "LEVEL" } else { "LEVELS" }
+    "ACT ${level_faction(g.world.start_level).act_roman()} START  //  $count $levels CLEARED"
 }
 
 /// Medals this run has earned that aren't among `had`.
@@ -169,6 +198,7 @@ pub fn Game.to_title(mut g: Game) {
     g.finish_run()
     g.phase = .Title
     g.upgrading = false
+    g.summary = false
     g.mouse = .None
     g.end_demo()
 }
@@ -185,6 +215,13 @@ pub fn Game.bomb(mut g: Game) -> bool {
 
 /// Installs a hangar upgrade and records it in the replay.
 pub fn Game.choose_upgrade(mut g: Game, choice: u64) {
+    if g.summary {
+        // This press confirms the loop. Never spend the upgrade with the same input.
+        g.summary = false
+        g.opened = g.clock
+        g.upgrade_pick = 0
+        return
+    }
     let pick = std.num.min(choice, 2)
     g.check_tape()
     g.tape.upgrade(pick)
@@ -273,6 +310,15 @@ pub fn Game.tick(mut g: Game) {
                 g.opened = g.clock
                 g.mouse = .None
                 g.world.lean = 0
+                if g.world.campaign_won && level_number(g.world.sector) == 1 {
+                    g.summary = true
+                    g.toast_until = 0
+                    g.note_best()
+                    g.fresh |= g.medals_since(g.profile.medals)
+                    g.profile.milestones(g.world)
+                    g.profile.medals |= g.fresh
+                    g.unsaved = true
+                }
                 return
             }
             let steer = g.steer()
@@ -330,7 +376,7 @@ pub fn Game.on_event(mut g: Game, ev: terminal.Event) -> tui.Action {
             let mx = ((col.to_f32() + 0.5 - g.frame.left) * cell).to_i64()
             let my = ((row.to_f32() + 0.5 - g.frame.top) * cell).to_i64()
             if g.phase == .Playing && g.upgrading {
-                g.upgrade_pick = g.hangar_slot_for_x(mx)
+                if !g.summary { g.upgrade_pick = g.hangar_slot_for_x(mx) }
                 if kind == terminal.MOUSE_PRESS && button == 0 && g.hangar_ready() {
                     g.choose_upgrade(g.upgrade_pick.to_u64())
                 }
@@ -411,6 +457,11 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
             g.mix_until = 0
             g.sound = match g.sound { .All => .Effects, .Effects => .Silent, .Silent => .All }
             g.sound_until = g.clock + 100
+            return .Redraw
+        }
+        if g.summary {
+            if code == 't' { g.to_title() }
+            else if (code == ' ' || code == terminal.KEY_ENTER) && g.hangar_ready() { g.choose_upgrade(0) }
             return .Redraw
         }
         if code == '1' || code == '2' || code == '3' {

@@ -811,7 +811,8 @@ priv fn Scene.place_lamps(mut s: Scene, w: World, l: Lens) {
     }
     for shot in w.foe_shots {
         let (x, y) = l.at(shot.x, shot.y, 0.5, 0.5)
-        s.canvas.lamp(x, y, Rgb { r: 3.0, g: 0.35, b: 1.0 }.times(size))
+        let ink = if shot.guide != 0 { Rgb.hex(0x33FFEE) } else { Rgb { r: 3.0, g: 0.35, b: 1.0 } }
+        s.canvas.lamp(x, y, ink.times(size))
     }
     for d in w.drops {
         let (x, y) = l.at(d.x, d.y, 1.5, 0.5)
@@ -1158,6 +1159,8 @@ priv fn Scene.draw_blast(mut s: Scene, b: Blast, l: Lens) {
     let ink: Rgb = match b.kind {
         .Fire => Rgb { r: 1.5, g: 0.8, b: 0.45 }
         .Wave => Rgb { r: 0.5, g: 1.1, b: 2.2 }
+        .Impact => Rgb { r: 2.8, g: 0.45, b: 0.15 }
+        .Break => Rgb { r: 2.8, g: 1.7, b: 0.18 }
     }
     let ring = full * grown * 1.45
     let thick = std.f32.max(full * 0.10 * left, 1.0) + 0.5
@@ -1221,7 +1224,7 @@ priv fn Scene.draw_fire(mut s: Scene, w: World, l: Lens) {
         let left = 1.0 - spark.age.to_f32() / spark.life.to_f32()
         let (x, y) = l.at(spark.x, spark.y, 0.5, 0.5)
         let back = 2.4 * l.scale / CELL.to_f32()
-        let ink = fire(left * 1.25).times(0.9)
+        let ink = if spark.char == '~' { Rgb.hex(0x33FFEE).times(left * 2.0) } else { fire(left * 1.25).times(0.9) }
         s.canvas.streak(x, y, x - spark.dx.to_f32() * back, y - spark.dy.to_f32() * back * 2.0, std.f32.max(l.scale * 0.24 * left, 0.9), ink)
     }
     for i in 0..w.blasts.len() { s.draw_blast(w.blasts[i], l) }
@@ -1235,7 +1238,9 @@ priv fn Scene.draw_fire(mut s: Scene, w: World, l: Lens) {
         let (x, y) = l.at(shot.x, shot.y, 0.5, 0.5)
         let beat = 1.0 + 0.18 * std.f32.sin(w.step.to_f32() * 0.5 + units(shot.x))
         let back = (if shot.kind == 1 { 4.8 } else { 3.0 }) * l.scale / CELL.to_f32()
-        if shot.kind == 1 {
+        if shot.guide != 0 {
+            s.canvas.glow(x, y, l.scale, Rgb { r: 0.35, g: 3.5, b: 3.1 })
+        } else if shot.kind == 1 {
             s.canvas.streak(x, y, x - shot.dx.to_f32() * back, y - shot.dy.to_f32() * back * 2.0, l.scale * 0.85, fac_glow)
             s.canvas.glow(x, y, l.scale * 0.85, Rgb { r: 3.4, g: 3.4, b: 3.4 })
         } else if shot.kind == 2 {

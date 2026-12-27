@@ -5,7 +5,7 @@
 /// change to the rules makes old replays play out differently: bump `VERSION` with it.
 namespace starfall
 
-priv const VERSION: str = "SFR4"
+priv const VERSION: str = "SFR5"
 /// A day of play, more than any run lasts.
 priv const MAX_STEPS: u64 = 24 * 3600 * STEPS_PER_SECOND
 /// The largest sky a replay may ask for.
@@ -281,6 +281,7 @@ priv fn meeting(ship_y: i64, y: i64, tall: i64, speed: i64) -> Option<(i64, i64)
 priv fn threats(w: World) -> Vec<Threat> {
     let found: Vec<Threat> = []
     for s in w.foe_shots {
+        if s.guide != 0 { continue }
         // A row of slack above, for a shot part way into its cell.
         if meeting(w.ship_y, s.y, CELL, s.dy) is .Some(when) {
             if when.0 <= LOOK_SHOTS { found.push(Threat { from: when.0, to: when.1, x: s.x, width: CELL, dx: s.dx, weight: HIT }) }
@@ -324,6 +325,12 @@ priv fn danger(from: i64, goal: i64, dangers: [Threat], cap: i64) -> i64 {
 /// The left of the ship where the pilot would like to be, were nothing in its way.
 priv fn wish(w: World) -> i64 {
     if w.lane_left > 0 { return (w.lane - 2) * CELL }
+    // Demonstrate how to thread the training pair in the attract flight.
+    for s in w.foe_shots {
+        if s.guide != 0 && s.y < w.ship_y + SHIP_HEIGHT * CELL {
+            return s.x - (2 + s.guide) * CELL
+        }
+    }
     // A pickup that is nearly down, and near enough to reach in time.
     let near: i64 = std.i64.MAX
     let goal: Option<i64> = .None

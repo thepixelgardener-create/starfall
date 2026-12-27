@@ -336,7 +336,7 @@ static void title(const FrameData *s, const char *news) {
     float x = W * .092f, y = H * .345f - 110 * base;
     float u = 2.6f * base;
     wordmark(x, y, base * 4.85f);
-    text(x + 2 * base, y + 252 * base, 1.50f * base, "100 LEVELS  //  4 FACTIONS  //  GRAZE -> OVERDRIVE", CYAN);
+    text(x + 2 * base, y + 252 * base, 1.50f * base, "SKIM SHOTS WITH YOUR WINGS  //  IGNITE OVERDRIVE", CYAN);
     launch(x - 10 * base, y + 286 * base, u, "LAUNCH", s->clock);
     if (s->best > 0 || s->medals > 0) {
         char best[96];
@@ -427,8 +427,13 @@ static void overdrive_meter(const FrameData *s, float u) {
     rect(x + w - 1.5f * u, y, 1.5f * u, h, accent, 255);
     if (active) {
         rect(x, y, w, 1.2f * u, accent, 230);
-        text(x + 6 * u, y + 5 * u, .95f * u, "OVERDRIVE X2", accent);
-        text(x + 6 * u, y + 17 * u, .86f * u, resonance_label(s->faction), WHITE);
+        int tenths = (s->overdrive_left + 5) / 6;
+        char remaining[16];
+        snprintf(remaining, sizeof remaining, "%d.%dS", tenths / 10, tenths % 10);
+        text(x + 6 * u, y + 5 * u, .95f * u, "OVERDRIVE", accent);
+        right(x + w - 6 * u, y + 5 * u, .95f * u, remaining, WHITE);
+        text(x + 6 * u, y + 18 * u, .86f * u, resonance_label(s->faction), WHITE);
+        right(x + w - 6 * u, y + 17 * u, 1.1f * u, "X2", accent);
     } else {
         text(x + 6 * u, y + 5 * u, .92f * u, "OVERDRIVE", DIM);
         char pct[16];
@@ -440,6 +445,10 @@ static void overdrive_meter(const FrameData *s, float u) {
     }
     rect(x + 6 * u, y + 32 * u, w - 12 * u, 4.5f * u, 0x1D2942, 245);
     rect(x + 6 * u, y + 32 * u, (w - 12 * u) * fill, 4.5f * u, accent, 255);
+    if (active) {
+        for (int i = 1; i < 6; i++)
+            rect(x + 6 * u + (w - 12 * u) * i / 6.f, y + 32 * u, u, 4.5f * u, DARK, 220);
+    }
 }
 
 // The running chain: how many kills, what each pays, and how long is left for the next. It stands
@@ -602,11 +611,30 @@ static void message(const FrameData *s, const char *sector, const char *wave, co
     else
         snprintf(line, sizeof line, "%s", notice);
     fade = SDL_min(s->notice / 14.f, 1.f);
-    if (banner || !(alarm || cheer || arrival)) {
+    if (banner || (alarm && s->boss) || !(alarm || cheer || arrival)) {
         float size = 1.21f * u, w = span(line, size) + 10 * size;
         bool exposed = s->boss == 3 && !compact_hud();
         float y = header_height() + (parts_below_header || exposed ? 19 * u : 8 * u);
-        int color = s->boss ? PINK : AMBER;
+        bool hint = !strcmp(line, "SKIM SHOTS WITH WINGS") || !strcmp(line, "FOLLOW THE GAP");
+        bool hit = !strcmp(line, "SHIELD HIT") || !strcmp(line, "SHIP LOST");
+        bool cleared = !strncmp(line, "BREAK / ", 8);
+        bool drive = cleared || !strncmp(line, "OVERDRIVE: ", 11);
+        int color = hint ? CYAN : drive ? AMBER : hit || s->boss ? PINK : AMBER;
+        // Put boss calls alongside the action whenever there is room. A
+        // full-width warning across the hull can conceal incoming shots.
+        bool charge = !strncmp(line, "CHARGE / ", 9);
+        if (!s->demo && (charge || drive || (s->boss && alarm)) && screen.left >= 122 * u) {
+            float x = screen.left - 118 * u, top = screen.top + .19f * screen.tall;
+            const char *tag = charge ? "INCOMING" : drive ? "SLIPSTREAM" : "WARNING";
+            const char *body = charge ? line + 9 : cleared ? line + 8 : drive ? "DOUBLE SCORE" : line;
+            float k = fminf(1.13f * u, 92 * u / fmaxf(span(body, 1), 1.f));
+            rect(x, top, 104 * u, 35 * u, DARK, 233);
+            rect(x, top, 104 * u, 1.3f * u, color, 255);
+            text(x + 6 * u, top + 6 * u, .9f * u, tag, color);
+            text(x + 6 * u, top + 19 * u, k, body, WHITE);
+            fade = 1.f;
+            return;
+        }
         rect(W * .5f - w * .5f, y - 3 * size, w, 13 * size, DARK, 207);
         rect(W * .5f - w * .5f, y - 3 * size, size, 13 * size, color, 255);
         rect(W * .5f + w * .5f - size, y - 3 * size, size, 13 * size, color, 255);
@@ -647,9 +675,108 @@ static void demo(const FrameData *s, float u) {
         wordmark(12 * u + room * .06f, screen.top + screen.tall * .08f, room * .9f / 106.f);
 }
 
+// Gold star trails around the final report. They sit behind the panel and
+// use only the presentation clock, so a long victory pause costs no sim steps.
+static void victory_sky(const FrameData *s, float t) {
+    float time = s->reduced_motion ? 0.f : s->clock;
+    float horizon = header_height(), height = H - horizon;
+    for (int i = 0; i < 80; i++) {
+        float speed = .04f + .015f * (i % 5);
+        float age = fmodf(time * speed + i * .618034f, 1.f);
+        float x = W * fmodf(i * .317117f + .06f, 1.f);
+        float y = H - age * height;
+        float core = t * (1.4f + .55f * (i % 4));
+        int a = (int)(205.f * sinf(age * 3.14159f));
+        int tint = i % 4 == 0 ? CYAN : AMBER;
+        rect(x, y, core, core, WHITE, a);
+        rect(x, y + core, core, core * 4.f, tint, a / 3);
+        if (i % 3 == 0) {
+            rect(x - core * 2.f, y, core * 5.f, core, tint, a / 2);
+            rect(x, y - core * 2.f, core, core * 5.f, tint, a / 2);
+        }
+    }
+}
+
+// The run report stays on screen until the player chooses a retry or the next loop.
+// The goal and medal text come from the same rules as the terminal display.
+static void results(const FrameData *s, const char *sector, const char *next, const char *goal, const char *news) {
+    bool won = s->phase == 5;
+    bool keep_flying = won && s->lives > 0;
+    const int accent = won ? AMBER : PINK;
+    float t = fminf(H / 660, W / 750);
+    float mid = W * .5f, x = mid - 348 * t, y = (H + header_height()) * .5f - 240 * t;
+    float w = 696 * t, h = 480 * t;
+    float pulse = s->reduced_motion ? .5f : .5f + .5f * sinf(s->clock * 4.f);
+    char buf[128];
+    fade = SDL_clamp(s->panel, 0.f, 1.f);
+    rect(0, header_height(), W, H - header_height(), DARK, 100);
+    if (won) victory_sky(s, t);
+    rect(x, y, w, h, 0x050B20, 245);
+    if (won) {
+        strip(x, y, x, y + 145 * t, w, w, 0x4A2A14, 0x050B20, 190);
+        // The four Act colors meet above the final score.
+        for (int i = 0; i < 4; i++) {
+            float cx = mid + (i - 1.5f) * 22.f * t, cy = y + 101 * t;
+            float r = t * 5.5f;
+            int color = faction_color(i);
+            strip(cx, cy - r, cx - r, cy, 0, 2 * r, WHITE, color, 255);
+            strip(cx - r, cy, cx, cy + r, 2 * r, 0, color, 0x6E4525, 255);
+        }
+    }
+    rect(x, y, w, 4 * t, accent, 245);
+    rect(x, y + h - 2 * t, w, 2 * t, 0x3E659F, 220);
+    for (int i = 0; i < 2; i++) {
+        float edge = x + i * (w - 2 * t);
+        rect(edge, y, 2 * t, h, 0x3E659F, 230);
+        rect(edge, y, 2 * t, 52 * t, accent, 245);
+    }
+    snprintf(buf, sizeof buf, "LEVEL %02d/100  //  %s  [%s]", s->sector, sector, faction_short(s->faction));
+    center(mid, y + 24 * t, 1.94f * t, buf, won ? AMBER : faction_color(s->faction));
+    const char *heading = won ? "THE ARCHITECT FALLS" : "GAME OVER";
+    float title_size = (won ? 4.9f : 5.9f) * t;
+    center(mid + 2 * t, y + 54 * t, title_size, heading, blend(DARK, accent, .55f));
+    center(mid, y + 51 * t, title_size, heading, WHITE);
+    if (s->record) {
+        if (s->best > 0) snprintf(buf, sizeof buf, "NEW BEST  %07d   +%d", s->score, s->score - s->best);
+        else snprintf(buf, sizeof buf, "NEW BEST  %07d", s->score);
+    } else {
+        snprintf(buf, sizeof buf, "SCORE  %07d    BEST  %07d", s->score, s->best);
+    }
+    center(mid, y + 116 * t, fminf(2.9f * t, (w - 30 * t) / span(buf, 1.f)), buf,
+           s->record ? blend(AMBER, WHITE, pulse * .65f) : AMBER);
+
+    const char *labels[4] = {"BOSSES", "GRAZES", "BEST CHAIN", "MEDALS"};
+    int values[4] = {s->bosses, s->grazes, s->best_chain, s->medals};
+    rect(x + 24 * t, y + 159 * t, w - 48 * t, 76 * t, 0x102043, 210);
+    for (int i = 0; i < 4; i++) {
+        float left = x + (24 + 162 * i) * t;
+        if (i) rect(left, y + 173 * t, t, 48 * t, 0x345385, 230);
+        center(left + 81 * t, y + 173 * t, 1.9f * t, labels[i], CYAN);
+        snprintf(buf, sizeof buf, "%d%s", values[i], i == 3 ? "/10" : "");
+        center(left + 81 * t, y + 198 * t, fminf(3.f * t, 148.f * t / span(buf, 1.f)), buf, WHITE);
+    }
+    if (!news[0]) news = won ? "VICTORY" : "FLIGHT REPORT";
+    center(mid, y + 255 * t, fminf(t * 1.9f, (w - 48 * t) / span(news, 1.f)), news, AMBER);
+    center(mid, y + 283 * t, fminf(t * 2.15f, (w - 48 * t) / span(goal, 1.f)), goal, WHITE);
+    if (keep_flying)
+        snprintf(buf, sizeof buf, "KEEP YOUR SHIP, UPGRADES AND SCORE  //  %s", diff_label(s->difficulty));
+    else
+        snprintf(buf, sizeof buf, "RETRY ACT [C]  %s     DIFFICULTY [TAB]  %s",
+                 faction_short(s->start_faction), diff_label(s->difficulty));
+    center(mid, y + 329 * t, t * 1.94f, buf, diff_color(s->difficulty));
+    const char *action = keep_flying ? next : "RETRY";
+    float size = t * 2.65f;
+    if (s->ready)
+        launch(mid - (42 + 3 * strlen(action)) * size, y + 364 * t, size, action, s->reduced_motion ? 0.f : s->clock);
+    center(mid, y + 445 * t, t * 1.9f, "M  AUDIO MODE      T  TITLE      Q  QUIT", DIM);
+    fade = 1.f;
+}
+
 static void hud(const FrameData *s, const char *sector, const char *wave, const char *notice, const char *news,
                 const Instance *objects, size_t count) {
     char buf[128];
+    const char *next = wave;
+    if (s->phase == 5) wave = "VICTORY";
     float h = header_height();
     float u = h / 27.f, mid = W * .48f;
     rect(0, 0, W, h, 0x060B20, 245);
@@ -842,7 +969,7 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
         center(W * .5f, cy + 24 * t, 3.8f * t, "STAGE CLEAR  //  SHIP UPGRADE", WHITE);
         snprintf(buf, sizeof buf, "NEXT: LEVEL %02d/100  %s  (%s)", s->sector, sector, diff_label(s->difficulty));
         center(W * .5f, cy + 66 * t, 1.75f * t, buf, CYAN);
-        static const char *titles[3] = {"OVERDRIVE", "AEGIS HULL", "THRUSTERS"};
+        static const char *titles[3] = {"RAPID FIRE", "AEGIS HULL", "THRUSTERS"};
         static const char *keys[3] = {"[1]", "[2]", "[3]"};
         // What the ship would really get, as it is now.
         const char *line1[3] = {lv[0] < 3 ? "FASTER FIRE RATE" : lv[0] == 3 ? "5-WAY AT FULL GUN" : "TOP FIRE RATE",
@@ -888,51 +1015,32 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
         center(W * .5f, cy + ch - 38 * t, 1.75f * t, "PRESS 1 / 2 / 3   OR   A/D + SPACE TO INSTALL",
                s->ready ? AMBER : 0x4A5878);
         fade = 1.f;
-    } else if (s->phase >= 2 && s->panel > 0.f) {
-        bool pause = s->phase == 2;
+    } else if ((s->phase == 3 || s->phase == 5) && s->panel > 0.f) {
+        results(s, sector, next, notice, news);
+    } else if (s->phase == 2 && s->panel > 0.f) {
         float t = fminf(H / 720, W / 680);
-        float cw = 640 * t, ch = pause ? 440 * t : 392 * t;
+        float cw = 640 * t, ch = 440 * t;
         float cx = W * .5f - cw * .5f, cy = H * .5f - ch * .5f;
         fade = SDL_clamp(s->panel, 0.f, 1.f);
         rect(cx, cy, cw, ch, 0x050A1E, 232);
-        rect(cx, cy, cw, 3, pause ? CYAN : PINK, 240);
+        rect(cx, cy, cw, 3, CYAN, 240);
         rect(cx, cy + ch - 2, cw, 2, 0x2F5288, 210);
         rect(cx, cy, 2, ch, 0x2F5288, 210);
         rect(cx + cw - 2, cy, 2, ch, 0x2F5288, 210);
-        center(W * .5f, cy + 32 * t, 6.2f * t, pause ? "PAUSED" : "GAME OVER", WHITE);
-        if (pause) {
-            const char *modes[] = {"ALL AUDIO", "SFX ONLY", "MUTED"};
-            float mx = cx + 130 * t;
-            float mu = 2.15f * t;
-            mixer_bar(mx, cy + 122 * t, mu, "MUSIC", "1/2", s->music, CYAN, s->sound == 0);
-            mixer_bar(mx, cy + 158 * t, mu, "SFX", "3/4", s->effects, AMBER, s->sound < 2);
-            snprintf(buf, sizeof buf, "MODE [M]: %s     VIEW [V]: %s",
-                     modes[SDL_clamp(s->sound, 0, 2)], view_label(screen.style));
-            center(W * .5f, cy + 206 * t, t * 1.72f, buf, DIM);
-            snprintf(buf, sizeof buf, "DETAIL [-/+]: %+d (%s)   MOTION [R]: %s   FPS [F3]",
-                     screen.density, detail_tag(screen.density), s->reduced_motion ? "REDUCED" : "FULL");
-            center(W * .5f, cy + 238 * t, t * 1.54f, buf, DIM);
-            center(W * .5f, cy + 272 * t, t * 1.65f, "MOVE: WASD / MOUSE / STICK    BOMB: SPACE / A / RT", CYAN);
-        } else {
-            if (s->record) {
-                snprintf(buf, sizeof buf, "NEW BEST  %07d", s->score);
-                float glow = .5f + .5f * sinf(s->clock * 6.f);
-                center(W * .5f, cy + 104 * t, t * 3.1f, buf, blend(AMBER, WHITE, glow));
-            } else {
-                snprintf(buf, sizeof buf, "SCORE  %07d     BEST  %07d", s->score, s->best);
-                center(W * .5f, cy + 108 * t, t * 2.4f, buf, AMBER);
-            }
-            snprintf(buf, sizeof buf, "LEVEL %02d/100  %s  [%s]", s->sector, sector, faction_short(s->faction));
-            center(W * .5f, cy + 146 * t, t * 1.70f, buf, faction_color(s->faction));
-            snprintf(buf, sizeof buf, "BOSSES %d   GRAZES %d   CHAIN %d   MEDALS %d/10", s->bosses, s->grazes,
-                     s->best_chain, s->medals);
-            center(W * .5f, cy + 174 * t, t * 1.52f, buf, WHITE);
-            center(W * .5f, cy + 202 * t, fminf(t * 1.65f, (cw - 24 * t) / (strlen(news) * 6.f + 1.f)), news, AMBER);
-            snprintf(buf, sizeof buf, "ACT [C]: %s   DIFF [TAB]: %s", faction_short(s->start_faction), diff_label(s->difficulty));
-            center(W * .5f, cy + 230 * t, t * 1.48f, buf, diff_color(s->difficulty));
-        }
-        if (pause || s->ready)
-            launch(W * .5f - 135 * t, cy + ch - 116 * t, t * 2.45f, pause ? "RESUME" : "RETRY", s->clock);
+        center(W * .5f, cy + 32 * t, 6.2f * t, "PAUSED", WHITE);
+        const char *modes[] = {"ALL AUDIO", "SFX ONLY", "MUTED"};
+        float mx = cx + 130 * t;
+        float mu = 2.15f * t;
+        mixer_bar(mx, cy + 122 * t, mu, "MUSIC", "1/2", s->music, CYAN, s->sound == 0);
+        mixer_bar(mx, cy + 158 * t, mu, "SFX", "3/4", s->effects, AMBER, s->sound < 2);
+        snprintf(buf, sizeof buf, "MODE [M]: %s     VIEW [V]: %s",
+                 modes[SDL_clamp(s->sound, 0, 2)], view_label(screen.style));
+        center(W * .5f, cy + 206 * t, t * 1.72f, buf, DIM);
+        snprintf(buf, sizeof buf, "DETAIL [-/+]: %+d (%s)   MOTION [R]: %s   FPS [F3]",
+                 screen.density, detail_tag(screen.density), s->reduced_motion ? "REDUCED" : "FULL");
+        center(W * .5f, cy + 238 * t, t * 1.54f, buf, DIM);
+        center(W * .5f, cy + 272 * t, t * 1.65f, "MOVE: WASD / MOUSE / STICK    BOMB: SPACE / A / RT", CYAN);
+        launch(W * .5f - 135 * t, cy + ch - 116 * t, t * 2.45f, "RESUME", s->clock);
         center(W * .5f, cy + ch - 34 * t, t * 1.7f, "M  AUDIO MODE      T  TITLE      Q  QUIT", DIM);
         fade = 1.f;
     }
@@ -946,7 +1054,34 @@ static void markers(const FrameData *s, const Marker *list, size_t n) {
     for (size_t j = 0; j < n; j++) {
         const Marker *m = list + j;
         float x = screen.left + m->x * pitch, y = screen.top + m->y * pitch;
-        if (m->kind == 4) {
+        if (m->kind == 6) {
+            // Keep the payout beside the hull, away from the pilot's line of fire.
+            if (m->value)
+                snprintf(buf, sizeof buf, "GRAZE +%d%%", m->value);
+            else
+                snprintf(buf, sizeof buf, "GRAZE");
+            float k = fmaxf(1.f, pitch * .245f), width = span(buf, k) + 10 * k;
+            bool left = x >= W * .5f;
+            float px = left ? x - 5 * pitch - width : x + 5 * pitch;
+            float py = SDL_min(y - 6 * k, bottom - 14 * k);
+            // During a barrage, keep the flight path clear of readouts.
+            if (s->boss && screen.left >= width + 5 * pitch) {
+                px = screen.left - width - 4 * pitch;
+                py = screen.top + screen.tall * .53f;
+                left = true;
+            }
+            rect(px, py, width, 13 * k, 0x031826, 216);
+            rect(left ? px + width - 1.5f * k : px, py, 1.5f * k, 13 * k, CYAN, 255);
+            text(px + 5 * k, py + 3 * k, k, buf, CYAN);
+        } else if (m->kind == 5) {
+            // Both fins point toward the safe center of the practice pair.
+            float k = fmaxf(1.f, pitch * .29f);
+            float cx = x + m->value * 2.45f * pitch;
+            if (y < screen.top + 6 * k || y > bottom - 6 * k) continue;
+            const char *fin = m->value < 0 ? ">" : "<";
+            center(cx + k, y - 2 * k, k, fin, DARK);
+            center(cx, y - 3 * k, k, fin, CYAN);
+        } else if (m->kind == 4) {
             // Boss railgun / siege beam telegraph sightline (value > 0 = charging lock, 0 = firing mega-beam).
             int bcol = faction_color(s->faction);
             if (m->value > 0) {

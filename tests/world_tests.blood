@@ -372,7 +372,7 @@ test "an extra ship is told after what paid for it" {
     w.warp = 9999
     let seen = told(mut w, 260)
     assert w.lives == 4 && seen.len() == 3
-    assert seen[0].0 == "OVERDRIVE MAX +1000" && seen[1].0 == "SLAG FOUNDRY" && seen[2].0 == "EXTRA SHIP"
+    assert seen[0].0 == "RAPID FIRE MAX +1000" && seen[1].0 == "SLAG FOUNDRY" && seen[2].0 == "EXTRA SHIP"
 }
 
 test "ramming a boss to death costs the flawless bonus, and not the next sector's" {
@@ -1098,10 +1098,12 @@ test "wing grazes charge Slipstream Overdrive, ignite bullet-cancel Break, and a
     w.combo_left = 20
     let sx = cell_of(w.ship_x)
     let sy = cell_of(w.ship_y)
-    w.foe_shots.push(Shot { x: (sx + 1) * CELL, y: sy * CELL, dx: 0, dy: 0 })
+    w.foe_shots.push(Shot { x: (sx + 1) * CELL, y: sy * CELL, dx: 0, dy: CELL })
     w.advance(Steer {})
+    assert w.grazes == 0 && w.foe_shots[0].skimming
+    for _ in 0..2 { w.advance(Steer {}) }
     assert w.hits == 0 && w.grazes == 1 && w.overdrive == 12 && w.combo_left > 40
-    // Same shot stays marked grazed on the next step.
+    // The spent shot cannot hit or score again.
     w.advance(Steer {})
     assert w.grazes == 1 && w.overdrive == 12
 
@@ -1141,9 +1143,9 @@ test "wing grazes charge Slipstream Overdrive, ignite bullet-cancel Break, and a
     let tsx = cell_of(t.ship_x)
     let tsy = cell_of(t.ship_y)
     for _ in 0..6 {
-        t.foe_shots.push(Shot { x: (tsx + 3) * CELL, y: tsy * CELL, dx: 0, dy: 0 })
+        t.foe_shots.push(Shot { x: (tsx + 3) * CELL, y: tsy * CELL, dx: 0, dy: CELL })
     }
-    t.advance(Steer {})
+    for _ in 0..3 { t.advance(Steer {}) }
     assert t.shield == 2 && t.grazes == 6
 
     // 6. Act IV Space SI Resonance (TIME DILATION): deterministic 25% bullet-time hold on step % 4 == 0.
@@ -1233,4 +1235,52 @@ test "Bulwark shielded ships physically block movement until their shield breaks
         }
     }
     assert saw_turret_shot && saw_rocket && rocket_accelerated
+}
+
+test "the first flight teaches both wings, then pays a deliberate lane change with Break" {
+    for size in [(76i64, 46i64), (58, 18)] {
+        for difficulty in [0i32, 1, 2] {
+            let w = World.new(size.0, size.1, 7)
+            w.set_difficulty(difficulty)
+            while w.sector_step < 36 { w.advance(Steer {}) }
+            assert w.notice == "SKIM SHOTS WITH WINGS" && w.foe_shots.len() == 2
+            assert !w.bomb() && w.foe_shots.len() == 2
+            let first = w.drill_lane
+            while w.sector_step < 186 { w.advance(Steer {}) }
+            assert w.grazes == 4 && w.overdrive_breaks == 0
+            assert w.drill_lane != first && w.notice == "FOLLOW THE GAP"
+            let side: i64 = if w.drill_lane < first { -1 } else { 1 }
+            // One short key hold, then coast through the next two pairs.
+            for _ in 0..10 { w.advance(Steer { x: side }) }
+            assert cell_of(w.ship_x) + 2 == w.drill_lane
+            while w.step < 480 && w.overdrive_breaks == 0 { w.advance(Steer {}) }
+            assert w.hits == 0 && w.grazes >= 8 && w.overdrive_left == OVERDRIVE_STEPS
+            assert w.foe_shots.is_empty()
+        }
+    }
+}
+
+test "a wing spark followed by the same shot crossing the hull never awards a graze" {
+    let w = quiet()
+    w.shield = 1
+    w.overdrive = 90
+    w.foe_shots.push(Shot { x: w.ship_x + 3 * CELL + CELL / 2, y: w.ship_y - CELL, dx: -CELL / 4, dy: CELL / 3 })
+    w.advance(Steer {})
+    assert w.foe_shots[0].skimming && w.grazes == 0 && w.overdrive == 90
+    for _ in 0..5 { w.advance(Steer {}) }
+    assert w.shield == 0 && w.overdrive == 45 && w.overdrive_breaks == 0
+    assert w.grazes == 0 && w.score == 0 && w.graze_flash == 0
+}
+
+test "celebration and warp preserve Overdrive until combat resumes" {
+    let w = quiet()
+    w.overdrive_left = 123
+    w.win_level()
+    for _ in 0..200 {
+        w.advance(Steer {})
+        if w.sector == 2 && w.warp == 1 { break }
+    }
+    assert w.sector == 2 && w.warp == 1 && w.overdrive_left == 123
+    w.advance(Steer {})
+    assert w.warp == 0 && w.overdrive_left == 122
 }

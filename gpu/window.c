@@ -483,7 +483,7 @@ int sf_poll(Input *i, int paused) {
                 return 1;
             case SDL_GAMEPAD_BUTTON_START:
                 // Starts from the title and after a game, where Escape would leave.
-                i->key = screen.phase == 0 || screen.phase == 3 ? ' ' : 27;
+                i->key = screen.phase == 0 || screen.phase == 3 || screen.phase == 5 ? ' ' : 27;
                 i->down = down;
                 return 1;
             case SDL_GAMEPAD_BUTTON_WEST:
@@ -511,9 +511,9 @@ int sf_poll(Input *i, int paused) {
                 break;
             case SDL_GAMEPAD_BUTTON_BACK:
                 if (down) {
-                    if (screen.phase == 0 || screen.phase == 3 || screen.phase == 2) {
-                        // Difficulty, or from a pause back to the title.
-                        i->key = screen.phase == 2 ? 't' : 9;
+                    if (screen.phase == 0 || screen.phase == 3 || screen.phase == 2 || screen.phase == 5) {
+                        // Difficulty, or from pause or victory back to the title.
+                        i->key = screen.phase == 2 || screen.phase == 5 ? 't' : 9;
                         i->down = 1;
                         return 1;
                     }

@@ -440,6 +440,7 @@ test "a squadron sweeps in one by one, lines up, fires together once and leaves"
         for height in [18i64, 30, 45] {
             for flip in [false, true] {
                 let w = calm(width, height, 21)
+                w.sector = 2 // Keep the opening wing drill out of the volley count.
                 w.safe = 99999
                 w.plan = [Wave { pattern: .Squadron, steps: 300, flip }, Wave { pattern: .Lull, steps: 2400 }]
                 w.tallies = [Tally {}, Tally {}]
@@ -670,9 +671,13 @@ test "the pilot can destroy every hardpoint and clear all four Act finales with 
     }
 }
 
-test "all six boss archetypes unleash sustained faction specials, beam sightlines, and 2x Core Expose windows" {
-    for design in 0..BOSS_DESIGNS {
-        let w = calm(96, 30, 70 + design)
+test "all twenty captains telegraph distinct attacks, honor their sightlines and expose their cores" {
+    let traces: Vec<Vec<[i64; 6]>> = []
+    let warnings: Vec<str> = []
+    for zone in 0..ZONE_BOSSES.len() {
+        let w = calm(96, 30, 70 + zone)
+        w.sector = (zone + 1) * 5
+        let design = sector_kind(w.sector)
         w.boss_called = true
         w.boss_phase = 2
         let f = boss(500, design)
@@ -681,7 +686,9 @@ test "all six boss archetypes unleash sustained faction specials, beam sightline
         // Design 0 uses curtain on Phase 2 volley 1; test Forge Nova on Phase 1 (or volley 1).
         if design == 0 { w.boss_phase = 1; f.age = special_every(w) }
         w.boss_fire(f)
-        assert w.charge == CHARGE
+        assert w.charge == CHARGE && w.foe_shots.is_empty()
+        assert w.notice.starts_with("CHARGE / ") && w.notice.len() <= 23 && !warnings.contains(w.notice)
+        warnings.push(w.notice.clone())
         let heard_charge = false
         for e in w.sounds { if e.cue == .BossCharge { heard_charge = true } }
         assert heard_charge
@@ -698,25 +705,81 @@ test "all six boss archetypes unleash sustained faction specials, beam sightline
             if design == 4 && w.charge == 30 { w.ship_x = 18 * CELL }
             if design == 4 && w.charge == 22 { tau_locked_x1 = w.beam_x1; w.ship_x = 70 * CELL }
             w.boss_fire(f)
+            if w.charge > 0 { assert w.foe_shots.is_empty() }
             if design == 4 && w.charge > 0 && w.charge < 22 { assert w.beam_x1 == tau_locked_x1 }
         }
         assert w.charge == 0 && w.special_left > 0
         let heard_beam = false
         for e in w.sounds { if e.cue == .BossBeam { heard_beam = true } }
         assert heard_beam
-        let saw_rail = false
+        let locks = (w.beam_x1, w.beam_x2)
+        let saw_left = false
+        let saw_right = false
         let saw_orb = false
-        let ticks: u64 = 0
-        while w.special_left > 0 && ticks < 100 {
+        // Compare actual shot trajectories and beats, ignoring names, seeds and sound cues.
+        let trace: Vec<[i64; 6]> = []
+        for tick in 0..100i64 {
+            for s in w.foe_shots {
+                assert s.x >= 0 && s.x < w.width * CELL && s.dy > 0
+                if s.kind == 1 && expects_beams {
+                    assert s.dx == 0 && (s.x == locks.0 || s.x == locks.1)
+                    if s.x == locks.0 { saw_left = true }
+                    if s.x == locks.1 { saw_right = true }
+                }
+                if s.kind == 2 { saw_orb = true }
+                trace.push([tick, s.x, s.y, s.dx, s.dy, s.kind.to_i64()])
+            }
+            if w.special_left == 0 { break }
+            w.foe_shots.clear()
             f.age += 1
             w.boss_fire(f)
-            for s in w.foe_shots {
-                if s.kind == 1 { saw_rail = true }
-                if s.kind == 2 { saw_orb = true }
-            }
-            ticks += 1
         }
         assert w.special_left == 0 && w.beam_x1 < 0 && w.beam_x2 < 0 && w.boss_expose == 90
-        assert saw_orb && (!expects_beams || saw_rail)
+        assert saw_orb && (!expects_beams || (saw_left && saw_right))
+        assert trace.len() <= 64 && !traces.contains(trace)
+        traces.push(move trace)
+    }
+}
+
+/// Start at centre, wait until the lock freezes, then make one horizontal dodge. Run the
+/// actual movement and collision code through the last projectile, with no shield or bomb.
+priv fn evade_signature(level: u64, width: i64, height: i64, steer: i64, hold: u64) -> bool {
+    let w = calm(width, height, 17)
+    w.sector = level
+    w.boss_phase = 1
+    w.call_boss()
+    w.boss_alarm = 0
+    w.foes[0].y = 0
+    w.foes[0].age = special_every(w) - 1
+    for t in 0..160 {
+        let moving = t > CHARGE - 22 && t <= CHARGE - 22 + hold
+        w.advance(Steer { x: if moving { steer } else { 0 } })
+        if w.hits > 0 { return false }
+        if w.boss_expose > 0 { break }
+    }
+    assert w.boss_expose == 90
+    // Stop the regular volleys from mixing in while the signature shots travel.
+    w.foes.clear()
+    for _ in 0..400 {
+        if w.foe_shots.is_empty() { break }
+        w.advance(Steer {})
+        if w.hits > 0 { return false }
+    }
+    w.foe_shots.is_empty()
+}
+
+test "every boss signature allows a simple dodge even after beam lock on both arena sizes" {
+    for size in [(MIN_WIDTH, MIN_HEIGHT), (76i64, 46i64)] {
+        for zone in 0..ZONE_BOSSES.len() {
+            let level = (zone + 1) * 5
+            let escaped = false
+            for duration in 1..=28u64 {
+                for direction in [-1i64, 1] {
+                    if evade_signature(level, size.0, size.1, direction, duration) { escaped = true; break }
+                }
+                if escaped { break }
+            }
+            assert escaped
+        }
     }
 }

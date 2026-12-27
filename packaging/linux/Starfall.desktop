@@ -1,7 +1,7 @@
 [Desktop Entry]
 Version=1.0
 Name=Starfall
-Comment=Fly through six sectors in a GPU-powered ASCII space shooter
+Comment=Skim enemy fire and trigger Overdrive across 100 levels
 Exec=starfall
 Terminal=false
 Type=Application

@@ -4,6 +4,8 @@ Run `./starfall` for fullscreen. Use `./starfall --windowed` for a resizable win
 
 Press **Space** (or **A** / **RT** on a gamepad) to launch. Your ship fires automatically. Tap to make a small correction, or hold forward/back to build thrust for a dash. Skim enemy fire with your outer wingtips to **Graze** for bonus score, combo sustain, and **Overdrive** charge. Target glowing boss wing turrets and pods, chain kills for up to **×4** (**×8** during Overdrive), and save a bomb for tight spots. A bomb is never spent on an empty sky.
 
+**Try this on your first launch.** Start in Act I and hold your line. Let the first two cyan pairs skim your wings. Slide across when the gap moves and line up your nose between the next two lights. A clean double graze adds up to 24% charge. The cyan practice shots dissolve on contact with your nose. The red shots that flank the fourth pair are live. If you land the opening kill and all four pairs, your first Break can wipe out those red shots.
+
 Leave the title alone for 20 seconds and the autopilot shows a **demo** cycling across the four faction fronts. Press Space or click to launch straight from the demo. A steering key takes you back to the title.
 
 ## Controls
@@ -14,7 +16,9 @@ Leave the title alone for 20 seconds and the autopilot shows a **demo** cycling 
 | Space, Enter, left click, or gamepad A / B / RB / RT | Launch, resume, retry, confirm upgrade, or detonate bomb |
 | C, `[` / `]` (Title & Game Over), or gamepad LB | Jump starting Act (**I: Machines L1**, **II: Space Aliens L26**, **III: The Tau L51**, **IV: Space SI L76**) |
 | Tab / G (Title & Game Over) or gamepad Back | Cycle difficulty (**Easy** / **Normal** / **Hard**) |
-| 1 / 2 / 3 (Boss Clear Hangar) | Install **Overdrive**, **Aegis Hull**, or **Thrusters** ship upgrade |
+| 1 / 2 / 3 (Boss Clear Hangar) | Install **Rapid Fire**, **Aegis Hull**, or **Thrusters** ship upgrade |
+| Space, Enter, click or gamepad A on victory | Keep the ship, score and upgrades for the next loop. Choose a hangar card to continue |
+| T or gamepad Back on victory | Finish the run and return to the title |
 | P, Esc, or gamepad Start | Pause or resume (Start also launches and retries) |
 | T or gamepad Back while paused, T or Esc after game over | Leave for the title. The run still counts |
 | 1 / 2 outside the hangar | Turn **music** volume down / up (0–100%) |
@@ -31,7 +35,7 @@ Fullscreen, display density, gamepad support, and the F3 overlay belong to the n
 
 ## Graze → Slipstream Overdrive
 
-Your fighter's outer wingtips are high-risk, high-reward **graze zones**. Passing enemy shots that skim your wings without touching your core fuselage spark with cyan lightning:
+Your fighter's outer wingtips are high-risk, high-reward **graze zones**. A wing spark marks contact. Keep your nose clear until the shot passes the tail. The chime and **GRAZE** tag confirm the reward. A shot that hits your core before clearing the tail earns nothing.
 
 - Each grazed shot awards **+25 × multiplier** points, extends your active chain timer, and charges the **Overdrive Core** (`+12%`). Kills (`+4%`), wave sweeps (`+12%`), boss hardpoints (`+18%`), and armor shatters (`+25%`) also feed the core.
 - At **100%**, **Slipstream Overdrive Break** ignites automatically for **6 seconds**:
@@ -46,7 +50,7 @@ Your fighter's outer wingtips are high-risk, high-reward **graze zones**. Passin
 | III | **The Tau** | `PULSE AEGIS` | Every **6** wingtip grazes during Overdrive restores **+1 shield** |
 | IV | **The Space SI** | `BULLET TIME` | Wider bullet-cancel radius (`13` cells) + **25% bullet-time slowdown** on enemy fire |
 
-Taking a hit ends Overdrive early and halves stored charge, rewarding bold but disciplined flying.
+The timer pauses during level celebrations, warp and the wait for an offscreen boss. Taking a hit breaks the chain, ends Overdrive early and halves stored charge. Listen for a falling double hit when a shield breaks.
 
 ## 100-level campaign and four factions
 
@@ -59,7 +63,7 @@ The campaign spans **100 levels** across **4 factions** (25 levels each), divide
 | III | 51–75 | **The Tau** | Pulse Frontier, Cryo Cadre, Manta Corridor, Sept Canyon, Greater Citadel | **Tau Commander** (L75, Manta-class railgun carrier) |
 | IV | 76–100 | **The Space SI** | Axiom Gate, Event Horizon, Fractal Vault, Paradox Rift, Singularity | **The Architect** (L100, Singularity engine) |
 
-Pick off boss wing turrets to cut flanking fire (shattering any hardpoint vaporizes nearby enemy shots), break shield generators to strip armor protection, and destroy plasma pods to weaken volleys and shock the hull. Every boss archetype unleashes its own telegraphed signature special — including twin lock-on laser beams, rotating bio-spirals, rolling carpet barrages, Manta railguns, and Singularity Mandalas — followed by a 1.5-second **Core Exposed (`2×` damage)** punish window. Finish a level without taking a hit to earn a **Flawless** bonus. After defeating **The Architect** on Level 100, the campaign loops (`II`, `III`, …) for endless high-score runs.
+Pick off boss wing turrets to cut flanking fire (shattering any hardpoint vaporizes nearby enemy shots), break shield generators to strip armor protection, and destroy plasma pods to weaken volleys and shock the hull. Each of the 20 bosses has a named special. Watch for the charge warning, then dodge the pattern. Foundry Lord opens Meltdown with accelerating rockets. Rail Lord fires Rail Salvo down alternating locked columns. Paradox Core sends fast shots through a slower wave in Time Slip. When **Core Exposed** appears, you have 1.5 seconds to deal double hull damage. Finish a level without taking a hit to earn a **Flawless** bonus. Defeating **The Architect** on Level 100 opens a victory report. Return to the title or press **Space** to continue into the next loop. A last shot that kills The Architect after losing your final ship still counts as a win. In that case you can retry from the beginning of your selected Act.
 
 ## Heavy enemy classes
 
@@ -74,7 +78,7 @@ After every 5th-level boss fight, pick one of three upgrades. Each has four leve
 
 | Key | Upgrade | Effect |
 | --- | --- | --- |
-| 1 | Overdrive | Improve the gun and fire rate, up to a five-way shot |
+| 1 | Rapid Fire | Improve the gun and fire rate, up to a five-way shot |
 | 2 | Aegis Hull | Repair one ship, refill shields, and extend protection after a hit |
 | 3 | Thrusters | Gain speed and two bombs |
 
@@ -95,6 +99,8 @@ Chain three kills for **×2**, six for **×3**, and ten for **×4** — or **×2
 | Faction Bane | Defeat an Act Finale boss (Level 25, 50, 75, or 100) |
 | Architect Slayer | Conquer Level 100 and defeat The Architect |
 
+The flight report shows how close you came to defeating a boss, beating your personal best or earning a medal. Progress toward a single-run medal starts over on retry. Earned medals stay unlocked. Press **Space** to try again, or switch the starting Act and difficulty first.
+
 ## Saved progress
 
-Starfall saves records, runs, medals, audio levels, difficulty, reduced-motion preference, and window settings in `$XDG_STATE_HOME/starfall/profile.txt` or, by default, `~/.local/state/starfall/profile.txt`. A run counts once even if you quit in the middle.
+Starfall saves records, runs, medals, audio levels, difficulty, reduced-motion preference, and window settings in `$XDG_STATE_HOME/starfall/profile.txt` or, by default, `~/.local/state/starfall/profile.txt`. Each combination of starting Act and difficulty has its own best score and furthest level. Older saves keep their medals, settings and all-time totals. Their scores had no starting Act or difficulty attached, so the new categories start empty. A run counts once even if you continue through several loops or quit in the middle.

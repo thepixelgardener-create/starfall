@@ -23,6 +23,15 @@ test "a salvo, the three pickups, a boss kill and the fanfare after it emit posi
     assert heard(w, .Sector)
 }
 
+test "a lost shield has its own damage cue distinct from a deflection" {
+    let w = World.new(60, 24, 5)
+    w.safe = 0
+    w.shield = 1
+    w.foe_shots.push(Shot { x: w.ship_x + 2 * CELL, y: w.ship_y + CELL, dx: 0, dy: 0 })
+    w.advance(Steer {})
+    assert w.shield == 0 && heard(w, .Damage) && !heard(w, .Shield)
+}
+
 test "a fatal hit records both the ship loss and the game over cadence" {
     let g = Game.new(60, 24, 3)
     let _ = g.on_event(terminal.Event.Key { code: ' ', mods: 0, kind: terminal.KEY_PRESS })
@@ -101,13 +110,15 @@ test "the control packet preserves score, cue identity and stereo position" {
         SoundEvent { cue: .Overdrive, pan: 0.25 },
         SoundEvent { cue: .BossCharge, pan: -0.5 },
         SoundEvent { cue: .BossBeam, pan: 0.65 },
+        SoundEvent { cue: .Damage, pan: -0.5 },
     ])
-    assert b.len() == 7 + 6 * 2 && 7u64 + 23 * 2 <= 64
+    assert b.len() == 7 + 7 * 2
     let out = decode_tick(b.view_of(), mut events)
     assert out.theme == .Boss && out.mode == .Effects && out.paused && out.build == 2 && out.sector == 2
     assert out.music_volume == 3 && out.effects_volume == 7
-    assert events.len() == 6 && events[0].cue == .Gun && events[1].cue == .Launch && events[2].cue == .Graze
+    assert events.len() == 7 && events[0].cue == .Gun && events[1].cue == .Launch && events[2].cue == .Graze
     assert events[3].cue == .Overdrive && events[4].cue == .BossCharge && events[5].cue == .BossBeam
+    assert events[6].cue == .Damage && events[6].pan == -0.5
     assert (events[0].pan + 0.66).abs() < 0.005 && (events[1].pan - 0.45).abs() < 0.005
     assert (events[4].pan + 0.5).abs() < 0.005 && (events[5].pan - 0.65).abs() < 0.005
 }
@@ -246,16 +257,25 @@ test "all themes and sectors pass offline mix QA, contrast cleanly, and escalate
     }
 }
 
-test "all 23 SFX cues are click-free, bounded, panned, and gunfire stays restrained" {
-    let cues: [(Cue, u64); 23] = [
+test "all SFX cues are click-free, bounded, panned, and gunfire stays restrained" {
+    let cues: [(Cue, u64); 24] = [
         (.Gun, 8000), (.Hit, 8000), (.Small, 12000), (.Medium, 16000), (.Large, 18000),
         (.BossHit, 10000), (.Breakup, 20000), (.Bomb, 20000), (.Shield, 14000), (.Lost, 18000),
         (.GunUp, 14000), (.ShieldUp, 16000), (.BombUp, 14000), (.Extra, 18000), (.Enemy, 8000),
         (.Warning, 18000), (.Sector, 24000), (.Over, 24000), (.Launch, 16000),
-        (.Graze, 8000), (.Overdrive, 20000), (.BossCharge, 42000), (.BossBeam, 36000),
+        (.Graze, 8000), (.Overdrive, 20000), (.BossCharge, 42000), (.BossBeam, 36000), (.Damage, 16000),
     ]
+    let packet = std.bytes.Bytes.with_capacity(64)
+    let events: Vec<SoundEvent> = []
+    for item in cues { events.push(SoundEvent { cue: item.0, pan: 0.35 }) }
+    encode_tick(mut packet, ScoreState {}, events.view_of())
+    assert packet.len() == 7 + cues.len() * 2 && packet.len() <= 64
+    events.clear()
+    let _ = decode_tick(packet.view_of(), mut events)
+    assert events.len() == cues.len()
     for i in 0..cues.len() {
         let item = cues[i]
+        assert item.0 == events[i].cue
         let buf = render_cue_offline(item.0, 0.35, item.1)
         let qa = audio.analyze_qa(buf, -25.0, 25.0, -2.0)
         provide { std.sys.SystemStdio } {
@@ -285,6 +305,19 @@ test "all 23 SFX cues are click-free, bounded, panned, and gunfire stays restrai
     let (l_left, r_left) = channel_rms(render_cue_offline(.Hit, -0.65, 6400))
     let (l_right, r_right) = channel_rms(render_cue_offline(.Hit, 0.65, 6400))
     assert l_left > r_left * 1.35 && r_right > l_right * 1.35
+}
+
+test "a graze cuts through the guns and damage answers it in a lower register" {
+    let gun = audio.analyze_qa(render_cue_offline(.Gun, 0.0, 16000), -25.0, 25.0, -2.0)
+    let graze = audio.analyze_qa(render_cue_offline(.Graze, 0.0, 16000), -25.0, 25.0, -2.0)
+    let damage = audio.analyze_qa(render_cue_offline(.Damage, 0.0, 16000), -25.0, 25.0, -2.0)
+    let ignition = audio.analyze_qa(render_cue_offline(.Overdrive, 0.0, 16000), -25.0, 25.0, -2.0)
+    provide { std.sys.SystemStdio } {
+        std.sys.Stdio.eprintln("First graze, damage, ignition (dBTP)  ${graze.true_peak_dbtp}  ${damage.true_peak_dbtp}  ${ignition.true_peak_dbtp}")
+    }
+    assert graze.true_peak_dbtp > gun.true_peak_dbtp + 3.0
+    assert damage.low_db > graze.low_db + 6.0
+    assert ignition.true_peak_dbtp > graze.true_peak_dbtp + 2.0
 }
 
 test "delayed detonations, ignition and fanfares stay clean through their final notes" {
@@ -478,7 +511,7 @@ priv fn combat_burst(mode: SoundMode) -> audio.Buffer {
             if tick % 29 == 5 { events.push(SoundEvent { cue: .BossHit, pan: 0.35 }) }
             if tick % 55 == 13 { events.push(SoundEvent { cue: .Medium, pan: -0.48 }) }
         }
-        if tick == 69 { events.push(SoundEvent { cue: .Shield, pan: 0.55 }) }
+        if tick == 69 { events.push(SoundEvent { cue: .Damage, pan: 0.55 }) }
         if tick == 98 { events.push(SoundEvent { cue: .GunUp, pan: 0.25 }) }
         if tick == 148 { events.push(SoundEvent { cue: .Bomb, pan: 0.42 }) }
         if tick == 173 { events.push(SoundEvent { cue: .ShieldUp, pan: -0.15 }) }
@@ -677,6 +710,9 @@ priv fn render_fm_blocks(block: u64) -> std.bytes.Bytes {
         if frame == 0 {
             m.render(st, [SoundEvent { cue: .Graze, pan: -0.5 }, SoundEvent { cue: .Overdrive, pan: 0.3 },
                 SoundEvent { cue: .BossCharge, pan: -0.2 }], mut chunk, block)
+        } else if frame == 19200 {
+            m.render(st, [SoundEvent { cue: .Damage, pan: 0.4 }], mut chunk, block)
+            assert m.graze_left == 0
         } else if frame == 38400 {
             m.render(st, [SoundEvent { cue: .BossBeam, pan: -0.2 }], mut chunk, block)
         } else if frame % 6400 == 0 {
@@ -755,6 +791,8 @@ priv fn render_boss_cues_zero_alloc(mut m: Mixer, mut bytes: std.bytes.Bytes) ->
         } else if tick == 4 {
             m.render(st, hit_cue, mut bytes, 800)
             assert m.sfx.bloom.voice.is_active() && m.sfx.zip.voice.is_active()
+        } else if tick == 6 {
+            m.render(st, [SoundEvent { cue: .Damage, pan: -0.5 }], mut bytes, 800)
         } else if tick == 8 {
             m.render(st, bomb_cue, mut bytes, 800)
         } else if tick == 12 {

@@ -57,8 +57,10 @@ during play by pickups, ship hits/wingtip grazes and sector direction.
   collision in both displays across `FoeKind` and `BOSS_MASKS`.
 - `World.roll` consumes gameplay randomness (`rng`); cosmetic effects use `fx`.
 - **Graze -> Slipstream Overdrive.** Outer wing columns (`x + 1`, `x + 3`) graze
-  passing enemy shots once per shot, sustaining `combo_left` and charging
-  `overdrive`. At full charge, Slipstream Overdrive Break cancels nearby fire,
+  shots provisionally. A clean pass beyond the tail retires the shot, sustains
+  `combo_left` and charges `overdrive`. All payouts settle before ignition can
+  remove nearby shots. The [opening drill](decisions/0007-flight-feedback.md)
+  uses the same path for the cyan training pairs. At full charge, Slipstream Overdrive Break cancels nearby fire,
   accelerates reload, doubles boss/part damage and multiplier ceiling, and
   triggers the active faction's Resonance. See
   [ADR 0006](decisions/0006-campaign-overdrive-direction.md).
@@ -78,18 +80,24 @@ sightlines) and hardpoint placement live in
 [`levels.blood`](../src/game/levels.blood). Hardpoint damage, bullet-clearing
 part shatters, armor, `boss_expose` (`2x` hull damage punish windows), Bulwark
 repulsion and victory countdown live in [`world.blood`](../src/game/world.blood).
-After boss celebration, `World.next_sector` opens the Hangar (`upgrade_pending`).
+Each named boss pairs one of six hulls with a distinct barrage. The hull owns
+regular volleys and lock geometry. The barrage schedules the special attack.
+After a boss celebration, `World.next_sector` prepares the hangar
+(`upgrade_pending`). At a loop boundary, `Game.summary` holds the world still
+before the upgrade choice. Displayed level numbers wrap while simulation
+levels continue to increase.
 
 ## Replays and profiles
 
-[`replay.blood`](../src/game/replay.blood) records runs in memory (`SFR4`,
+[`replay.blood`](../src/game/replay.blood) records runs in memory (`SFR5`,
 carrying optional difficulty and starting-Act tags). `Recorder` records steering
 changes, bombs, resizes and upgrades before they mutate `World`, and
 `Playback.advance` replays events in step order. See
 [ADR 0002](decisions/0002-fixed-step-replays.md).
 
 [`profile.blood`](../src/game/profile.blood) persists bounded settings
-(including `reduced_motion`), medals and records. `Game.finish_run` uses
+(including `reduced_motion`), medals and records by starting Act and difficulty.
+The victory summary banks milestones. `Game.finish_run` uses
 `counted` to record each run once, including mid-run quits. `Game.save` syncs
 display settings and writes atomically to `$XDG_STATE_HOME/starfall/profile.txt`
 (or `~/.local/state/starfall/profile.txt`). Benchmark mode skips profile I/O.

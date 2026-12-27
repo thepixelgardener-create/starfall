@@ -44,6 +44,8 @@ priv const SQUAD_ENTRY: u64 = 64
 priv const SQUAD_LEAVES: u64 = 140
 /// Steps a boss gathers itself before a big attack.
 priv const CHARGE: u64 = 48
+/// The second curtain row is independent of the hull's normal special.
+priv const CURTAIN: u64 = 10
 /// Steps of warning before an announced foe comes.
 priv const HERALD: u64 = 42
 /// The lanes of an asteroid belt, in the order rocks take them, so two in a row are never side by side.
@@ -61,24 +63,43 @@ priv const ZONE_NAMES: [str; 20] = [
     "AXIOM GATE", "EVENT HORIZON", "FRACTAL VAULT", "PARADOX RIFT", "SINGULARITY",
 ]
 
-/// 20 named faction bosses (every 5th level, with 25/50/75/100 as Act Finales; all <= 13 chars).
-priv const ZONE_BOSSES: [str; 20] = [
-    // Act I: The Machines
-    "IRON WARDEN", "FORGE BREAKER", "SIEGE BASTION", "DREADNOUGHT 4", "FOUNDRY LORD",
-    // Act II: The Space Aliens
-    "BROOD LASHER", "HIVE MATRON", "XENO TITAN", "VOID HYDRA", "STAR DEVOURER",
-    // Act III: The Tau
-    "SHAS'O PRIME", "RAIL LORD", "MANTA CARRIER", "AEGIS PRIME", "TAU COMMANDER",
-    // Act IV: The Space SI
-    "LOGIC NEXUS", "ZERO POINT", "OMEGA ENGINE", "PARADOX CORE", "THE ARCHITECT",
-]
+/// The hull drives regular fire, hardpoints and beam locks. Each captain has a signature
+/// barrage of their own, announced during the charge before the opening shot.
+@derive(Copy)
+priv enum Barrage {
+    ForgeNova, HammerFall, SiegeRails, CarpetRun, Meltdown,
+    Whiplash, HiveBloom, SnapJaws, TripleBite, SporeSpiral,
+    PulseSteps, RailSalvo, MantaWings, ShieldWall, Crossfire,
+    LogicGate, GravityWell, Fractal, TimeSlip, Singularity,
+}
 
-/// Boss attack/hull design index (0..5) for each of the 20 zones.
-priv const ZONE_BOSS_DESIGNS: [u64; 20] = [
-    0, 2, 2, 3, 3,
-    1, 1, 1, 3, 1,
-    4, 4, 4, 4, 4,
-    5, 5, 5, 5, 5,
+priv struct Dreadnought { name: str, hull: u64, attack: Barrage, warning: str }
+
+priv const ZONE_BOSSES: [Dreadnought; 20] = [
+    // The Machines
+    Dreadnought { name: "IRON WARDEN", hull: 0, attack: .ForgeNova, warning: "CHARGE / FORGE NOVA" },
+    Dreadnought { name: "FORGE BREAKER", hull: 2, attack: .HammerFall, warning: "CHARGE / HAMMER FALL" },
+    Dreadnought { name: "SIEGE BASTION", hull: 2, attack: .SiegeRails, warning: "CHARGE / SIEGE RAILS" },
+    Dreadnought { name: "TRENCH REAPER", hull: 3, attack: .CarpetRun, warning: "CHARGE / CARPET RUN" },
+    Dreadnought { name: "FOUNDRY LORD", hull: 3, attack: .Meltdown, warning: "CHARGE / MELTDOWN" },
+    // The Space Aliens
+    Dreadnought { name: "BROOD LASHER", hull: 1, attack: .Whiplash, warning: "CHARGE / WHIPLASH" },
+    Dreadnought { name: "HIVE MATRON", hull: 1, attack: .HiveBloom, warning: "CHARGE / HIVE BLOOM" },
+    Dreadnought { name: "XENO TITAN", hull: 1, attack: .SnapJaws, warning: "CHARGE / SNAP JAWS" },
+    Dreadnought { name: "VOID HYDRA", hull: 3, attack: .TripleBite, warning: "CHARGE / TRIPLE BITE" },
+    Dreadnought { name: "STAR DEVOURER", hull: 1, attack: .SporeSpiral, warning: "CHARGE / SPORE SPIRAL" },
+    // The Tau
+    Dreadnought { name: "SHAS'O PRIME", hull: 4, attack: .PulseSteps, warning: "CHARGE / PULSE STEPS" },
+    Dreadnought { name: "RAIL LORD", hull: 4, attack: .RailSalvo, warning: "CHARGE / RAIL SALVO" },
+    Dreadnought { name: "MANTA CARRIER", hull: 4, attack: .MantaWings, warning: "CHARGE / MANTA WINGS" },
+    Dreadnought { name: "AEGIS PRIME", hull: 4, attack: .ShieldWall, warning: "CHARGE / SHIELD WALL" },
+    Dreadnought { name: "TAU COMMANDER", hull: 4, attack: .Crossfire, warning: "CHARGE / CROSSFIRE" },
+    // The Space SI
+    Dreadnought { name: "LOGIC NEXUS", hull: 5, attack: .LogicGate, warning: "CHARGE / LOGIC GATE" },
+    Dreadnought { name: "ZERO POINT", hull: 5, attack: .GravityWell, warning: "CHARGE / GRAVITY WELL" },
+    Dreadnought { name: "OMEGA ENGINE", hull: 5, attack: .Fractal, warning: "CHARGE / FRACTAL" },
+    Dreadnought { name: "PARADOX CORE", hull: 5, attack: .TimeSlip, warning: "CHARGE / TIME SLIP" },
+    Dreadnought { name: "THE ARCHITECT", hull: 5, attack: .Singularity, warning: "CHARGE / SINGULARITY" },
 ]
 
 /// Sky backdrop theme (0..5) for each of the 20 zones.
@@ -123,17 +144,18 @@ pub fn Faction.resonance_name(f: Faction) -> str {
     }
 }
 
+/// The level printed within a campaign loop. Simulation and replays retain the absolute index.
+pub fn level_number(level: u64) -> u64 { (std.num.max(level, 1) - 1) % TOTAL_LEVELS + 1 }
+
 /// Which faction owns `level` (1..=25 Machines, 26..=50 Space Aliens, 51..=75 Tau, 76..=100 Space SI).
 pub fn level_faction(level: u64) -> Faction {
-    let s = std.num.max(level, 1)
-    let act = ((s - 1) % TOTAL_LEVELS) / LEVELS_PER_FACTION
+    let act = (level_number(level) - 1) / LEVELS_PER_FACTION
     match act { 0 => .Machines, 1 => .SpaceAliens, 2 => .Tau, _ => .SpaceSI }
 }
 
 /// Which 5-level zone (0..19) `level` belongs to.
 pub fn level_zone(level: u64) -> u64 {
-    let s = std.num.max(level, 1)
-    ((s - 1) % TOTAL_LEVELS) / 5
+    (level_number(level) - 1) / 5
 }
 
 /// Whether `level` ends in a faction dreadnought boss fight (every 5th level).
@@ -152,7 +174,7 @@ pub fn level_tier(level: u64) -> u64 {
 }
 
 /// Boss design (0..5) for `level`.
-pub fn sector_kind(level: u64) -> u64 { ZONE_BOSS_DESIGNS[level_zone(level)] }
+pub fn sector_kind(level: u64) -> u64 { ZONE_BOSSES[level_zone(level)].hull }
 
 /// Sky shader theme (0..5) for `level`.
 pub fn sky_kind(level: u64) -> u64 { ZONE_SKIES[level_zone(level)] }
@@ -177,7 +199,7 @@ pub fn sector_name(level: u64) -> str {
 }
 
 /// The named boss guarding `level` (20 unique bosses across the 4 factions).
-pub fn level_boss_name(level: u64) -> str { ZONE_BOSSES[level_zone(level)].clone() }
+pub fn level_boss_name(level: u64) -> str { ZONE_BOSSES[level_zone(level)].name.clone() }
 
 pub fn Pattern.name(p: Pattern) -> str {
     match p {
@@ -303,6 +325,7 @@ pub fn World.lay_out(mut w: World) {
             wv.flip = w.roll(2) == 0
         }
     }
+    w.drill_lane = 0
     w.tallies.clear()
     for _ in 0..plan.len() { w.tallies.push(Tally {}) }
     w.plan = plan
@@ -345,6 +368,7 @@ pub fn World.direct(mut w: World) {
 priv fn World.lead(mut w: World) {
     if w.warp > 0 { return }
     w.sector_step += 1
+    if w.sector == 1 { w.wing_drill() }
     w.release()
     w.settle()
     if w.boss_called {
@@ -365,6 +389,36 @@ priv fn World.lead(mut w: World) {
         if p != .Lull && p != .Patrol { w.announce(p.name(), 70) }
     }
     run_wave(mut w, at, t)
+}
+
+/// Two pairs teach the wing gap, then three more move one lane toward the middle.
+/// They dissipate against the nose. Only a clean pass pays, exactly as with live fire.
+priv fn World.wing_drill(mut w: World) {
+    let at = w.sector_step
+    // The fourth clean pair can ignite Break. Flank it with live rounds
+    // inside the cancel radius, clear of both the old lane and the new one.
+    if at == 261 {
+        let y = std.num.max(0, w.ship_y - 33 * CELL)
+        for offset in [-8i64, -4, 4, 8] {
+            let x = w.drill_lane + offset
+            if x >= 0 && x < w.width { w.foe_shots.push(Shot { x: x * CELL, y, dx: 0, dy: CELL / 2 }) }
+        }
+        w.cue(.Enemy, w.drill_lane * CELL)
+    }
+    if at < 36 || at > 336 || (at - 36) % 75 != 0 { return }
+    if at == 36 {
+        w.drill_lane = cell_of(w.ship_x) + 2
+        w.say("SKIM SHOTS WITH WINGS", 140)
+    }
+    if at == 186 {
+        w.drill_lane += if w.drill_lane < w.width / 2 { 6 } else { -6 }
+        w.say("FOLLOW THE GAP", 110)
+    }
+    w.drill_lane = std.num.clamp(w.drill_lane, 2, w.width - 3)
+    let y = std.num.max(0, w.ship_y - 30 * CELL)
+    for side in [-1i64, 1] {
+        w.foe_shots.push(Shot { x: (w.drill_lane + side) * CELL, y, dx: 0, dy: CELL / 2, guide: side })
+    }
 }
 
 /// Sends in the level's boss, armored and with its guns and pods, preceded by a classical alarm wait.
@@ -535,11 +589,18 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
             // A central target and two wingmen make the first salvo readable.
             if t == 42 && w.sector == 1 && at == 0 {
                 for side in [-1i64, 0, 1] {
-                    let _ = w.send(.Scout, (w.width - 5) / 2 + side * 8, -side.abs() * 3, tag)
+                    let _ = w.send(.Scout, (w.width - 5) / 2 + side * 12, -side.abs() * 3, tag)
                 }
                 return
             }
             if t == 0 || t % w.pace(74) != 0 || !room || ends_soon { return }
+            if w.sector == 1 && at == 0 {
+                // Keep random aimed fire out of the introductory wing drill.
+                for side in [-1i64, 1] {
+                    let _ = w.send(.Scout, (w.width - 5) / 2 + side * 18, 0, tag)
+                }
+                return
+            }
             let x = w.roll(w.width - 6)
             let pick = w.roll(100)
             let foe: FoeKind = match level_faction(w.sector) {
@@ -852,8 +913,7 @@ priv fn World.aim_kind(mut w: World, x: i64, y: i64, lean: i64, kind: u8) {
     w.foe_shots.push(Shot { x, y, dx: dx + lean, dy, kind })
 }
 
-/// Fire from a boss. Each of the 6 archetypes combines distinctive regular volleys with a
-/// choreographed multi-tick signature special, beam sightlines, and a 2x Core Expose punish window.
+/// Fire from a boss. Six hulls supply the regular volleys between signature attacks.
 pub fn World.boss_fire(mut w: World, f: Foe) {
     let x = f.x + 12 * CELL
     let y = f.y + 6 * CELL
@@ -866,7 +926,7 @@ pub fn World.boss_fire(mut w: World, f: Foe) {
         return
     }
     if w.special_left > 0 {
-        w.step_special(f, x, y)
+        w.step_special(x, y)
         return
     }
     // No other fire while a curtain is coming down, so its lane stays cleanly readable.
@@ -882,6 +942,9 @@ pub fn World.boss_fire(mut w: World, f: Foe) {
             w.pick_lane()
         } else {
             w.init_beams(f)
+            // Use the compact header, leaving the flight path and lock lines visible.
+            if w.notice_left > 0 && w.notice == EXTRA_SHIP { w.say_next(EXTRA_SHIP, w.notice_left) }
+            w.say(ZONE_BOSSES[level_zone(w.sector)].warning, CHARGE + 12)
         }
         return
     }
@@ -1081,7 +1144,7 @@ priv fn World.unleash(mut w: World, f: Foe, x: i64, y: i64) {
         w.fire_curtain_row(y, 0)
         // Phase 3 curtains unleash a staggered second layer along the same safe lane!
         if w.boss_phase >= 3 {
-            w.special_kind = 10
+            w.special_kind = CURTAIN
             w.special_left = 18
         }
         return
@@ -1095,17 +1158,6 @@ priv fn World.unleash(mut w: World, f: Foe, x: i64, y: i64) {
         4 => 44
         _ => 60
     }
-    if w.boss_phase >= 2 {
-        let callout = match f.design {
-            0 => "!! FORGE NOVA !!"
-            1 => "!! SPORE SPIRAL !!"
-            2 => "!! SIEGE RAIL BEAMS !!"
-            3 => "!! CARPET BARRAGE !!"
-            4 => "!! MANTA RAILGUN !!"
-            _ => "!! SINGULARITY NOVA !!"
-        }
-        w.announce(callout, 65)
-    }
     // Plasma pod adds twin aimed pressure bolts on every special unleash.
     for i in 0..w.parts.len() {
         let p = w.parts[i]
@@ -1114,113 +1166,191 @@ priv fn World.unleash(mut w: World, f: Foe, x: i64, y: i64) {
         w.plasma_burst(left + p.width / 2 * CELL, top + p.height * CELL)
     }
     // Fire the opening beat right on the unleash tick so there is zero dead frame.
-    w.step_special(f, x, y)
+    w.step_special(x, y)
 }
 
-/// Runs one tick of an active sustained boss special; opens the 2x Core Expose punish window when done.
-priv fn World.step_special(mut w: World, f: Foe, x: i64, y: i64) {
+/// Runs one tick of a sustained attack. A curtain exposes the core only once the last row
+/// leaves the arena. All other attacks vent for 1.5 seconds after their final beat.
+priv fn World.step_special(mut w: World, x: i64, y: i64) {
     let rem = w.special_left
     w.special_left -= 1
-    let speed = w.foe_shot_speed()
-    match w.special_kind {
-        // Staggered second curtain row in Phase 3 (preserves exact safe lane).
-        10 => {
-            if rem == 1 { w.fire_curtain_row(y, 1) }
-        }
-        // Design 0 (Machines Assault): Forge Nova — 3 staggered counter-angled molten arcs.
-        0 => {
-            if rem == 36 || rem == 24 || rem == 12 {
-                let shift: i64 = if rem == 24 { 8 } else { 0 }
-                for lean in [-64i64, -48, -32, -16, 0, 16, 32, 48, 64] {
-                    w.foe_shots.push(Shot { x, y, dx: lean + shift, dy: speed, kind: 2 })
-                }
-            }
-        }
-        // Design 1 (Space Aliens): Spore Spiral — hypnotic rotating 4-arm bio-spiral + pincer snap.
-        1 => {
-            if rem % 7 == 0 {
-                let k = ((56 - rem) / 7).to_i64()
-                let base = (k * 13 % 36) - 18
-                let slow = std.num.max(speed * 85 / 100, CELL / 6)
-                for arm in [-42i64, -14, 14, 42] {
-                    w.foe_shots.push(Shot { x, y, dx: base + arm, dy: slow, kind: 2 })
-                }
-            }
-            if rem == 1 {
-                w.aim_kind(f.x + 4 * CELL, y, -16, 1)
-                w.aim_kind(f.x + 21 * CELL, y, 16, 1)
-            }
-        }
-        // Design 2 (Machines Siege): Twin Siege Rail Beams + center weave rings.
-        2 => {
-            if rem % 4 == 0 && w.beam_x1 >= 0 && w.beam_x2 >= 0 {
-                let fast = speed * 3 / 2
-                w.foe_shots.push(Shot { x: w.beam_x1, y, dx: 0, dy: fast, kind: 1 })
-                w.foe_shots.push(Shot { x: w.beam_x2, y, dx: 0, dy: fast, kind: 1 })
-            }
-            if rem == 32 || rem == 16 {
-                for lean in [-32i64, -16, 0, 16, 32] {
-                    w.foe_shots.push(Shot { x, y, dx: lean, dy: speed, kind: 2 })
-                }
-            }
-        }
-        // Design 3 (Heavy Dreadnought): Rolling Carpet Barrage + twin hunter lances.
-        3 => {
-            if rem % 6 == 0 {
-                let step = ((48 - rem) / 6).to_i64()
-                let sweep = if step < 4 { step * 6 } else { (7 - step) * 6 }
-                let col = std.num.clamp(f.x / CELL + 2 + sweep, 1, w.width - 2)
-                w.foe_shots.push(Shot { x: col * CELL, y, dx: 0, dy: speed, kind: 2 })
-                let mirror = std.num.clamp(w.width - 2 - col, 1, w.width - 2)
-                if (mirror - col).abs() > 6 {
-                    w.foe_shots.push(Shot { x: mirror * CELL, y, dx: 0, dy: speed, kind: 2 })
-                }
-            }
-            if rem == 36 || rem == 18 {
-                w.aim_kind(f.x + 5 * CELL, y, -12, 1)
-                w.aim_kind(f.x + 20 * CELL, y, 12, 1)
-            }
-        }
-        // Design 4 (The Tau): Manta Railgun Crossfire + crisp cyan pulse crescent.
-        4 => {
-            if rem >= 20 && rem % 4 == 0 && w.beam_x1 >= 0 && w.beam_x2 >= 0 {
-                let rail = speed * 8 / 5
-                w.foe_shots.push(Shot { x: w.beam_x1, y, dx: 0, dy: rail, kind: 1 })
-                w.foe_shots.push(Shot { x: w.beam_x2, y, dx: 0, dy: rail, kind: 1 })
-            }
-            if rem == 16 || rem == 4 {
-                let off: i64 = if rem == 4 { 8 } else { -8 }
-                for lean in [-48i64, -32, -16, 0, 16, 32, 48] {
-                    w.foe_shots.push(Shot { x, y, dx: lean + off, dy: speed, kind: 2 })
-                }
-            }
-        }
-        // Design 5 (The Space SI): Singularity Mandala (counter-rotating starbursts + outer rail lattice).
-        _ => {
-            if rem >= 28 && rem % 8 == 4 {
-                let flip: i64 = if (rem / 8) % 2 == 0 { 1 } else { -1 }
-                let slow = std.num.max(speed * 4 / 5, CELL / 6)
-                for lean in [-56i64, -40, -24, -8, 8, 24, 40, 56] {
-                    w.foe_shots.push(Shot { x, y, dx: lean + flip * 6, dy: if flip > 0 { speed } else { slow }, kind: 2 })
-                }
-            }
-            if rem <= 24 && rem % 4 == 0 && w.beam_x1 >= 0 && w.beam_x2 >= 0 {
-                let fast = speed * 3 / 2
-                w.foe_shots.push(Shot { x: w.beam_x1, y, dx: 0, dy: fast, kind: 1 })
-                w.foe_shots.push(Shot { x: w.beam_x2, y, dx: 0, dy: fast, kind: 1 })
-            }
-            if rem == 20 || rem == 8 {
-                for lean in [-36i64, -18, 0, 18, 36] { w.aim_kind(x, y, lean, 2) }
-            }
-        }
+    if w.special_kind == CURTAIN {
+        if rem == 1 { w.fire_curtain_row(y, 1) }
+        return
     }
+    let attack = ZONE_BOSSES[level_zone(w.sector)].attack
+    let speed = w.foe_shot_speed()
+    if w.beam_x1 >= 0 && w.beam_x2 >= 0 && rem % 4 == 0 { w.rails(attack, y, speed, rem) }
+    w.barrage(attack, x, y, speed, rem)
     if w.special_left == 0 {
         w.beam_x1 = -1
         w.beam_x2 = -1
-        if w.special_kind != 10 {
-            // Core vents superheated plasma for 1.5s: 2x hull damage reward for surviving & grazing!
-            w.boss_expose = 90
-            w.blasts.push(Blast { kind: .Wave, x, y, size: 18, life: 22 })
+        w.boss_expose = 90
+        w.blasts.push(Blast { kind: .Wave, x, y, size: 18, life: 22 })
+    }
+}
+
+/// Pulses stay exactly on the telegraphed columns, even as the hull swoops down.
+priv fn World.rails(mut w: World, attack: Barrage, y: i64, speed: i64, rem: u64) {
+    let fast = if w.special_kind == 4 { speed * 8 / 5 } else { speed * 3 / 2 }
+    let (left, right) = match attack {
+        .RailSalvo => (rem >= 28, rem <= 20)
+        .Crossfire => (rem >= 36 || rem <= 12, rem >= 36 || rem <= 12)
+        .LogicGate => (rem % 8 == 4, rem % 8 == 0)
+        .GravityWell => (rem >= 40, rem >= 40)
+        _ => {
+            let both = match w.special_kind { 4 => rem >= 20, 5 => rem <= 24, _ => true }
+            (both, both)
+        }
+    }
+    if left { w.foe_shots.push(Shot { x: w.beam_x1, y, dx: 0, dy: fast, kind: 1 }) }
+    if right { w.foe_shots.push(Shot { x: w.beam_x2, y, dx: 0, dy: fast, kind: 1 }) }
+}
+
+priv fn World.pulse(mut w: World, x: i64, y: i64, dx: i64, dy: i64) {
+    w.foe_shots.push(Shot { x, y, dx, dy, kind: 2 })
+}
+
+/// A central pulse with an equal number of spokes to either side. Sixteen units of
+/// lateral velocity leaves room for a wingtip pass between spokes at normal range.
+priv fn World.fan(mut w: World, x: i64, y: i64, speed: i64, lean: i64, spokes: i64) {
+    // Shallow arenas give pulses less time to separate. Thin the fan and widen its gaps.
+    let count = if w.height < 24 { (spokes + 1) / 2 } else { spokes }
+    let spread: i64 = if w.height < 24 { 24 } else { 16 }
+    for i in -count..=count { w.pulse(x, y, lean + i * spread, speed) }
+}
+
+/// Schedule beats relative to the end of the hull's charge attack. None of the patterns
+/// draw random numbers or use the loop number to increase their projectile budget.
+priv fn World.barrage(mut w: World, attack: Barrage, x: i64, y: i64, speed: i64, rem: u64) {
+    match attack {
+        // Machines. Learn the stagger, then the rails, then the mobile batteries.
+        .ForgeNova => if rem % 12 == 0 {
+            w.fan(x, y, speed, if rem == 24 { 8 } else { 0 }, 4)
+        }
+        .HammerFall => if rem % 8 == 0 {
+            // A pair of descending pistons closes towards the keel, then breaks apart.
+            let gap = (rem / 4).to_i64() * CELL
+            for side in [-1i64, 1] {
+                w.pulse(x + side * gap, y, 0, speed)
+                if rem == 8 { w.fan(x + side * gap, y, speed, side * 32, 1) }
+            }
+        }
+        .SiegeRails => if rem == 32 || rem == 16 { w.fan(x, y, speed, 0, 2) }
+        .CarpetRun => {
+            if rem % 6 == 0 {
+                let step = ((48 - rem) / 6).to_i64()
+                let sweep = if step < 4 { step * 6 } else { (7 - step) * 6 }
+                let col = cell_of(x) - 10 + sweep
+                w.pulse(col * CELL, y, 0, speed)
+                let mirror = w.width - 2 - col
+                if (mirror - col).abs() > 6 { w.pulse(mirror * CELL, y, 0, speed) }
+            }
+            if rem == 36 || rem == 18 {
+                w.aim_kind(x - 7 * CELL, y, -12, 1)
+                w.aim_kind(x + 8 * CELL, y, 12, 1)
+            }
+        }
+        .Meltdown => {
+            // Dodge the accelerating rockets, then thread two slow showers of slag.
+            if rem == 48 {
+                for side in [-1i64, 1] {
+                    w.foe_shots.push(Shot { x: x + side * 9 * CELL, y, dx: side * 12, dy: speed * 2 / 3, kind: 3 })
+                }
+            }
+            if rem == 30 || rem == 12 {
+                for vent in [-8i64, 0, 8] { w.fan(x + vent * CELL, y, speed * 4 / 5, vent * 2, 1) }
+            }
+        }
+        // Aliens. Elastic tails, alternating blooms, closing jaws and a three-headed strike.
+        .Whiplash => if rem % 4 == 0 {
+            let t = (rem / 4).to_i64()
+            let bend = if t > 7 { 14 - t } else { t }
+            w.pulse(x, y, bend * 12 - 42, speed)
+            if t % 2 == 0 { w.pulse(x, y, bend * 12 - 24, speed) }
+        }
+        .HiveBloom => if rem % 14 == 0 {
+            let side: i64 = if rem % 28 == 0 { -1 } else { 1 }
+            w.fan(x + side * 8 * CELL, y, speed * 4 / 5, side * 12, 3)
+        }
+        .SnapJaws => if rem % 7 == 0 {
+            let turn = (rem / 7).to_i64() * 8 - 36
+            for side in [-1i64, 1] { w.pulse(x + side * 10 * CELL, y, -side * turn, speed) }
+        }
+        .TripleBite => if rem % 8 == 0 {
+            let head = (rem / 8 % 3).to_i64() - 1
+            let mouth = x + head * 9 * CELL
+            w.fan(mouth, y, speed, head * 12, 1)
+            if w.height >= 24 || head == 0 { w.aim_kind(mouth, y, 0, 1) }
+        }
+        .SporeSpiral => {
+            let interval: u64 = if w.height < 24 { 14 } else { 7 }
+            if rem % interval == 0 {
+                let k = ((56 - rem) / interval).to_i64()
+                let base = k * 13 % 36 - 18
+                for arm in [-42i64, -14, 14, 42] { w.pulse(x, y, base + arm, speed * 85 / 100) }
+            }
+            if rem == 1 {
+                w.aim_kind(x - 8 * CELL, y, -16, 1)
+                w.aim_kind(x + 9 * CELL, y, 16, 1)
+            }
+        }
+        // Tau. Each move layers a different counter-rhythm against the same bracket lock.
+        .PulseSteps => if rem % 8 == 4 {
+            let step = (rem / 8).to_i64()
+            w.fan(x + (10 - step * 4) * CELL, y, speed, 30 - step * 12, 1)
+        }
+        .RailSalvo => if rem == 44 || rem == 24 || rem == 4 {
+            let side: i64 = if rem == 44 { -1 } else if rem == 24 { 0 } else { 1 }
+            w.fan(x + side * 8 * CELL, y, speed, -side * 24, 2)
+        }
+        .MantaWings => if rem == 16 || rem == 4 {
+            w.fan(x, y, speed, if rem == 4 { 8 } else { -8 }, 3)
+        }
+        .ShieldWall => if rem % 12 == 8 {
+            // An expanding shield with an open centre for a direct attack on the core.
+            for side in [-1i64, 1] {
+                for gap in [3i64, 7, 11] { w.pulse(x + side * gap * CELL, y, side * (44 - rem).to_i64() / 2, speed) }
+            }
+        }
+        .Crossfire => if rem % 8 == 0 {
+            for side in [-1i64, 1] { w.fan(x + side * 10 * CELL, y, speed, -side * 28, 1) }
+        }
+        // Space SI. Alternating gates, implosion, recursive splits and overtaking waves.
+        .LogicGate => if rem % 12 == 0 {
+            let shift: i64 = if rem % 24 == 0 { -2 } else { 2 }
+            for post in [-8i64, 0, 8] { w.pulse(x + (post + shift) * CELL, y, 0, speed) }
+        }
+        .GravityWell => if rem % 10 == 0 {
+            let reach = (rem / 5).to_i64()
+            for side in [-1i64, 1] { w.fan(x + side * reach * CELL, y, speed, -side * reach * 3, 1) }
+        }
+        .Fractal => if rem == 60 || rem == 42 || rem == 24 {
+            let branches: i64 = if rem == 60 { 1 } else if rem == 42 { 2 } else { 4 }
+            for branch in 0..branches {
+                let offset = (2 * branch + 1 - branches) * 12 / branches
+                w.fan(x + offset * CELL, y, speed, offset * 4, 1)
+            }
+        }
+        .TimeSlip => {
+            if rem == 60 || rem == 30 { w.fan(x, y, speed * 2 / 3, 0, 3) }
+            if rem == 44 || rem == 14 { w.fan(x, y, speed * 4 / 3, if rem == 44 { -12 } else { 12 }, 2) }
+        }
+        .Singularity => {
+            // Counter-rotating mandala, then aimed echoes between the outer rail columns.
+            if rem >= 28 && rem % 8 == 4 {
+                let flip: i64 = if (rem / 8) % 2 == 0 { 1 } else { -1 }
+                let dy = if flip > 0 { speed } else { speed * 4 / 5 }
+                for lean in [-56i64, -40, -24, -8, 8, 24, 40, 56] {
+                    if w.height < 24 && (lean.abs() == 24 || lean.abs() == 56) { continue }
+                    w.pulse(x, y, lean + flip * 6, dy)
+                }
+            }
+            if rem == 20 || rem == 8 {
+                for lean in [-36i64, -18, 0, 18, 36] {
+                    if w.height >= 24 || lean.abs() == 18 { w.aim_kind(x, y, lean, 2) }
+                }
+            }
         }
     }
 }

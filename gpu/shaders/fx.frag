@@ -7,6 +7,10 @@ out vec4 color;
 void main() {
     float d=length(uv), age=fx.z, v=0.,hot=0.;
     int kind=int(fx.x);
+    if(kind==9){ // attenuate scenery immediately behind a live enemy projectile
+        color=vec4(0.,0.,0.,paint.a*(1.-smoothstep(.59,1.,d)));
+        return;
+    }
     if(kind==0) { // diffused light
         v=exp(-6.*d*d);
     } else if(kind==1) { // engine, from nozzle at -1 to tip at +1
@@ -52,5 +56,5 @@ void main() {
     // Nothing may reach the edge of its quad: there it would end in a hard line.
     float fade=kind==1?smoothstep(-1.,-.92,uv.y)*(1.-smoothstep(.8,1.,abs(uv.x))):kind==2?1.:1.-smoothstep(.86,1.,d);
     v*=fade;hot*=fade;
-    color=vec4(paint.a*(paint.rgb*v+hot*vec3(.74,.87,1.)),1.);
+    color=vec4(paint.a*(paint.rgb*v+hot*vec3(.74,.87,1.)),0.);
 }

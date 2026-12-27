@@ -201,7 +201,7 @@ priv fn draw_spark(mut s: Screen, spark: Spark) {
     let burnt = (spark.age * 10 / spark.life).to_i64()
     let char: u8 = if burnt < 3 { spark.char } else if burnt < 5 { '*' } else if burnt < 7 { '+' } else if burnt < 9 { ':' } else { '.' }
     let ink: u32 = if burnt < 2 { WHITE } else if burnt < 4 { 0xFFE070 } else if burnt < 6 { 0xFFA03C } else if burnt < 8 { 0xD8502C } else { 0x70302C }
-    s.put(cell_of(spark.x), cell_of(spark.y), char, ink)
+    s.put(cell_of(spark.x), cell_of(spark.y), char, if spark.char == '~' { ICE } else { ink })
 }
 
 /// Draws steady corridor guide brackets along a boss curtain's safe lane in playfield coordinates.
@@ -276,8 +276,10 @@ priv fn draw_world(mut s: Screen, w: World, reduced_motion: bool) {
         .SpaceSI => 0xFF66E0
     }
     for shot in w.foe_shots {
-        let hot = (w.step / 5) % 2 == 0
-        if shot.kind == 1 {
+        let hot = reduced_motion || (w.step / 5) % 2 == 0
+        if shot.guide != 0 {
+            s.put(cell_of(shot.x), cell_of(shot.y), 'o', ICE)
+        } else if shot.kind == 1 {
             s.put(cell_of(shot.x - shot.dx * 3), cell_of(shot.y - shot.dy * 3), ':', fac_ink)
             s.put(cell_of(shot.x), cell_of(shot.y), if hot { '!' } else { '|' }, if hot { WHITE } else { fac_ink })
         } else if shot.kind == 2 {
@@ -326,7 +328,7 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
     let blink = g.clock / 30 % 2 == 0
     // For a moment after M, what can be heard.
     if g.clock < g.mix_until {
-        let row: i64 = match g.phase { .Title => 4, .Over => -2, _ => 3 }
+        let row: i64 = match g.phase { .Title => 4, .Over => -5, _ => 3 }
         s.message(big, row, "MUSIC ${g.music_volume}  FX ${g.effects_volume}", ICE)
     }
     if g.clock < g.sound_until {
@@ -366,16 +368,24 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
             s.message(big, 1, "P to go on, T for the title, Q to quit", TEXT)
         }
         .Over => {
-            s.message(big, -3, if w.campaign_won { "=== 100/100 CAMPAIGN VICTORY ===" } else { "=== GAME OVER ===" }, if w.campaign_won { GOLD } else { RED })
-            s.message(big, -1, if g.new_best { "score ${w.score}   a new best!" } else { "score ${w.score}   best ${g.best}" }, if g.new_best { GOLD } else { TEXT })
-            s.message(big, 0, "level ${w.sector}/100 (${level_faction(w.sector).short_name()})  grazes ${w.grazes}  bosses ${w.bosses_beaten}", TEXT)
-            if g.fresh != 0 { s.message(big, 1, medal_line(g.fresh), GOLD) }
+            let won = g.last_shot_win()
+            s.message(big, -4, if won { "===  THE ARCHITECT FALLS  ===" } else { "=== GAME OVER ===" }, if won { GOLD } else { RED })
+            s.result(g, big)
+            s.message(big, 1, if won { g.run_summary() } else { g.retry_goal() }, GREEN)
             let retry = faction_from_id(g.start_faction)
-            s.message(big, 2, "retry [C]: ACT ${retry.act_roman()} ${retry.name()}", ICE)
-            s.message(big, 3, "[ SPACE to fly again, T title, Q quit ]", if blink { ICE } else { FAINT })
+            s.message(big, 3, "retry [C]: ACT ${retry.act_roman()} ${retry.name()}", ICE)
             s.difficulty(big, 4, g.difficulty)
+            s.message(big, 6, "[ SPACE to fly again, T title, Q quit ]", if blink || g.reduced_motion { ICE } else { FAINT })
         }
         .Playing => {
+            if g.summary {
+                s.message(big, -4, "===  THE ARCHITECT FALLS  ===", GOLD)
+                s.result(g, big)
+                s.message(big, 1, g.run_summary(), GREEN)
+                s.message(big, 3, "Keep your ship, upgrades and score", TEXT)
+                s.message(big, 4, "[ SPACE for ${g.loop_label()}   T title   Q quit ]", if g.hangar_ready() { ICE } else { FAINT })
+                return
+            }
             if g.upgrading {
                 s.message(big, -3, "=== STAGE CLEAR: SHIP UPGRADE ===", GOLD)
                 let p0 = if g.upgrade_pick == 0 { "> " } else { "  " }
@@ -385,11 +395,29 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
                 let l1 = upgrade_level(w.upg_hull)
                 let l2 = upgrade_level(w.upg_engine)
                 let fire = if w.upg_fire == MAX_UPGRADE - 1 { "5-WAY GUN" } else { "FASTER FIRE + GUN" }
-                s.message(big, -1, "$p0[1] OVERDRIVE ($l0)  - $fire", if g.upgrade_pick == 0 { WHITE } else { GREEN })
+                s.message(big, -1, "$p0[1] RAPID FIRE ($l0)  - $fire", if g.upgrade_pick == 0 { WHITE } else { GREEN })
                 s.message(big, 0, "$p1[2] AEGIS HULL ($l1) - +1 HULL + FULL SHIELD", if g.upgrade_pick == 1 { WHITE } else { ICE })
                 s.message(big, 1, "$p2[3] THRUSTERS ($l2)  - +SPEED + 2 BOMBS", if g.upgrade_pick == 2 { WHITE } else { GOLD })
                 s.message(big, 3, "PRESS 1/2/3 OR ARROWS + SPACE TO INSTALL", if g.hangar_ready() { WHITE } else { FAINT })
                 return
+            }
+            let zoom = if g.classic { 1.0 } else { g.frame.zoom }
+            let left = if g.classic { 0.0 } else { g.frame.left }
+            let top = if g.classic { 0.0 } else { g.frame.top }
+            for shot in w.foe_shots {
+                if shot.guide == 0 { continue }
+                let x = left + (cell_of(shot.x).to_f32() + 0.5 + 2.0 * shot.guide.to_f32()) * zoom
+                let y = top + (cell_of(shot.y).to_f32() + 0.5) * zoom
+                s.put(x.to_i64(), y.to_i64(), if shot.guide < 0 { '>' } else { '<' }, ICE)
+            }
+            if w.graze_flash > 0 {
+                let tag = if w.graze_gain > 0 { "GRAZE +${w.graze_gain}%" } else { "GRAZE" }
+                let x = (left + (cell_of(w.ship_x) + 2).to_f32() * zoom).to_i64()
+                let y = (top + (cell_of(w.ship_y) + 1).to_f32() * zoom).to_i64()
+                let pad = (5.0 * zoom).to_i64()
+                let ox = if x < s.width / 2 { x + pad } else { x - pad - tag.len().to_i64() }
+                s.clear_box(ox, y, tag.len().to_i64(), 1)
+                s.write(ox, y, tag, ICE)
             }
             // Live Overdrive & Graze readout (right side) + Chain readout (left side).
             let oy: i64 = if big { BIG_ROWS + 1 } else if g.classic || s.width >= 120 { 2 } else { 3 }
@@ -428,7 +456,9 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
             let show_notice = w.notice_left > 0 && !(boss_banner && w.notice.starts_with("!"))
             if show_notice && (g.reduced_motion || w.notice_left > 20 || w.notice_left % 6 < 3) {
                 let lines = if big { BIG_ROWS + 1 } else { 1 }
-                s.message(big, -(s.height / 6 / lines), w.notice, if w.notice.starts_with("!") { RED } else if w.notice.starts_with("*") { GREEN } else { GOLD })
+                let danger = w.notice.starts_with("!") || w.notice == "SHIELD HIT" || w.notice == "SHIP LOST"
+                let hint = w.notice == "SKIM SHOTS WITH WINGS" || w.notice == "FOLLOW THE GAP"
+                s.message(big, -(s.height / 6 / lines), w.notice, if danger { RED } else if hint { ICE } else if w.notice.starts_with("*") { GREEN } else { GOLD })
             }
             if g.clock < g.toast_until { s.message(big, if big { 3 } else { s.height / 4 }, "MEDAL: ${g.toast}", GOLD) }
             for f in w.foes {
@@ -455,6 +485,16 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
             }
         }
     }
+}
+
+/// The same personal best, medal news and flight stats close each run or campaign loop.
+priv fn Screen.result(mut s: Screen, g: Game, big: bool) {
+    let w: view World = g.world
+    let record = if g.new_best { "a new best!" } else { "best ${g.start_best}" }
+    s.message(big, -3, "score ${w.score}   $record", if g.new_best { GOLD } else { TEXT })
+    let sector = g.display_sector()
+    s.message(big, -2, "level ${level_number(sector)}/100 (${level_faction(sector).short_name()})  grazes ${w.grazes}  bosses ${w.bosses_beaten}", TEXT)
+    if g.fresh != 0 { s.message(big, -1, medal_line(g.fresh), GOLD) }
 }
 
 /// The difficulty of the next run, and the keys that change it.
@@ -532,10 +572,10 @@ priv fn draw_big_gauges(mut s: Screen, g: Game, left: i64, width: i64, low: i64)
     let x = s.big_label(left, 0, "SCORE", 24)
     s.write_big(x, 0, padded(w.score), WHITE)
     let x = s.big_label(x + 28, 0, "BEST", 24)
-    s.write_big(x, 0, padded(std.num.max(g.best, w.score)), TEXT)
+    s.write_big(x, 0, padded(std.num.max(g.display_best(), w.score)), TEXT)
     let steps_total = level_steps(w.sector)
-    let done = (std.num.min(w.sector_step, steps_total) * 24 / steps_total).to_i64()
-    let label = "LV ${w.sector}/100"
+    let done = if g.summary { 24 } else { (std.num.min(w.sector_step, steps_total) * 24 / steps_total).to_i64() }
+    let label = "LV ${level_number(g.display_sector())}/100"
     let x = s.big_label(left + width - label.len().to_i64() * BIG_COLS - 27, 0, label, 24)
     s.big_bar(x, 0, done, 24, 1, GOLD)
 
@@ -557,12 +597,12 @@ priv fn draw_big_gauges(mut s: Screen, g: Game, left: i64, width: i64, low: i64)
 priv fn draw_gauges(mut s: Screen, g: Game, left: i64, width: i64, top: i64, low: i64) {
     let w: view World = g.world
     let x = gauge(mut s, left, top, "SCORE", padded(w.score), WHITE)
-    let after_best = gauge(mut s, x, top, "BEST", padded(std.num.max(g.best, w.score)), TEXT)
+    let after_best = gauge(mut s, x, top, "BEST", padded(std.num.max(g.display_best(), w.score)), TEXT)
     let steps_total = level_steps(w.sector)
-    let done = (std.num.min(w.sector_step, steps_total) * 12 / steps_total).to_i64()
+    let done = if g.summary { 12 } else { (std.num.min(w.sector_step, steps_total) * 12 / steps_total).to_i64() }
     let progress = "[${bar(done, 12)}]"
-    let level = "LV ${w.sector}/100"
-    let label = "$level ${level_faction(w.sector).short_name()}"
+    let level = "LV ${level_number(g.display_sector())}/100"
+    let label = "$level ${level_faction(g.display_sector()).short_name()}"
     if left + width - progress.len().to_i64() - label.len().to_i64() - 1 < after_best { label = level }
     let _ = gauge(mut s, left + width - progress.len().to_i64() - label.len().to_i64() - 1, top, label, progress, GOLD)
 

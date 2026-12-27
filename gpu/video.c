@@ -581,7 +581,9 @@ static void draw_fx(int offset, int count, float time) {
     glUniform1i(1, offset);
     glUniform1f(2, time);
     glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE);
+    // Emissive particles have zero opacity. The projectile matte alone
+    // attenuates the destination before its luminous core is added.
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glBindVertexArray(empty_vao);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, count);
     glDisable(GL_BLEND);
@@ -782,6 +784,8 @@ int sf_frame(const FrameData *s, const Instance *objects, size_t n, const Partic
 
     // A demo takes the same buttons as the title behind it.
     screen.phase = s->demo ? 0 : s->phase;
+    // A final-shot victory with no ships left offers the usual retry controls.
+    if (s->phase == 5 && s->lives == 0) screen.phase = 3;
     ring_wait();
     if (gpu_query[ring_slot] && gpu_query_armed[ring_slot]) {
         GLuint avail = 0;

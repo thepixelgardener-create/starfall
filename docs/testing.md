@@ -57,8 +57,12 @@ printf '%s\n' "$capture_dir/canyon.png"
 | `STARFALL_SECTOR` | Starting level 1–100. Use a positive start step |
 | `STARFALL_STYLE` | 0 shaded ASCII, 1 clean 3D, 2 ultra 3D, 3 dense ASCII, 4 retro low |
 | `STARFALL_DENSITY` | ASCII density from −5 to +7 |
-| `STARFALL_SCREEN` | `pause`, `hangar`, `medal`, `demo`, `victory` or `over` |
+| `STARFALL_SCREEN` | `pilot`, `pause`, `hangar`, `medal`, `demo`, `victory` or `over` |
 | `STARFALL_CAPTURE` | Output PNG path. Use a new path for each capture |
+
+Use `STARFALL_SCREEN=pilot` for the real autopilot with normal collision and scoring during warmup and measurement. The default benchmark instead grants continuous protection and steers a fixed sweep. Keep the input mode consistent for comparisons.
+
+For the first Break, use `STARFALL_STEP=412 STARFALL_FRAMES=1 STARFALL_SCREEN=pilot` at 1280×720. For the victory report, use `STARFALL_SECTOR=100 STARFALL_STEP=1660 STARFALL_SCREEN=victory STARFALL_FRAMES=240`. The latter stages the final kill, so the report counts only the level played.
 
 To compare frame times, omit `STARFALL_CAPTURE`, use a release build, and hold the driver, scene, resolution, style and frame count constant. Record the reported microseconds per frame and renderer. Software and hardware timings are not directly comparable.
 

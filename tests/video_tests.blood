@@ -548,3 +548,22 @@ test "a demo in the window ends with a click, a key or the pad, and only then a 
     assert g.native(NativeInput { key: -2, down: 1, x: 100, y: 100 })
     assert g.phase == .Playing && g.world.width == 76 && g.world.sector == 1 && g.world.bombs == 2
 }
+
+test "window shows training fins and a live fire matte, then a confirmed charge tag" {
+    let w = World.new(76, 46, 37)
+    let f = Flight {}
+    for _ in 0..120 { w.advance(Steer {}) }
+    w.foe_shots.push(Shot { x: 2 * CELL, y: CELL, dx: 0, dy: CELL / 2 })
+    f.battle(w, 0.0, 0.0, true)
+    let fins: u64 = 0
+    let matte = false
+    for m in f.markers { if m.kind == 5 { fins += 1 } }
+    for p in f.particles { if p.x == 2.5 && p.kind == 9.0 { matte = true } }
+    assert fins == 2 && matte
+    for _ in 0..65 { w.advance(Steer {}) }
+    f.markers.clear()
+    f.battle(w, 0.0, 0.0, true)
+    let payout = false
+    for m in f.markers { if m.kind == 6 && m.value == 24 { payout = true } }
+    assert payout
+}

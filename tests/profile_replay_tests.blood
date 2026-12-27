@@ -34,7 +34,11 @@ priv fn same(a: World, b: World) -> bool {
         let (f, g) = (a.foes[i], b.foes[i])
         if f.kind != g.kind || f.x != g.x || f.y != g.y || f.hp != g.hp || f.armor != g.armor || f.age != g.age { return false }
     }
-    for i in 0..a.foe_shots.len() { if a.foe_shots[i].x != b.foe_shots[i].x || a.foe_shots[i].y != b.foe_shots[i].y { return false } }
+    if a.drill_lane != b.drill_lane { return false }
+    for i in 0..a.foe_shots.len() {
+        let (s, t) = (a.foe_shots[i], b.foe_shots[i])
+        if s.x != t.x || s.y != t.y || s.guide != t.guide || s.skimming != t.skimming { return false }
+    }
     for i in 0..a.sparks.len() { if a.sparks[i].x != b.sparks[i].x || a.sparks[i].y != b.sparks[i].y { return false } }
     for i in 0..a.stars.len() { if a.stars[i].x != b.stars[i].x || a.stars[i].y != b.stars[i].y { return false } }
     // The next roll of the dice too.
@@ -187,22 +191,22 @@ test "a replay costs little: nothing for steps where nothing changes" {
     let w = World.new(60, 24, 9)
     let r = Recorder.new(w)
     for _ in 0..5000 { r.step(Steer {}) }
-    assert r.replay.events.is_empty() && r.replay.encode() == "SFR4 9 60 24 5000\n\n"
+    assert r.replay.events.is_empty() && r.replay.encode() == "SFR5 9 60 24 5000\n\n"
     r.step(Steer { x: -1 })
     r.bomb()
     r.step(Steer { x: 1, target: .Some((1200, 600)) })
     r.step(Steer { target: .Some((1260, 540)) })
     r.step(Steer { target: .Some((1260, 540)) })
-    assert r.replay.encode() == "SFR4 9 60 24 5004\n5000k-1,0 1b m1200,600 1m60,-60\n"
+    assert r.replay.encode() == "SFR5 9 60 24 5004\n5000k-1,0 1b m1200,600 1m60,-60\n"
     assert Replay.decode(r.replay.encode()) == .Some(r.replay.clone())
 }
 
 test "text that isn't a safe replay is refused" {
-    for text in ["", "\n", "SFR4", "SFR1 1 60 24 10\n", "SFR2 1 60 24 10\n", "SFR3 1 60 24 10\n", "SFR9 1 60 24 10\n", "SFR4 1 60 24\n", "SFR4 x 60 24 10\n", "SFR4 1 10 24 10\n", "SFR4 1 60 5 10\n",
-        "SFR4 1 999999 24 10\n", "SFR4 1 60 24 99999999999\n", "SFR4 18446744073709551615 60 24 10\n", "SFR4 1 60 24 10\n5",
-        "SFR4 1 60 24 10\nz", "SFR4 1 60 24 10\n5é", "SFR4 1 60 24 10\nk5,0", "SFR4 1 60 24 10\nk1", "SFR4 1 60 24 10\nk1,1,1",
-        "SFR4 1 60 24 10\nb7", "SFR4 1 60 24 10\nr1,1", "SFR4 1 60 24 10\n8b 8b", "SFR4 1 60 24 10\nm9223372036854775807,0",
-        "SFR4 1 60 24 10\nm-9223372036854775808,0", "SFR4 1 60 24 10\n99999999999999999999b"] {
+    for text in ["", "\n", "SFR5", "SFR1 1 60 24 10\n", "SFR2 1 60 24 10\n", "SFR3 1 60 24 10\n", "SFR4 1 60 24 10\n", "SFR9 1 60 24 10\n", "SFR5 1 60 24\n", "SFR5 x 60 24 10\n", "SFR5 1 10 24 10\n", "SFR5 1 60 5 10\n",
+        "SFR5 1 999999 24 10\n", "SFR5 1 60 24 99999999999\n", "SFR5 18446744073709551615 60 24 10\n", "SFR5 1 60 24 10\n5",
+        "SFR5 1 60 24 10\nz", "SFR5 1 60 24 10\n5é", "SFR5 1 60 24 10\nk5,0", "SFR5 1 60 24 10\nk1", "SFR5 1 60 24 10\nk1,1,1",
+        "SFR5 1 60 24 10\nb7", "SFR5 1 60 24 10\nr1,1", "SFR5 1 60 24 10\n8b 8b", "SFR5 1 60 24 10\nm9223372036854775807,0",
+        "SFR5 1 60 24 10\nm-9223372036854775808,0", "SFR5 1 60 24 10\n99999999999999999999b"] {
         assert Replay.decode(text) is .None
     }
     // Every cut of a real one is either refused or safe to play.
@@ -392,9 +396,9 @@ test "replays preserve difficulty and between-stage hangar upgrades deterministi
     assert same(w, played) && played.difficulty == 2 && played.sector == 51 && played.upg_fire == 3 && played.upg_engine == 3
 
     // Invalid difficulty, faction and upgrade tokens are rejected.
-    for bad in ["SFR4 1 60 24 10 d3\n", "SFR4 1 60 24 10 d-1\n", "SFR4 1 60 24 10 f4\n", "SFR4 1 60 24 10 x\n",
-        "SFR4 1 60 24 10 d1 d2\n", "SFR4 1 60 24 10 f0 f3\n",
-        "SFR4 1 60 24 10\nu\n", "SFR4 1 60 24 10\nu3\n", "SFR4 1 60 24 10\nu12\n"] {
+    for bad in ["SFR5 1 60 24 10 d3\n", "SFR5 1 60 24 10 d-1\n", "SFR5 1 60 24 10 f4\n", "SFR5 1 60 24 10 x\n",
+        "SFR5 1 60 24 10 d1 d2\n", "SFR5 1 60 24 10 f0 f3\n",
+        "SFR5 1 60 24 10\nu\n", "SFR5 1 60 24 10\nu3\n", "SFR5 1 60 24 10\nu12\n"] {
         assert Replay.decode(bad) is .None
     }
 }

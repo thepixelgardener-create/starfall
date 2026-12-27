@@ -31,6 +31,8 @@ Press **C** to choose a starting Act and **Space** to launch. Steer with **WASD*
 | `./starfall --terminal` | Terminal with classic or shaded ASCII |
 | `./starfall --help` | All command-line options |
 
+**For your first Overdrive**, start in Act I. Hold steady for two cyan pairs, then follow the moving gap. Each clean wing pass charges the meter. Keep the red shots off your nose.
+
 The [player guide](docs/playing.md) covers controls, destructible boss parts, hangar upgrades, medals and saved progress.
 
 ## Inside the repository

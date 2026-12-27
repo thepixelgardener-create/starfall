@@ -58,7 +58,7 @@ void main() {
     rgb*=scan;
     if(abs(damage)>.001){
         vec2 fringe=abs(p*2.-1.);
-        vec3 hue=damage<0.?vec3(.08,.62,.95):vec3(.98,.12,.22);
+        vec3 hue=damage<0.?vec3(1.,.34,.08):vec3(.98,.12,.22);
         rgb+=hue*abs(damage)*smoothstep(.54,1.08,max(fringe.x,fringe.y))*.82;
     }
     // Classical red-alert perimeter strobe during boss arrival & subtle crimson heartbeat on critical hull.

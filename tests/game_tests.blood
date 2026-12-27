@@ -615,6 +615,9 @@ test "a shot still in flight at game over can earn the Architect medal exactly o
         assert r.game.phase == .Over && !r.game.world.shots.is_empty()
         r.game.tick()
         r.game.finish_run()
+        r.draw()
+        assert r.game.last_shot_win() && r.shows("THE ARCHITECT FALLS") && r.shows("SPACE to fly again")
+        assert !r.shows("LOOP 2")
         assert r.game.profile.has(MEDAL_ARCHITECT) && r.game.profile.has(MEDAL_ACT)
         assert r.game.profile.total_runs == 1 && r.game.profile.bosses_beaten == 1
         assert r.game.profile.best_score == r.game.world.score
@@ -893,5 +896,130 @@ test "title Act select cycles all four 25-level factions and launches into each 
         r.game.world.grazes = 5
         r.draw()
         assert r.shows("LV 76/100") && r.shows("DRIVE [") && r.shows("GRZ 5")
+    }
+}
+
+test "the Architect's defeat banks milestones, then one press opens the next loop without installing a card" {
+    provide { std.tasks.PoolTasks } {
+        for leave in [false, true] {
+            let r = Rig.new(MIN_COLS, MIN_ROWS)
+            let _ = r.press(' ')
+            r.game.world.sector = TOTAL_LEVELS
+            r.open_hangar()
+            let step = r.game.world.step
+            let score = r.game.world.score
+            let tape = r.game.replay()
+            assert r.game.summary && r.game.world.warp == 150
+            assert r.game.unsaved && r.game.profile.has(MEDAL_ARCHITECT)
+            assert r.game.profile.total_runs == 0 && r.game.selected_score() == score
+            assert r.game.selected_level() == TOTAL_LEVELS
+            let _ = r.press(' ')
+            assert r.game.summary
+            for _ in 0..HANGAR_LOCK { r.game.tick() }
+            let _ = r.press('3')
+            let _ = r.send(' ', terminal.KEY_REPEAT)
+            assert r.game.world.step == step && r.game.summary && r.game.world.upgrade_pending
+            r.draw()
+            assert r.shows("THE ARCHITECT FALLS") && r.shows("LOOP 2") && r.shows("100 LEVELS")
+            assert !r.shows("101/100")
+            if leave {
+                let _ = r.press('t')
+                assert r.game.phase == .Title && !r.game.summary && !r.game.upgrading
+            } else {
+                let _ = r.press(' ')
+                let _ = r.press(' ')
+                assert r.game.upgrading && !r.game.summary && !r.game.hangar_ready()
+                assert r.game.replay() == tape && r.game.world.score == score
+                r.draw()
+                assert r.shows("SHIP UPGRADE") && r.shows("LV 1/100")
+                for _ in 0..HANGAR_LOCK { r.game.tick() }
+                let _ = r.press('3')
+                assert !r.game.upgrading && r.game.world.upg_engine == 1
+                assert r.game.world.sector == 101 && r.game.world.warp == 150
+                assert r.game.replay().events.len() == tape.events.len() + 1
+                r.game.world.lives = 0
+                r.game.tick()
+                r.draw()
+                assert !r.game.last_shot_win() && r.shows("GAME OVER") && !r.shows("THE ARCHITECT FALLS")
+            }
+            r.game.finish_run()
+            assert r.game.profile.total_runs == 1 && r.game.profile.bosses_beaten == 1
+        }
+    }
+}
+
+test "retry aims for the closest unfinished medal, a narrow score miss or a nearly defeated boss" {
+    let g = Game.new(76, 46, 1)
+    g.world.grazes = 22
+    g.world.max_combo = 8
+    assert g.retry_goal() == "22/25 GRAZES  //  3 SHORT OF Wing Walker"
+    g.fresh = 1u64 << MEDAL_GRAZE
+    assert g.retry_goal().contains("8/10 CHAIN")
+    g.start_best = 2000
+    g.world.score = 1950
+    assert g.retry_goal() == "51 MORE POINTS FOR A NEW BEST"
+    g.world.sector = 5
+    g.world.foes.push(Foe { kind: .Boss, x: 0, y: 0, dx: 0, dy: 0, home: 0, hp: 7, full: 200 })
+    assert g.retry_goal().contains("4% HULL LEFT")
+}
+
+test "personal bests follow the Act start and difficulty, including on immediate retries" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(80, 30)
+        r.game.apply_profile(Profile.decode("starfall-profile 1\nbest_score=8000\nmedals=5\n"))
+        // A legacy score has no known start or difficulty.
+        assert r.game.selected_score() == 0 && r.game.profile.best_score == 8000
+        let _ = r.press('[')
+        let _ = r.press(' ')
+        r.game.to_title()
+        assert r.game.selected_level() == 0 && r.game.profile.best_sector == 0
+        let _ = r.press(' ')
+        r.game.world.score = 5000
+        r.game.world.sector = 79
+        r.game.world.lives = 0
+        r.game.tick()
+        assert r.game.new_best && r.game.selected_score() == 5000 && r.game.selected_level() == 79
+        assert r.game.profile.best_sector == 0 && r.game.profile.best_score == 8000
+        let _ = r.press('g')
+        assert r.game.selected_score() == 0 && r.game.best == 5000
+        let _ = r.press(' ')
+        assert r.game.best == 0 && r.game.world.difficulty == 2
+        r.game.world.score = 2500
+        r.game.to_title()
+        assert r.game.selected_score() == 2500
+        let _ = r.press('c')
+        assert r.game.selected_score() == 0 && r.game.selected_level() == 0
+        let p = Profile.decode(r.game.profile.encode())
+        assert p == r.game.profile && p.has(MEDAL_UNTOUCHABLE)
+        r.game.apply_profile(p)
+        let _ = r.press('[')
+        assert r.game.selected_score() == 5000 && r.game.selected_level() == 79
+    }
+}
+
+test "invalid record slots are ignored and saved values stay in range" {
+    let g = Game.new(76, 46, 1)
+    g.apply_profile(Profile.decode("score_1=9000000000\nlevel_1=500\nscore_=4\nscore_12=10\nscore_999=25\nlevel_x=2\n"))
+    assert g.selected_score() == 2_000_000_000 && g.selected_level() == TOTAL_LEVELS
+}
+
+test "the wing drill cue and confirmed payout reach both terminal displays" {
+    provide { std.tasks.PoolTasks } {
+        for classic in [true, false] {
+            let r = Rig.new(if classic { MIN_COLS } else { 120 }, if classic { MIN_ROWS } else { 40 })
+            r.game.classic = classic
+            r.game.reduced_motion = true
+            r.draw()
+            let _ = r.press(' ')
+            for _ in 0..120 { r.game.tick() }
+            r.draw()
+            assert r.shows("SKIM SHOTS WITH WINGS")
+            for _ in 0..80 {
+                if r.game.world.grazes > 0 { break }
+                r.game.tick()
+            }
+            r.draw()
+            assert r.game.world.grazes == 2 && r.shows("GRAZE +24%")
+        }
     }
 }

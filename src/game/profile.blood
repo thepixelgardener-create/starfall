@@ -24,6 +24,9 @@ pub const MEDAL_HINTS: [str; 10] = [
     "Clear a 25-level Faction Act", "Defeat The Architect on Level 100",
 ]
 
+priv const GRAZE_GOAL: u64 = 25
+priv const BREAK_GOAL: u64 = 3
+priv const LEVEL_GOAL: u64 = 3
 priv const ACE_SCORE: u64 = 25_000
 priv const HEADER: str = "starfall-profile 1"
 /// Records stop here, so they always fit the 32 bits the display takes.
@@ -33,7 +36,11 @@ priv const MAX_FILE: u64 = 65_536
 
 @derive(Copy, Eq)
 pub struct Profile {
+    /// Historical all-time high. Old saves have no record of where that run started.
     best_score: u64 = 0,
+    /// Separate personal bests for each Act start and difficulty.
+    scores: [u64; 12] = [0; 12],
+    levels: [u64; 12] = [0; 12],
     total_runs: u64 = 0,
     best_sector: u64 = 0,
     /// Over every run.
@@ -71,7 +78,14 @@ pub fn Profile.next_goal(p: Profile, turn: u64) -> str {
 
 /// The nearest profile whose every value is in range.
 priv fn Profile.bounded(p: Profile) -> Profile {
+    let scores = p.scores
+    let levels = p.levels
+    for i in 0..scores.len() {
+        scores[i] = std.num.min(scores[i], MOST)
+        levels[i] = std.num.min(levels[i], TOTAL_LEVELS)
+    }
     Profile {
+        scores, levels,
         best_score: std.num.min(p.best_score, MOST),
         total_runs: std.num.min(p.total_runs, MOST),
         best_sector: std.num.min(p.best_sector, MOST),
@@ -91,7 +105,12 @@ priv fn Profile.bounded(p: Profile) -> Profile {
 pub fn Profile.encode(p: Profile) -> str {
     let clean = p.bounded()
     let calm: i32 = if clean.reduced_motion { 1 } else { 0 }
-    "$HEADER\nbest_score=${clean.best_score}\ntotal_runs=${clean.total_runs}\nbest_sector=${clean.best_sector}\nbosses_beaten=${clean.bosses_beaten}\nmax_combo=${clean.max_combo}\nmusic_volume=${clean.music_volume}\neffects_volume=${clean.effects_volume}\nsound_mode=${clean.sound_mode}\nview_style=${clean.view_style}\ndensity=${clean.density}\ndifficulty=${clean.difficulty}\nreduced_motion=$calm\nmedals=${clean.medals}\n"
+    let text = "$HEADER\nbest_score=${clean.best_score}\ntotal_runs=${clean.total_runs}\nbest_sector=${clean.best_sector}\nbosses_beaten=${clean.bosses_beaten}\nmax_combo=${clean.max_combo}\nmusic_volume=${clean.music_volume}\neffects_volume=${clean.effects_volume}\nsound_mode=${clean.sound_mode}\nview_style=${clean.view_style}\ndensity=${clean.density}\ndifficulty=${clean.difficulty}\nreduced_motion=$calm\nmedals=${clean.medals}\n"
+    for i in 0..clean.scores.len() {
+        if clean.scores[i] > 0 { text.push("score_$i=${clean.scores[i]}\n") }
+        if clean.levels[i] > 0 { text.push("level_$i=${clean.levels[i]}\n") }
+    }
+    text
 }
 
 /// Reads a profile back. A line that is missing or makes no sense leaves its default, one with an
@@ -118,6 +137,12 @@ pub fn Profile.decode(text: str) -> Profile {
         else if key == "difficulty" { p.difficulty = small }
         else if key == "reduced_motion" { p.reduced_motion = n != 0 }
         else if key == "medals" { p.medals = count }
+        else if key.starts_with("score_") || key.starts_with("level_") {
+            let slot = std.num.parse_u64(key[6..key.len()]) ?? continue
+            if slot >= p.scores.len() { continue }
+            if key.starts_with("score_") { p.scores[slot] = count }
+            else { p.levels[slot] = count }
+        }
     }
     p.bounded()
 }
@@ -126,20 +151,79 @@ pub fn Profile.decode(text: str) -> Profile {
 pub fn medals_won(w: World) -> u64 {
     let won: [bool; 10] = [
         w.clean_sectors > 0, w.armors_broken > 0, w.sweeps > 0,
-        w.max_combo >= COMBO_FULL, w.sectors_cleared() >= 3, w.score >= ACE_SCORE,
-        w.grazes >= 25, w.overdrive_breaks >= 3, w.acts_cleared > 0, w.campaign_won,
+        w.max_combo >= COMBO_FULL, w.sectors_cleared() >= LEVEL_GOAL, w.score >= ACE_SCORE,
+        w.grazes >= GRAZE_GOAL, w.overdrive_breaks >= BREAK_GOAL, w.acts_cleared > 0, w.campaign_won,
     ]
     let bits: u64 = 0
     for i in 0..MEDAL_COUNT { if won[i] { bits |= 1u64 << i } }
     bits
 }
 
+/// Keep the launch choice fixed even when the pilot changes the next run on Game Over.
+priv fn record_slot(act: i32, difficulty: i32) -> u64 {
+    (std.num.clamp(act, 0, 3) * 3 + std.num.clamp(difficulty, 0, 2)).to_u64()
+}
+
+pub fn Game.selected_score(g: Game) -> u64 { g.profile.scores[record_slot(g.start_faction, g.difficulty)] }
+
+pub fn Game.selected_level(g: Game) -> u64 { g.profile.levels[record_slot(g.start_faction, g.difficulty)] }
+
+/// Save the milestones at the end of each loop, even if the run continues.
+pub fn Profile.milestones(mut p: Profile, w: World) {
+    let slot = record_slot(level_faction(w.start_level).id(), w.difficulty)
+    p.scores[slot] = std.num.min(MOST, std.num.max(p.scores[slot], w.score))
+    p.best_score = std.num.min(MOST, std.num.max(p.best_score, w.score))
+    if w.score > 0 || w.sector > w.start_level {
+        let reached = std.num.min(TOTAL_LEVELS, w.sector)
+        p.levels[slot] = std.num.max(p.levels[slot], reached)
+        if w.start_level == 1 { p.best_sector = std.num.max(p.best_sector, reached) }
+    }
+    p.max_combo = std.num.min(MOST, std.num.max(p.max_combo, w.max_combo))
+}
+
+/// The next attempt has a concrete target. Show the closest unfinished medal by fraction,
+/// but put a narrow loss to a boss or a previous best first.
+pub fn Game.retry_goal(g: Game) -> str {
+    let w: view World = g.world
+    if w.boss_index() is .Some(i) {
+        let f = w.foes[i]
+        if f.hp > 0 && f.hp * 4 <= f.full {
+            let pct = (f.hp * 100 + f.full - 1) / f.full
+            return "${level_boss_name(w.sector)}  //  $pct% HULL LEFT"
+        }
+    }
+    if g.start_best > 0 && w.score <= g.start_best && w.score >= g.start_best * 9 / 10 {
+        return "${g.start_best - w.score + 1} MORE POINTS FOR A NEW BEST"
+    }
+    let have = Profile { medals: g.profile.medals | g.fresh | medals_won(w) }
+    let goals: [(u64, u64, u64, str); 5] = [
+        (MEDAL_GRAZE, w.grazes, GRAZE_GOAL, "GRAZES"),
+        (MEDAL_CHAIN, w.max_combo, COMBO_FULL, "CHAIN"),
+        (MEDAL_OVERDRIVE, w.overdrive_breaks, BREAK_GOAL, "BREAKS"),
+        (MEDAL_VEIL, w.sectors_cleared(), LEVEL_GOAL, "LEVELS"),
+        (MEDAL_ACE, w.score, ACE_SCORE, "POINTS"),
+    ]
+    let closest: u64 = 0
+    for i in 0..goals.len() {
+        let (medal, done, goal, _) = goals[i]
+        if have.has(medal) || done == 0 { continue }
+        if closest == 0 || done * goals[closest - 1].2 > goal * goals[closest - 1].1 { closest = i + 1 }
+    }
+    if closest > 0 {
+        let (medal, done, goal, unit) = goals[closest - 1]
+        return "$done/$goal $unit  //  ${goal - done} SHORT OF ${MEDAL_NAMES[medal]}"
+    }
+    if !have.has(MEDAL_GRAZE) { return "SKIM SHOTS WITH YOUR WINGS TO CHARGE UP" }
+    if have.medals == (1u64 << MEDAL_COUNT) - 1 {
+        return "NEXT TARGET  //  ${std.num.max(g.start_best, w.score) + 1} POINTS"
+    }
+    have.next_goal(g.profile.total_runs)
+}
+
 /// Adds a finished run and returns the names of the medals it won for the first time. Call it once
 /// for each run, when it ends.
 pub fn Profile.record(mut p: Profile, w: World) -> Vec<str> {
-    p.best_score = std.num.max(p.best_score, w.score)
-    p.best_sector = std.num.max(p.best_sector, w.sector)
-    p.max_combo = std.num.max(p.max_combo, w.max_combo)
+    p.milestones(w)
     p.total_runs += 1
     p.bosses_beaten += w.bosses_beaten
     p = p.bounded()
