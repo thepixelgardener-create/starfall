@@ -166,7 +166,10 @@ priv fn Flight.ship(mut f: Flight, w: World, lag: f32) -> Instance {
     f.particles.clear()
     f.markers.clear()
     f.battle(w, lag, 1.0)
-    f.objects[f.objects.len() - 1]
+    let ship = Instance { x: 0.0, y: 0.0, mesh: -1.0 }
+    for o in f.objects { if o.mesh == SHIP_DEPTH { ship = o } }
+    assert ship.mesh == SHIP_DEPTH
+    ship
 }
 
 test "the ship leans into its turns, and straightens up after them and at the edge" {
@@ -209,6 +212,104 @@ test "the ship leans into its turns, and straightens up after them and at the ed
     }
 }
 
+/// Half the length of the longest flame behind the ship, and of the longest of its jets ahead.
+priv fn Flight.plumes(f: Flight) -> (f32, f32) {
+    let back: f32 = 0.0
+    let ahead: f32 = 0.0
+    for p in f.particles {
+        if p.kind != 1.0 { continue }
+        if std.f32.cos(p.angle) > 0.0 { back = std.f32.max(back, p.h) } else { ahead = std.f32.max(ahead, p.h) }
+    }
+    (back, ahead)
+}
+
+test "its engines flare as the ship flies ahead, and the jets in its wings hold it back" {
+    let g = Game.new(116, 30, 91)
+    g.has_releases = true
+    g.arena = .Some((76i64, 46i64))
+    let f = Flight {}
+    let _ = g.native(NativeInput { key: 32, down: 1 })
+    // Nobody else about, whose flames would count.
+    g.world.warp = 9999
+    for _ in 0..30 { f.tick(mut g) }
+    assert f.ship(g.world, 0.0).pitch == 0.0
+    let (idle, none) = f.plumes()
+    assert idle > 1.0 && none == 0.0
+    // Ahead: its nose comes up and the flames shoot out, farthest while it gathers speed.
+    let _ = g.native(NativeInput { key: 119, down: 1 })
+    let kick: f32 = 0.0
+    let last = idle
+    for i in 0..24u64 {
+        f.tick(mut g)
+        let ship = f.ship(g.world, 0.0)
+        let (flame, jets) = f.plumes()
+        assert flame > idle && jets == 0.0
+        kick = std.f32.max(kick, flame)
+        // On a faster display they grow in between the steps, too.
+        let was = f.ship(g.world, 1.0)
+        assert (f.plumes().0 - last).abs() < 0.001
+        let half = f.ship(g.world, 0.5)
+        assert (flame + last - 2.0 * f.plumes().0).abs() < 0.01
+        assert (ship.pitch + was.pitch - 2.0 * half.pitch).abs() < 0.001 && (i > 6 || ship.pitch < was.pitch - 0.01)
+        last = flame
+    }
+    assert f.ship(g.world, 0.0).pitch < -0.3
+    let (full, _) = f.plumes()
+    assert full > idle * 2.0 && kick > full * 1.1
+    // In a pause nothing stirs.
+    let _ = g.native(NativeInput { key: 27, down: 1 })
+    f.tick(mut g)
+    f.tick(mut g)
+    assert f.ship(g.world, 0.0).pitch == f.ship(g.world, 1.0).pitch
+    let _ = g.native(NativeInput { key: 27, down: 1 })
+    // Let go, it brakes for a moment, and hangs level again.
+    let _ = g.native(NativeInput { key: 119, down: 0 })
+    let brake: f32 = 0.0
+    for _ in 0..8 {
+        f.tick(mut g)
+        let _ = f.ship(g.world, 0.0)
+        brake = std.f32.max(brake, f.plumes().1)
+    }
+    assert brake > 0.5
+    for _ in 0..30 { f.tick(mut g) }
+    assert f.ship(g.world, 0.0).pitch.abs() < 0.01
+    let (flame, jets) = f.plumes()
+    assert (flame - idle).abs() < 0.05 && jets == 0.0
+    // Back: its nose dips, the engines all but go out, and a jet from either wing burns ahead.
+    let _ = g.native(NativeInput { key: 115, down: 1 })
+    for _ in 0..14 { f.tick(mut g) }
+    let ship = f.ship(g.world, 0.0)
+    let (flame, jets) = f.plumes()
+    assert ship.pitch > 0.3 && flame < idle * 0.5 && jets > 2.0
+    let sides: [u64; 2] = [0, 0]
+    for p in f.particles {
+        if p.kind != 1.0 || std.f32.cos(p.angle) > 0.0 { continue }
+        assert p.y < ship.y && (p.x - ship.x).abs() > 1.8
+        sides[if p.x > ship.x { 1 } else { 0 }] += 1
+    }
+    assert sides[0] > 0 && sides[0] == sides[1]
+    // At the edge there is nothing left to push for.
+    for _ in 0..60 { f.tick(mut g) }
+    assert f.ship(g.world, 0.0).pitch.abs() < 0.01 && f.plumes().1 == 0.0
+    let _ = g.native(NativeInput { key: 115, down: 0 })
+    // The mouse does the same by how fast it pulls the ship, and a twitch of the hand hardly shows.
+    let x = g.world.ship_x + SHIP_WIDTH * CELL / 2
+    let y = g.world.ship_y + SHIP_HEIGHT * CELL / 2
+    for pull in [(-60i64, 1.0f32), (60, -1.0), (-5, 0.0), (5, 0.0)] {
+        for _ in 0..12 {
+            y += pull.0
+            g.mouse = .Some((x, y))
+            f.tick(mut g)
+        }
+        let ship = f.ship(g.world, 0.0)
+        let (flame, jets) = f.plumes()
+        assert (ship.pitch + pull.1 * 0.34).abs() < 0.05
+        assert if pull.1 > 0.0 { flame > idle * 2.0 } else { flame < idle * 1.3 }
+        assert if pull.1 < 0.0 { jets > 2.0 } else { jets == 0.0 }
+        for _ in 0..40 { f.tick(mut g) }
+    }
+}
+
 test "flames and sparks stay on the ship as it leans" {
     let level = Stance { x: 10.0, y: 20.0, scale: 0.9, roll: 0.0, yaw: 0.0 }
     let (x, y) = level.at(2.0, 1.0, 0.0)
@@ -224,6 +325,16 @@ test "flames and sparks stay on the ship as it leans" {
     let left = Stance { roll: -0.9, yaw: -0.18, ..level }
     let (a, b) = (right.at(1.2, 0.7, 0.3), left.at(-1.2, 0.7, 0.3))
     assert (a.0 + b.0 - 20.0).abs() < 0.001 && (a.1 - b.1).abs() < 0.001
+    // Its nose comes up as it flies ahead: that end looks longer and wider, the tail shorter and narrower.
+    let ahead = Stance { pitch: -0.34, ..level }
+    let (nose, tail) = (ahead.at(0.4, -3.9, 0.0), ahead.at(0.4, 2.8, 0.0))
+    assert nose.1 < level.at(0.4, -3.9, 0.0).1 - 0.2 && tail.1 < level.at(0.4, 2.8, 0.0).1 - 0.2
+    assert nose.0 - 10.0 > (tail.0 - 10.0) * 1.2
+    // What stands up on its back leans to the tail then, and to the nose as it flies back.
+    let back = Stance { pitch: 0.34, ..level }
+    assert ahead.at(0.0, 0.0, 1.5).1 > 20.3 && back.at(0.0, 0.0, 1.5).1 < 19.7
+    let (a, b) = (ahead.at(0.4, 1.5, 0.0), back.at(0.4, -1.5, 0.0))
+    assert (a.0 - b.0).abs() < 0.001 && (a.1 + b.1 - 40.0).abs() < 0.001
 }
 
 test "a menu opens over a few steps, and the one after a crash waits for the blast" {

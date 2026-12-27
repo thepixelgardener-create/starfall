@@ -118,7 +118,7 @@ priv const PANEL_STEPS: f32 = 10.0
 
 pub struct Flight {
     objects: Vec<Instance> = [], particles: Vec<Particle> = [],
-    old_x: i64 = 0, old_y: i64 = 0, bank: Bank = Bank {}, damage: f32 = 0.0,
+    old_x: i64 = 0, old_y: i64 = 0, flying: Flying = Flying {}, damage: f32 = 0.0,
     behind: u64 = 0, markers: Vec<Marker> = [],
     /// How far a menu has opened over the game, from 0 to 1.
     panel: f32 = 0.0,
@@ -130,10 +130,10 @@ pub struct Flight {
 priv fn Flight.follow(mut f: Flight, w: World) {
     if f.seen != w.seed {
         f.seen = w.seed
-        f.bank = Bank {}
+        f.flying = Flying {}
         f.damage = 0.0
     }
-    f.bank.old = f.bank.now
+    f.flying.rest()
     f.old_x = w.ship_x
     f.old_y = w.ship_y
 }
@@ -151,7 +151,7 @@ pub fn Flight.tick(mut f: Flight, mut g: Game) {
         if f.damage.abs() < 0.0005 { f.damage = 0.0 }
         if g.world.shield < shield { f.damage = -1.0 }
         if g.world.lives < lives { f.damage = 1.0 }
-        f.bank.step(units(g.world.ship_x - f.old_x))
+        f.flying.step(units(g.world.ship_x - f.old_x), units(f.old_y - g.world.ship_y))
     }
     let open = match g.phase { .Paused => true, .Over => g.clock > g.ended + OVER_WAIT, .Playing => g.upgrading, .Title => false }
     f.panel = std.f32.clamp(f.panel + (if open { 1.0 } else { -1.0 }) / PANEL_STEPS, 0.0, 1.0)
@@ -310,8 +310,56 @@ priv fn Flight.boss_parts(mut f: Flight, w: World, lag: f32, t: f32) {
 /// red or pink, which is what foes shoot.
 priv const BOLT_CORES: [u32; 5] = [0x9EFFF8, 0xA6FFD0, 0xD2FF9A, 0xFFEFA0, 0xD9C4FF]
 priv const BOLT_GLOWS: [u32; 5] = [0x00C8FF, 0x00E6A0, 0x6CE028, 0xFFB020, 0x7A48FF]
+/// Half a turn, in radians: what points ahead rather than back.
+priv const HALF_TURN: f32 = 3.1415927
 /// The ship's shield by level of Aegis.
 priv const SHIELD_INKS: [u32; 5] = [0x35C7FF, 0x46DCF0, 0x5CF0D0, 0x9CF5B0, 0xFFE08C]
+
+/// The flames of the ship's engines, of which the starboard one may sputter. They grow long and white hot
+/// as it gathers speed, and sink to a glimmer while it is held back.
+priv fn Flight.engines(mut f: Flight, ship: Stance, level: f32, sputter: f32, t: f32) {
+    let (sn, cs) = std.f32.sin_cos(ship.yaw)
+    let ahead = std.f32.max(ship.thrust, 0.0)
+    let back = std.f32.clamp(-ship.thrust, 0.0, 1.0)
+    let heat = 1.0 + ahead * 0.3 - back * 0.45
+    let wide = 1.0 + ahead * 0.3 - back * 0.25
+    // Better thrusters burn longer, and the harder they push the steadier.
+    let power = (1.65 + level * 0.3) * (1.0 + ahead * 1.35 - back * 0.62) + 0.32 * std.f32.sin(t * 43.0) * (1.0 + ahead * 0.5 - back * 0.6)
+    for side in [-1.0f32, 1.0] {
+        let (nx, ny) = ship.at(side * 0.88, 2.76, 0.12)
+        let give = if side > 0.0 { sputter } else { 1.0 }
+        let cold = give < 0.65
+        let long = power * give
+        f.fx(1.0, nx - sn * long, ny + cs * long, 0.68 * wide, long, if cold { 0xFF7838 } else { 0x32DCFF }, 2.55 * give * heat, ship.yaw)
+        f.fx(0.0, nx - sn * 0.37, ny + cs * 0.37, 2.2 * wide, 3.0 * wide, if cold { 0xFF3A18 } else { 0x145BFF }, 0.42 * give * heat, ship.yaw)
+        // At full thrust the exhaust beats itself into knots of light.
+        if ahead > 0.3 && !cold {
+            for i in 0..3u64 {
+                let far = long * (0.40 + i.to_f32() * 0.36)
+                let size = 0.40 - i.to_f32() * 0.07
+                f.fx(0.0, nx - sn * far, ny + cs * far, size, size * 1.4, 0xD8FCFF, (ahead - 0.3) * (2.4 - i.to_f32() * 0.6), ship.yaw)
+            }
+        }
+    }
+    let (mx, my) = ship.at(0.0, 2.61, 0.26)
+    f.fx(1.0, mx - sn * power * 0.65, my + cs * power * 0.65, 0.42 * wide, power * 0.65, 0xA6FFFF, 2.0 * heat, ship.yaw)
+}
+
+/// The jets in the front edge of its wings, which slow it down and push it back.
+priv fn Flight.brakes(mut f: Flight, ship: Stance, t: f32) {
+    let (push, light) = ship.jets()
+    if light == 0.0 { return }
+    for side in [-1.0f32, 1.0] {
+        // Ahead past the cannons, and a little away from the hull.
+        let (jx, jy) = ship.at(side * 2.16, 0.72, -0.05)
+        let way = ship.yaw + HALF_TURN + side * 0.16
+        let (sn, cs) = std.f32.sin_cos(way)
+        let long = (0.5 + push * 1.85) * (0.95 + 0.12 * std.f32.sin(t * 61.0 + side))
+        f.fx(1.0, jx - sn * long, jy + cs * long, 0.72, long, 0x46DEFF, light * (1.3 + push * 1.5), way)
+        f.fx(1.0, jx - sn * long * 0.5, jy + cs * long * 0.5, 0.38, long * 0.5, 0xC8FAFF, light * push * 1.7, way)
+        f.fx(0.0, jx - sn * 0.5, jy + cs * 0.5, 1.9, 2.5, 0x1C74FF, light * push * 0.62, way)
+    }
+}
 
 /// Draws the world as it was `lag` of a step ago, at `t` seconds.
 pub fn Flight.battle(mut f: Flight, w: World, lag: f32, t: f32) {
@@ -337,29 +385,18 @@ pub fn Flight.battle(mut f: Flight, w: World, lag: f32, t: f32) {
     f.boss_parts(w, lag, t)
     let x = units(w.ship_x) + 2.5 + units(f.old_x - w.ship_x) * lag
     let y = units(w.ship_y) * 2.0 + 3.0 + units(f.old_y - w.ship_y) * 2.0 * lag
-    let ship = f.bank.stance(x, y, 0.90, lag)
-    let (sn, cs) = std.f32.sin_cos(ship.yaw)
+    let ship = f.flying.stance(x, y, 0.90, lag)
+    // Hard mode starts at 2 lives, so only Normal/Easy show moderate damage at 2 lives.
+    let damaged_hull = w.lives == 2 && w.difficulty != 2
+    let critical_hull = w.lives == 1
     if !w.is_over() {
-        // Better thrusters burn longer.
-        let power = 1.65 + 0.32 * std.f32.sin(t * 43.0) + w.upg_engine.to_f32() * 0.3
-        // Hard mode starts at 2 lives, so only Normal/Easy show moderate damage at 2 lives.
-        let damaged_hull = w.lives == 2 && w.difficulty != 2
-        let critical_hull = w.lives == 1
-        for side in [-1.0f32, 1.0] {
-            let (nx, ny) = ship.at(side * 0.88, 2.76, 0.12)
-            // Damaged/critical hull visibly sputters the starboard thruster!
-            let sputter: f32 = if side > 0.0 && critical_hull {
-                if std.f32.sin(t * 37.0) > 0.15 { 0.35 } else { 0.92 }
-            } else if side > 0.0 && damaged_hull {
-                if std.f32.sin(t * 29.0) > 0.55 { 0.58 } else { 1.0 }
-            } else { 1.0 }
-            let col: u32 = if sputter < 0.65 { 0xFF7838 } else { 0x32DCFF }
-            let long = power * sputter
-            f.fx(1.0, nx - sn * long, ny + cs * long, 0.68, long, col, 2.55 * sputter, ship.yaw)
-            f.fx(0.0, nx - sn * 0.37, ny + cs * 0.37, 2.2, 3.0, if sputter < 0.65 { 0xFF3A18 } else { 0x145BFF }, 0.42 * sputter, ship.yaw)
-        }
-        let (mx, my) = ship.at(0.0, 2.61, 0.26)
-        f.fx(1.0, mx - sn * power * 0.65, my + cs * power * 0.65, 0.42, power * 0.65, 0xA6FFFF, 2.0, ship.yaw)
+        // Damaged/critical hull visibly sputters the starboard thruster!
+        let sputter: f32 = if critical_hull {
+            if std.f32.sin(t * 37.0) > 0.15 { 0.35 } else { 0.92 }
+        } else if damaged_hull {
+            if std.f32.sin(t * 29.0) > 0.55 { 0.58 } else { 1.0 }
+        } else { 1.0 }
+        f.engines(ship, w.upg_engine.to_f32(), sputter, t)
         // Visible battle damage directly on the Valkyrie-IX hull (sparks, fire/smoke & critical crimson strobe).
         if damaged_hull {
             let flick = 0.5 + 0.5 * std.f32.sin(t * 23.0)
@@ -393,7 +430,7 @@ pub fn Flight.battle(mut f: Flight, w: World, lag: f32, t: f32) {
             (1.04, 1.16, 1.28)
         }
         // The number of its model is 0, and what is added to that tells how close by it is looked at.
-        f.objects.push(Instance { mesh: SHIP_DEPTH, x, y, scale: ship.scale, yaw: ship.yaw, roll: ship.roll, hit: aura, glow: 1.55, r: sr, g: sg, b: sb })
+        f.objects.push(Instance { mesh: SHIP_DEPTH, x, y, scale: ship.scale, yaw: ship.yaw, pitch: ship.pitch, roll: ship.roll, hit: aura, glow: 1.55, r: sr, g: sg, b: sb })
     }
     f.behind = f.particles.len()
     for b in w.blasts {
@@ -480,6 +517,7 @@ pub fn Flight.battle(mut f: Flight, w: World, lag: f32, t: f32) {
             f.fx(6.0, x, y, 2.8 + (1.0 - hit) * 2.6, 2.8 + (1.0 - hit) * 2.6, 0xFF4018, hit * 2.2, 0.0, 1.0 - hit, t)
             f.fx(5.0, x, y, 3.5 + (1.0 - hit) * 4.5, 3.5 + (1.0 - hit) * 4.5, 0xFF6B24, hit * 1.9)
         }
+        f.brakes(ship, t)
         if w.fired > 0 && w.step - w.fired < 3 {
             let (gx, gy) = ship.at(0.0, -3.61, 0.2)
             f.fx(7.0, gx, gy, 1.5, 1.45, 0x68FFDE, 1.25)

@@ -33,12 +33,56 @@ test "the ship leans into its turns in the terminal too" {
         let turns: [(u32, f32); 2] = [('d', 1.0), ('a', -1.0)]
         for turn in turns {
             for _ in 0..40 { r.game.tick(); r.draw() }
-            assert r.stage.scene.bank.now.abs() < 0.02
+            assert r.stage.scene.flying.bank.now.abs() < 0.02
             // One press steers for a few steps where no key release is seen.
             let _ = r.press(turn.0)
             for _ in 0..8 { r.game.tick(); r.draw() }
-            assert r.stage.scene.bank.now * turn.1 > 0.8
+            assert r.stage.scene.flying.bank.now * turn.1 > 0.8
         }
+    }
+}
+
+/// The light on screen beside the ship, on both sides `aside` cells from its middle, between so many
+/// cells down.
+priv fn Rig.light(r: Rig, aside: f32, from: f32, to: f32) -> f32 {
+    let u = r.game.frame.zoom * PX_COLS.to_f32()
+    let sum: f32 = 0.0
+    for side in [-aside, aside] {
+        let floor = std.num.min((r.stage.scene.ship_y + to * u).to_i64(), r.stage.scene.canvas.height)
+        for y in (r.stage.scene.ship_y + from * u).to_i64()..floor {
+            for x in (r.stage.scene.ship_x + (side - 0.5) * u).to_i64()..=(r.stage.scene.ship_x + (side + 0.5) * u).to_i64() {
+                let cell = ((y >> 2) * r.stage.scene.canvas.cols + (x >> 1)).to_u64()
+                if r.stage.scene.canvas.busy[cell] != r.stage.scene.canvas.gen { continue }
+                sum += r.stage.scene.canvas.px[(cell << 5) + 16 + (((y & 3) << 1) | (x & 1)).to_u64()]
+            }
+        }
+    }
+    sum
+}
+
+test "the engines flare and the jets hold the ship back in the terminal too" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(140, 60)
+        r.game.classic = false
+        r.game.has_releases = true
+        let _ = r.press(' ')
+        for _ in 0..60 { r.game.tick(); r.draw() }
+        r.game.world.shield = 0
+        r.game.world.safe = 0
+        let _ = r.press('w')
+        for _ in 0..16 { r.game.tick(); r.draw() }
+        assert r.stage.scene.flying.push.now > 0.9
+        // Behind its engines, and ahead of its wings but beside the guns.
+        let (flare, clear) = (r.light(1.2, 5.0, 11.0), r.light(2.9, -1.5, 0.3))
+        let _ = r.send('w', terminal.KEY_RELEASE)
+        for _ in 0..40 { r.game.tick(); r.draw() }
+        assert r.stage.scene.flying.push.now.abs() < 0.02
+        let (flames, sky) = (r.light(1.2, 5.0, 11.0), r.light(2.9, -1.5, 0.3))
+        assert flames > 10.0 && flare > flames * 2.0 && clear < 5.0 && sky < 5.0
+        let _ = r.press('s')
+        for _ in 0..12 { r.game.tick(); r.draw() }
+        assert r.stage.scene.flying.push.now < -0.9
+        assert r.light(1.2, 5.0, 11.0) < flames * 0.2 && r.light(2.9, -1.5, 0.3) > 30.0
     }
 }
 

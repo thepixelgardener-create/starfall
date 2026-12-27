@@ -33,8 +33,7 @@ pub struct Scene {
     /// The ship as drawn: it follows the real one closely, but turns and stops softly.
     ship_x: f32 = 0.0,
     ship_y: f32 = 0.0,
-    bank: Bank = Bank {},
-    pitch: f32 = 0.0,
+    flying: Flying = Flying {},
     /// The window and sky the nebula was last painted for.
     painted: (i64, i64, u64),
 }
@@ -1001,8 +1000,8 @@ priv fn Scene.draw_canyon(mut s: Scene, w: World, l: Lens) {
 priv fn Scene.draw_ship(mut s: Scene, w: World, l: Lens) {
     if w.is_over() { return }
     let (x, y, u) = (s.ship_x, s.ship_y, l.scale)
-    let push = 3.6 - s.pitch * 6.0 + 0.7 * std.f32.sin(w.step.to_f32() * 1.9)
-    let ship = s.bank.stance(x, y, u * 1.25)
+    let ship = s.flying.stance(x, y, u * 1.25)
+    let push = 3.6 + 0.7 * std.f32.sin(w.step.to_f32() * 1.9) + (if ship.thrust > 0.0 { 3.6 } else { 2.4 }) * ship.thrust
     for side in [-0.98f32, 0.98] {
         let (fx, fy) = ship.at(side, 2.88, 0.12)
         s.flame(fx, fy, 1.0, u * std.f32.max(push, 1.4), u * 0.36, Rgb { r: 0.25, g: 0.75, b: 2.0 }, w.step)
@@ -1011,7 +1010,15 @@ priv fn Scene.draw_ship(mut s: Scene, w: World, l: Lens) {
     let ghost = w.safe % 12 >= 8
     if !ghost {
         let white: f32 = if w.safe > 0 { 0.12 } else { 0.0 }
-        s.canvas.model(s.models.ship, Pose { x, y, scale: ship.scale, yaw: ship.yaw, roll: ship.roll, pitch: s.pitch, depth: SHIP_DEPTH, white, tint: Rgb { r: 1.5, g: 1.55, b: 1.7 } })
+        s.canvas.model(s.models.ship, Pose { x, y, scale: ship.scale, yaw: ship.yaw, roll: ship.roll, pitch: ship.pitch, depth: SHIP_DEPTH, white, tint: Rgb { r: 1.5, g: 1.55, b: 1.7 } })
+    }
+    // The jets in the front edge of its wings, which slow it down and push it back.
+    let (hold, light) = ship.jets()
+    if light > 0.0 {
+        for side in [-2.16f32, 2.16] {
+            let (fx, fy) = ship.at(side, 0.72, -0.05)
+            s.flame(fx, fy, -1.0, u * (1.2 + 3.0 * hold), u * 0.36, Rgb { r: 0.25, g: 0.75, b: 2.0 }.times(light), w.step)
+        }
     }
     if w.fired > 0 && w.step - w.fired < 4 {
         let left = 1.0 - (w.step - w.fired).to_f32() * 0.25
@@ -1243,8 +1250,8 @@ priv fn Scene.follow(mut s: Scene, w: World, l: Lens) {
     let climb = (y - s.ship_y) / l.scale
     s.ship_x += (x - s.ship_x) * 0.6
     s.ship_y += (y - s.ship_y) * 0.6
-    for _ in 0..steps { s.bank.step(slide * 0.6 / steps.to_f32()) }
-    s.pitch += (std.f32.clamp(climb * 0.2, -0.35, 0.35) - s.pitch) * 0.14
+    // A row is two cells high.
+    for _ in 0..steps { s.flying.step(slide * 0.6 / steps.to_f32(), climb * -0.3 / steps.to_f32()) }
 }
 
 /// Draws the whole scene. `show_title` puts the name of the game over it.

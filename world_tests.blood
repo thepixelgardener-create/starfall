@@ -167,6 +167,44 @@ test "steering stops at the walls" {
     assert w.ship_x == 55 * CELL && w.ship_y == 8 * CELL
 }
 
+test "ahead and back the thrust builds up to one and a half times what it was, but never past its own shots" {
+    let least: i64 = 0
+    for level in 0..=MAX_UPGRADE {
+        let w = World.new(60, 46, 1)
+        w.warp = 0
+        w.safe = 9999
+        w.upg_engine = level
+        let from = w.ship_y
+        let last: i64 = 0
+        for i in 1..=24u64 {
+            let y = w.ship_y
+            w.advance(Steer { y: -1 })
+            let gone = y - w.ship_y
+            assert gone >= last && gone <= CELL * 9 / 10
+            for s in w.shots { assert s.y < w.ship_y }
+            // A tap is as small a move as ever. After it each step takes the ship farther than the last.
+            if level == 0 { assert if i <= 4 { gone == CELL / 4 } else if i <= 12 { gone > last } else { gone == CELL * 3 / 4 } }
+            last = gone
+        }
+        // Better thrusters take it farther in the same time.
+        assert from - w.ship_y > least
+        least = from - w.ship_y
+        // Thrown about, it flies back as hard at once, and let go it stands still.
+        let y = w.ship_y
+        w.advance(Steer { y: 1 })
+        assert w.ship_y - y == last
+        w.advance(Steer {})
+        assert w.ship_y - y == last
+        // Nor does it remember the thrust of a key while the mouse flies it.
+        for _ in 0..12 { w.advance(Steer { y: 1 }) }
+        let here = (w.ship_x + SHIP_WIDTH * CELL / 2, w.ship_y + SHIP_HEIGHT * CELL / 2)
+        w.advance(Steer { target: .Some(here) })
+        let y = w.ship_y
+        w.advance(Steer { y: -1 })
+        assert y - w.ship_y == CELL / 4 * (100 + level.to_i64() * 14) / 100
+    }
+}
+
 test "the ship flies to the mouse and settles there" {
     let w = quiet()
     for _ in 0..40 { w.advance(Steer { target: .Some((10 * CELL + CELL / 2, 15 * CELL + CELL / 2)) }) }

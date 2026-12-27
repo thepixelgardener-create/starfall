@@ -25,6 +25,10 @@ priv const FANFARE_AT: u64 = 60
 priv const SAFE_STEPS: u64 = 120
 /// Steps the ship moves gently for before it reaches full speed, so a tap is a small move.
 priv const RUN_UP: u64 = 8
+/// The same for ahead and back, where the thrust builds up from then on, and the farthest it ever takes
+/// the ship in a step: just short of its own shots.
+priv const RUN_AHEAD: i64 = 4
+priv const TOP_SURGE: i64 = CELL * 9 / 10
 priv const FIRST_EXTRA_SHIP: u64 = 5000
 priv const EXTRA_SHIP: str = "EXTRA SHIP"
 /// A message with more steps than this left hasn't been read yet.
@@ -493,6 +497,11 @@ priv fn World.age_effects(mut w: World) {
     for p in mut w.parts { p.hurt = less(p.hurt) }
 }
 
+/// How far the engines take the ship ahead or back in a step, once they have pushed for so many.
+priv fn surge(steps: u64) -> i64 {
+    CELL / 4 + std.num.clamp((steps.to_i64() - RUN_AHEAD) * CELL / 16, 0, CELL / 2)
+}
+
 priv fn World.move_ship(mut w: World, steer: Steer) {
     let from = w.ship_x
     let boost = 100 + w.upg_engine.to_i64() * 14
@@ -503,11 +512,13 @@ priv fn World.move_ship(mut w: World, steer: Steer) {
         let lim_y = CELL * boost / 100
         w.ship_x += std.num.clamp(gap_x, -lim_x, lim_x)
         w.ship_y += std.num.clamp(gap_y, -lim_y, lim_y)
+        w.run_x = 0
+        w.run_y = 0
     } else {
         w.run_x = if steer.x == 0 { 0 } else { w.run_x + 1 }
         w.run_y = if steer.y == 0 { 0 } else { w.run_y + 1 }
         let sx = (if w.run_x <= RUN_UP { CELL / 2 } else { CELL }) * boost / 100
-        let sy = (if w.run_y <= RUN_UP { CELL / 4 } else { CELL / 2 }) * boost / 100
+        let sy = std.num.min(surge(w.run_y) * boost / 100, TOP_SURGE)
         w.ship_x += steer.x * sx
         w.ship_y += steer.y * sy
     }

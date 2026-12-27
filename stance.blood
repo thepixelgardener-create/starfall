@@ -1,4 +1,5 @@
-/// How the player's ship leans into its turns, for the window and the terminal alike.
+/// How the player's ship lies in its flight, for the window and the terminal alike: it leans into its
+/// turns, lifts its nose as the engines push it ahead, and dips it as the jets at its front hold it back.
 namespace starfall
 
 /// How far the ship rolls in a full turn and its nose swings round, both in radians, and the sideways
@@ -6,39 +7,85 @@ namespace starfall
 priv const FULL_ROLL: f32 = 0.95
 priv const FULL_SWING: f32 = 0.18
 priv const FULL_TURN: f32 = 0.5
+/// How far its nose comes up at full speed ahead, or dips at full speed back, and that speed in rows a step.
+priv const FULL_PITCH: f32 = 0.34
+priv const FULL_PUSH: f32 = 0.4
+/// How much more its engines give while it gathers speed, or its jets while it loses some.
+priv const KICK: f32 = 5.0
 /// How close by the ship is looked at. A wing that comes up looks bigger by this much for each unit,
 /// and one that goes down smaller, which is what shows from above that it leans.
 pub const SHIP_DEPTH: f32 = 0.11
 
-/// How far the ship lies over, from -1 on the left to 1 on the right, now and a step ago, and how fast
-/// that changes.
+/// Something on a soft spring between -1 and 1, now and a step ago, and how fast it moved in each.
 @derive(Copy)
-pub struct Bank { now: f32 = 0.0, old: f32 = 0.0, sway: f32 = 0.0 }
+priv struct Spring { now: f32 = 0.0, old: f32 = 0.0, sway: f32 = 0.0, swayed: f32 = 0.0 }
 
-/// One step in which the ship moved so many cells to the side. It goes over fast, and swings a little
-/// past the middle when it comes back.
-pub fn Bank.step(mut b: Bank, moved: f32) {
-    let goal = std.f32.clamp(moved / FULL_TURN, -1.0, 1.0)
-    b.old = b.now
-    b.sway += (goal - b.now) * 0.16 - b.sway * 0.44
-    b.now += b.sway
+/// Pulls it to `goal` for a step. It gets there fast, and swings a little past the middle on its way back.
+priv fn Spring.step(mut s: Spring, goal: f32) {
+    s.rest()
+    s.sway += (std.f32.clamp(goal, -1.0, 1.0) - s.now) * 0.16 - s.sway * 0.44
+    s.now += s.sway
+}
+
+/// A step in which it doesn't move.
+priv fn Spring.rest(mut s: Spring) {
+    s.old = s.now
+    s.swayed = s.sway
+}
+
+/// Where it was `lag` of a step ago, and how fast it moved.
+priv fn Spring.at(s: Spring, lag: f32) -> (f32, f32) {
+    (s.now + (s.old - s.now) * lag, s.sway + (s.swayed - s.sway) * lag)
+}
+
+/// How the ship flies: how far it lies over, from -1 on the left to 1 on the right, and how hard it is
+/// pushed, from -1 for back to 1 for ahead.
+@derive(Copy)
+pub struct Flying { bank: Spring = Spring {}, push: Spring = Spring {} }
+
+/// One step in which the ship moved so many cells to the side and rows ahead.
+pub fn Flying.step(mut f: Flying, aside: f32, ahead: f32) {
+    f.bank.step(aside / FULL_TURN)
+    f.push.step(ahead / FULL_PUSH)
+}
+
+/// One step in which the game stood still.
+pub fn Flying.rest(mut f: Flying) {
+    f.bank.rest()
+    f.push.rest()
 }
 
 /// How the ship lay `lag` of a step ago, with its middle at `(x, y)` on screen.
-pub fn Bank.stance(b: Bank, x: f32, y: f32, scale: f32, lag: f32 = 0.0) -> Stance {
-    let over = b.now + (b.old - b.now) * lag
-    Stance { x, y, scale, roll: over * FULL_ROLL, yaw: over * FULL_SWING }
+pub fn Flying.stance(f: Flying, x: f32, y: f32, scale: f32, lag: f32 = 0.0) -> Stance {
+    let (over, _) = f.bank.at(lag)
+    let (push, gain) = f.push.at(lag)
+    Stance { x, y, scale, roll: over * FULL_ROLL, yaw: over * FULL_SWING, pitch: -push * FULL_PITCH, thrust: push + gain * KICK }
 }
 
 /// Where the ship is on screen, how big, and how it lies there.
 @derive(Copy)
-pub struct Stance { x: f32, y: f32, scale: f32, roll: f32, yaw: f32 }
+pub struct Stance {
+    x: f32, y: f32, scale: f32, roll: f32, yaw: f32, pitch: f32 = 0.0,
+    /// What its engines give, 1 for full speed ahead and more while it gathers speed. Below 0 the jets
+    /// at its front push it back.
+    thrust: f32 = 0.0,
+}
 
-/// Where a point of the ship's model is seen, so that flames and sparks stay on it in a turn.
+/// How hard its jets push it back, and how bright they burn, up to 1. They light up softly, so that a twitch
+/// of the hand doesn't make them flash.
+pub fn Stance.jets(s: Stance) -> (f32, f32) {
+    let push = std.f32.clamp(-s.thrust, 0.0, 1.6)
+    (push, std.f32.clamp((push - 0.15) * 4.0, 0.0, 1.0))
+}
+
+/// Where a point of the ship's model is seen, so that flames and sparks stay on it however it lies.
 pub fn Stance.at(s: Stance, px: f32, py: f32, pz: f32) -> (f32, f32) {
     let (sr, cr) = std.f32.sin_cos(s.roll)
+    let (sp, cp) = std.f32.sin_cos(s.pitch)
     let (sn, cs) = std.f32.sin_cos(s.yaw)
     let u = cr * px + sr * pz
-    let k = s.scale / (1.0 - SHIP_DEPTH * (cr * pz - sr * px))
-    (s.x + (cs * u - sn * py) * k, s.y + (sn * u + cs * py) * k)
+    let up = cr * pz - sr * px
+    let v = cp * py - sp * up
+    let k = s.scale / (1.0 - SHIP_DEPTH * (sp * py + cp * up))
+    (s.x + (cs * u - sn * v) * k, s.y + (sn * u + cs * v) * k)
 }
