@@ -712,7 +712,7 @@ priv fn Strip.finish(mut s: Strip, c: Canvas, flash: f32) {
     let solid = terminal.pack_color(terminal.rgb(0, 0, 0)).to_u64()
     let plain = terminal.pack_cell_a(0, terminal.ATTR_NONE, 1)
     let ramp: [u8] = SHADES
-    let steps = ramp.len.to_f32()
+    let steps = ramp.len().to_f32()
     let max_step = steps - 1.0
     let gen = c.gen
     let sky_s = c.sky.view_of()

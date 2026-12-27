@@ -5,7 +5,7 @@
 /// change to the rules makes old replays play out differently: bump `VERSION` with it.
 namespace starfall
 
-priv const VERSION: str = "SFR3"
+priv const VERSION: str = "SFR4"
 /// A day of play, more than any run lasts.
 priv const MAX_STEPS: u64 = 24 * 3600 * STEPS_PER_SECOND
 /// The largest sky a replay may ask for.
@@ -24,18 +24,20 @@ pub enum ReplayAction { Keys(i64, i64), Mouse(i64, i64), Bomb, Resize(i64, i64),
 pub struct ReplayEvent { wait: u64, action: ReplayAction }
 
 @derive(Eq)
-pub struct Replay { seed: u64 = 0, width: i64 = MIN_WIDTH, height: i64 = MIN_HEIGHT, steps: u64 = 0, difficulty: i32 = 1, events: Vec<ReplayEvent> = [] }
+pub struct Replay {
+    seed: u64 = 0, width: i64 = MIN_WIDTH, height: i64 = MIN_HEIGHT, steps: u64 = 0,
+    difficulty: i32 = 1, start_faction: i32 = 0, events: Vec<ReplayEvent> = [],
+}
 
 /// `Replay` as text: a line with the version, seed, width, height and steps (plus optional `d0`/`d2`
-/// for non-normal difficulty), then the events. An event is its wait, left out when 0, and a letter:
-/// `k` keys, `m` mouse, counted from its last position, `b` bomb, `r` resize or `u` upgrade choice.
+/// for non-normal difficulty and `f1`/`f2`/`f3` for non-Machines starting act), then the events.
 pub fn Replay.encode(r: Replay) -> str {
     let diff = std.num.clamp(r.difficulty, 0, 2)
-    let out = if diff == 1 {
-        "$VERSION ${r.seed} ${r.width} ${r.height} ${r.steps}\n"
-    } else {
-        "$VERSION ${r.seed} ${r.width} ${r.height} ${r.steps} d$diff\n"
-    }
+    let fac = std.num.clamp(r.start_faction, 0, 3)
+    let out = "$VERSION ${r.seed} ${r.width} ${r.height} ${r.steps}"
+    if diff != 1 { out.push(" d$diff") }
+    if fac != 0 { out.push(" f$fac") }
+    out.push("\n")
     let (mouse_x, mouse_y) = (0i64, 0i64)
     for i in 0..r.events.len() {
         let e = r.events[i]
@@ -65,25 +67,39 @@ priv fn within(n: i64, most: i64) -> bool { n >= -most && n <= most }
 
 /// Reads a replay, or `.None` when the text isn't one that can be played safely.
 pub fn Replay.decode(text: str) -> Option<Replay> {
-    try { read_replay(text)? } catch { _ => .None }
+    try { read_replay(text)? } catch { std.Malformed | std.Overflow => .None }
 }
 
 priv fn read_replay(text: str) -> Option<Replay> fails { std.Malformed, std.Overflow } {
     let lines = text.trim().lines()
     if lines.is_empty() { return .None }
     let head = lines[0].trim().split(" ")
-    if (head.len() != 5 && head.len() != 6) || head[0] != VERSION { return .None }
+    if head.len() < 5 || head.len() > 7 || head[0] != VERSION { return .None }
     let difficulty: i32 = 1
-    if head.len() == 6 {
-        let tag = head[5]
+    let start_faction: i32 = 0
+    let saw_difficulty = false
+    let saw_faction = false
+    for ti in 5..head.len() {
+        let tag = head[ti]
+        if tag.starts_with("d") {
+            if saw_difficulty { return .None }
+            saw_difficulty = true
+        } else if tag.starts_with("f") {
+            if saw_faction { return .None }
+            saw_faction = true
+        }
         if tag == "d0" { difficulty = 0 }
         else if tag == "d1" { difficulty = 1 }
         else if tag == "d2" { difficulty = 2 }
+        else if tag == "f0" { start_faction = 0 }
+        else if tag == "f1" { start_faction = 1 }
+        else if tag == "f2" { start_faction = 2 }
+        else if tag == "f3" { start_faction = 3 }
         else { return .None }
     }
     let r = Replay {
         seed: std.num.parse_u64(head[1])?, width: std.num.parse_i64(head[2])?,
-        height: std.num.parse_i64(head[3])?, steps: std.num.parse_u64(head[4])?, difficulty,
+        height: std.num.parse_i64(head[3])?, steps: std.num.parse_u64(head[4])?, difficulty, start_faction,
     }
     if !fits_sky(r.width, r.height) || r.steps > MAX_STEPS || r.seed > MAX_SEED { return .None }
     let at: u64 = 0
@@ -143,15 +159,17 @@ pub struct Recorder {
 
 /// Starts on a new world, before its first step.
 pub fn Recorder.new(w: World) -> Recorder {
+    let start_faction = if w.start_level > 1 { level_faction(w.start_level).id() } else { 0 }
     Recorder {
-        replay: Replay { seed: w.seed, width: w.width, height: w.height, difficulty: w.difficulty },
+        replay: Replay { seed: w.seed, width: w.width, height: w.height, difficulty: w.difficulty, start_faction },
         width: w.width, height: w.height,
     }
 }
 
 /// Whether `w` could be the world this recording is about.
 pub fn Recorder.follows(r: Recorder, w: World) -> bool {
-    r.replay.seed == w.seed && r.replay.steps == w.step && r.replay.difficulty == w.difficulty && r.width == w.width && r.height == w.height
+    let sf = if w.start_level > 1 { level_faction(w.start_level).id() } else { 0 }
+    r.replay.seed == w.seed && r.replay.steps == w.step && r.replay.difficulty == w.difficulty && r.replay.start_faction == sf && r.width == w.width && r.height == w.height
 }
 
 priv fn Recorder.note(mut r: Recorder, action: ReplayAction) {
@@ -192,6 +210,7 @@ pub struct Playback { step: u64 = 0, next: u64 = 0, waited: u64 = 0, steer: Stee
 pub fn Replay.start(r: Replay) -> World {
     let w = World.new(r.width, r.height, r.seed)
     w.set_difficulty(r.difficulty)
+    w.start_at_faction(r.start_faction)
     w
 }
 
@@ -244,7 +263,7 @@ priv fn Foe.x_after(f: Foe, t: i64, ship: i64) -> i64 {
             f.home + ((if at < 48 { at } else { 96 - at }) - 24) * CELL / 3
         }
         .Dart => if f.straight { f.x } else { f.x + std.num.clamp(ship + CELL - f.x, -CELL / 4 * t, CELL / 4 * t) }
-        .Rock | .Pebble | .Boss | .Striker | .Cruiser => f.x + f.dx * t
+        .Rock | .Pebble | .Boss | .Striker | .Cruiser | .Bulwark | .Gunship => f.x + f.dx * t
         .Scout | .Gunner | .Turret => f.x
     }
 }

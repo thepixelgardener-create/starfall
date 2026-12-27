@@ -1,6 +1,6 @@
 # 0004. Isolate audio synthesis and playback from the game loop
 
-**Status** Accepted
+**Status** Accepted. [ADR 0005](0005-sdl3-audio-stream.md) updates the playback backend. The `pw-cat` path below remains available as a fallback.
 
 ## Context
 

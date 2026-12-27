@@ -3,8 +3,12 @@ in vec3 local, n, world;
 in vec4 surface;
 flat in vec4 v_angles;
 
+struct GpuLamp {
+    vec4 pos; // x, y, falloff, power
+    vec4 rgb; // r, g, b, unused
+};
 layout(std430, binding = 1) readonly buffer LampBuf {
-    vec4 lamps[]; // x, y, falloff, signed intensity
+    GpuLamp lamps[];
 };
 layout(location = 2) uniform int lamp_count;
 
@@ -30,10 +34,11 @@ void main(){
     // Subtle retro stepped/hardened metallic shading curve for crisp plane separation.
     float shade=mix(ndl,smoothstep(.08,.92,ndl),.45);
     bool is_rock=(mesh_id>=5 && mesh_id<=8) || mesh_id==19;
-    bool is_boss=(mesh_id>=9 && mesh_id<=11) || mesh_id==16;
+    bool is_boss=(mesh_id>=9 && mesh_id<=11) || mesh_id==16 || mesh_id==20 || mesh_id==21;
     bool is_part=(mesh_id==17 || mesh_id==18);
-    float spec_pow=is_rock ? 12. : (mesh_id==0 ? 74. : (mesh_id==12 ? 84. : 56.));
-    float spec_gain=is_rock ? .22 : (mesh_id==0 ? 1.65 : (mesh_id==12 ? 1.7 : 1.25));
+    bool is_pickup=(mesh_id==12 || mesh_id==24 || mesh_id==25);
+    float spec_pow=is_rock ? 12. : (mesh_id==0 ? 74. : (is_pickup ? 88. : 56.));
+    float spec_gain=is_rock ? .22 : (mesh_id==0 ? 1.65 : (is_pickup ? 1.85 : 1.25));
     float ndh=max(0.,dot(N,KEY_HALF));
     float spec=ndh>.001 ? pow(ndh,spec_pow)*spec_gain : 0.;
     float rim=pow(1.-clamp(N.z,0.,1.),2.6);
@@ -72,7 +77,7 @@ void main(){
         float band=abs(fract(local.y*.95)-.5);
         metal*=.68+.32*smoothstep(.03,.08,band);
         emissive+=exp(-abs(local.z-.35)*14.)*.45;
-    } else if(mesh_id!=12 && surface.a<.1) {
+    } else if(!is_pickup && surface.a<.1) {
         vec2 q=vec2(abs(local.x),local.y);
         float seam=abs(fract(q.y*1.25)-.5);
         float rib=abs(fract(q.x*1.55)-.5);
@@ -82,28 +87,29 @@ void main(){
     vec3 lit=metal*(fill*clamp(.80+local.z*.24,.40,1.26)+emissive)+spec*vec3(.82,1.0,1.42);
     // Electrifying retro synthwave Fresnel rim (electric cyan on left, hot magenta/orange on right).
     vec3 rim_tint=is_part ? vec3(1.,.58,.14)
-        : (mesh_id==0 ? vec3(.14,.92,1.) : mix(vec3(.12,.68,1.25),vec3(1.,.18,.52),smoothstep(-.2,.8,N.x)));
+        : (mesh_id==0 ? vec3(.14,.92,1.)
+        : (mesh_id==20 ? mix(vec3(.18,.94,1.15),vec3(1.,.80,.28),smoothstep(-.2,.8,N.x))
+        : (mesh_id==21 ? mix(vec3(.55,.22,1.25),vec3(1.,.16,.58),smoothstep(-.2,.8,N.x))
+        : mix(vec3(.12,.68,1.25),vec3(1.,.18,.52),smoothstep(-.2,.8,N.x)))));
     lit+=rim*rim_tint*(is_rock ? .35 : .88);
 
-    // Scalar-accumulated dynamic lighting (only 2 fixed lamp hues, NaN-safe inversesqrt, distance cull).
+    // True full-spectrum RGB dynamic point lighting (NaN-safe inversesqrt, distance cull).
     if(lamp_count>0){
-        float warm=0., cool=0.;
+        vec3 light_acc=vec3(0.);
         float dz=2.-world.z;
         float dz2=dz*dz;
         for(int i=0;i<lamp_count;i++){
-            vec4 lp=lamps[i];
+            vec4 lp=lamps[i].pos;
             vec2 dxy=lp.xy-world.xy;
             float d2=dot(dxy,dxy)+dz2;
-            float atten=abs(lp.w)/(1.+d2*lp.z);
+            float atten=lp.w/(1.+d2*lp.z);
             if(atten>.004){
                 float inv_d=inversesqrt(max(d2,1e-4));
                 float nd=max(0.,(N.x*dxy.x+N.y*dxy.y+N.z*dz)*inv_d);
-                float contrib=atten*(.3+nd);
-                if(lp.w>0.) warm+=contrib;
-                else cool+=contrib;
+                light_acc+=lamps[i].rgb.rgb*(atten*(.3+nd));
             }
         }
-        vec3 dynamic=(metal+.35)*(vec3(1.,.26,.045)*warm+vec3(.045,.6,1.)*cool);
+        vec3 dynamic=(metal+.35)*light_acc;
         lit+=dynamic/(1.+dynamic*.22);
     }
     color=vec4(lit+v_angles.z,1.);

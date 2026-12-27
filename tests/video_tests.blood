@@ -43,18 +43,176 @@ test "mouse steering is in world units, bombs and retries stay single events" {
 test "render command records match the C and shader inputs" {
     assert std.mem.size_of<Instance>() == 48
     assert std.mem.size_of<Particle>() == 48
-    assert std.mem.size_of<VideoFrame>() == 164
+    assert std.mem.size_of<VideoFrame>() == 220
     assert std.mem.size_of<Marker>() == 16
     assert std.mem.size_of<NativeInput>() == 16
+    provide { Video } {
+        let f = VideoFrame {
+            width: 101, height: 102, phase: 103, sector: 104, score: 105, best: 106, lives: 107, shield: 108, gun: 109, bombs: 110,
+            sound: 111, sound_notice: 112, notice: 113, boss: 114, step: 115, ready: 116, music: 117, effects: 118, mix: 119,
+            combo: 120, boss_armor: 121, boss_parts: 122, medals: 123, best_sector: 124,
+            difficulty: 125, upgrades: 126, demo: 127, record: 128, bosses: 129, chain: 130, best_chain: 131,
+            reduced_motion: 132, motion_notice: 133, toast_seq: 134,
+            part0: 135, part1: 136, part2: 137, part3: 138,
+            faction: 139, sky_theme: 140, overdrive: 141, overdrive_left: 142, grazes: 143, start_faction: 144,
+            time: 1.5, progress: 2.5, warp: 3.5, flash: 4.5, shake: 5.5, pan: 6.5, damage: 7.5,
+            clock: 8.5, panel: 9.5, chain_left: 10.5, dust_offset: 11.5,
+        }
+        let o = Instance { x: 1.0, y: 2.0, scale: 3.0, yaw: 4.0, pitch: 5.0, roll: 6.0, hit: 7.0, mesh: 8.0, r: 9.0, g: 10.0, b: 11.0, glow: 12.0 }
+        let p = Particle { x: 21.0, y: 22.0, w: 23.0, h: 24.0, r: 25.0, g: 26.0, b: 27.0, power: 28.0, kind: 29.0, angle: 30.0, age: 31.0, seed: 32.0 }
+        let m = Marker { x: 41.0, y: 42.0, kind: 43, value: 44 }
+        let inp = NativeInput { key: 51, down: 52, x: 53, y: 54 }
+        assert Video.test_abi(mut f, mut o, mut p, mut m, mut inp) == 0
+    }
+    provide { std.sys.SystemFs } {
+        let mv = std.sys.Fs.read_regular_bounded("gpu/shaders/mesh.vert", 8192)?.to_str()?
+        let fv = std.sys.Fs.read_regular_bounded("gpu/shaders/fx.vert", 8192)?.to_str()?
+        let mf = std.sys.Fs.read_regular_bounded("gpu/shaders/mesh.frag", 16384)?.to_str()?
+        assert mv.contains("vec4 pose;") && mv.contains("vec4 angles;") && mv.contains("vec4 tint;")
+        assert fv.contains("vec4 box;") && fv.contains("vec4 ink;") && fv.contains("vec4 params;")
+        assert mf.contains("struct GpuLamp") && mf.contains("vec4 pos;") && mf.contains("vec4 rgb;")
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step_flight_battle(mut f: Flight, w: World) {
+    for _ in 0..30 {
+        f.objects.clear()
+        f.particles.clear()
+        f.markers.clear()
+        f.battle(w, 0.25, 1.0)
+    }
+}
+
+test "Flight.battle reuses render buffers with zero heap allocations after warm-up" {
+    let w = World.new(76, 46, 77)
+    w.sector = 6
+    w.call_boss()
+    w.spawn(.Striker, 12, 8)
+    w.spawn(.Cruiser, 36, 10)
+    let f = Flight {}
+    f.objects.reserve(256)
+    f.particles.reserve(1024)
+    f.markers.reserve(64)
+    f.battle(w, 0.0, 1.0)
+    step_flight_battle(mut f, w)
+    assert f.objects.len() > 0 && f.particles.len() > 0
+}
+
+test "native multi-source steering preserves held directions across overlapping keys and pad disconnects" {
+    provide { Video } {
+        let ev = NativeInput {}
+        // Source bits: 1 = letter (WASD), 2 = arrow, 4 = pad D-pad, 8 = pad stick.
+        assert Video.test_steer(0, 0, 0, 0, mut ev) == 1
+        // A down -> Left down -> Left up -> A up: only first down and final up emit events.
+        let _ = Video.test_steer(1, 0, 1, 1, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && ev.key == 'a' && ev.down == 1
+        let _ = Video.test_steer(1, 0, 2, 1, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 0
+        let _ = Video.test_steer(1, 0, 2, 0, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 0
+        let _ = Video.test_steer(1, 0, 1, 0, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && ev.key == 'a' && ev.down == 0
+
+        // Reverse order: Left down -> A down -> A up -> Left up.
+        let _ = Video.test_steer(1, 1, 2, 1, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && ev.key == 'd' && ev.down == 1
+        let _ = Video.test_steer(1, 1, 1, 1, mut ev)
+        let _ = Video.test_steer(1, 1, 1, 0, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 0
+        let _ = Video.test_steer(1, 1, 2, 0, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && ev.key == 'd' && ev.down == 0
+
+        // Gamepad disconnect clears only pad bits: keyboard A stays held, while pad-only W releases.
+        let _ = Video.test_steer(1, 0, 1, 1, mut ev)
+        let _ = Video.test_steer(1, 0, 4, 1, mut ev)
+        let _ = Video.test_steer(1, 2, 8, 1, mut ev)
+        while Video.test_steer(3, 0, 0, 0, mut ev) == 1 {}
+        let _ = Video.test_steer(2, 0, 12, 1, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && ev.key == 'w' && ev.down == 0
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 0
+        // Releasing keyboard A now cleanly emits the final release.
+        let _ = Video.test_steer(1, 0, 1, 0, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && ev.key == 'a' && ev.down == 0
+
+        // Focus loss clears all sources without queuing redundant releases.
+        let _ = Video.test_steer(1, 3, 1, 1, mut ev)
+        let _ = Video.test_steer(3, 0, 0, 0, mut ev)
+        let _ = Video.test_steer(2, 0, 255, 0, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 0
+    }
+}
+
+test "native pause ignores old sources but accepts a new direction source immediately" {
+    provide { Video } {
+        let g = Game.new(76, 46, 99)
+        let ev = NativeInput {}
+        assert g.native(NativeInput { key: 32, down: 1 })
+        let _ = Video.test_steer(0, 0, 0, 0, mut ev)
+        let _ = Video.test_steer(1, 0, 1, 1, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && g.native(ev) && g.steer().x == -1
+        assert g.native(NativeInput { key: 27, down: 1 })
+        let _ = Video.test_steer(4, 0, 0, 0, mut ev)
+        // A stick held from the pause must also wait for release.
+        let _ = Video.test_steer(1, 0, 8, 1, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && g.native(ev)
+        let _ = Video.test_steer(4, 0, 0, 0, mut ev)
+        assert g.native(NativeInput { key: 27, down: 1 }) && g.steer().x == 0
+        let _ = Video.test_steer(1, 0, 8, 1, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 0
+        let _ = Video.test_steer(1, 0, 2, 1, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && g.native(ev) && g.steer().x == -1
+        let _ = Video.test_steer(1, 0, 1, 0, mut ev)
+        let _ = Video.test_steer(1, 0, 2, 0, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && g.native(ev) && g.steer().x == 0
+        let _ = Video.test_steer(0, 0, 0, 0, mut ev)
+    }
+}
+
+test "warp dust only accelerates during full-motion flight" {
+    let f = Flight {}
+    let g = Game.new(76, 46, 22)
+    assert g.native(NativeInput { key: 32, down: 1 })
+    g.world.warp = 150
+    f.tick(mut g)
+    let offset = f.dust_offset
+    assert offset > 0.0
+    g.reduced_motion = true
+    f.tick(mut g)
+    assert f.dust_offset == offset
+    g.reduced_motion = false
+    g.pause()
+    f.tick(mut g)
+    assert f.dust_offset == offset
+}
+
+test "boss part packing encodes kind, life, hurt and health percentage, and medals advance toast sequence" {
+    let p = BossPart { kind: .ShieldPod, ox: 0, oy: 0, hp: 5, full: 10, hurt: 2, alive: true }
+    let packed = pack_part(p)
+    assert (packed & 7) == 3 && (packed & 8) == 8 && (packed & 16) == 16 && ((packed >> 8) & 255) == 50
+    let dead = pack_part(BossPart { kind: .PlasmaPod, ox: 0, oy: 0, hp: 0, full: 10, hurt: 0, alive: false })
+    assert (dead & 7) == 4 && (dead & 8) == 0 && ((dead >> 8) & 255) == 0
+
+    let g = Game.new(76, 46, 7)
+    let _ = g.native(NativeInput { key: 32, down: 1 })
+    g.world.sweeps = 1
+    g.world.armors_broken = 1
+    g.tick()
+    let first_seq = g.toast_seq
+    assert first_seq == 1
+    for _ in 0..210 { g.world.safe = 9; g.tick() }
+    assert g.toast_seq == 2
 }
 
 test "boss parts and new enemy archetypes emit distinct GPU meshes" {
     let w = World.new(116, 30, 77)
-    w.sector = 6
+    w.sector = 100
     w.call_boss()
     w.spawn(.Striker, 10, 4)
     w.spawn(.Cruiser, 30, 4)
     w.spawn(.Turret, 50, 4)
+    w.spawn(.Bulwark, 70, 4)
+    w.spawn(.Gunship, 92, 4)
     let f = Flight {}
     f.battle(w, 0.0, 1.0)
     let saw_turret_pod = false
@@ -62,14 +220,29 @@ test "boss parts and new enemy archetypes emit distinct GPU meshes" {
     let saw_striker = false
     let saw_cruiser = false
     let saw_aa = false
+    let saw_architect = false
+    let saw_bulwark = false
+    let saw_gunship = false
     for o in f.objects {
         if o.mesh == 17.0 { saw_turret_pod = true }
         if o.mesh == 18.0 { saw_shield_pod = true }
         if o.mesh == 13.0 { saw_striker = true }
         if o.mesh == 14.0 { saw_cruiser = true }
         if o.mesh == 15.0 { saw_aa = true }
+        if o.mesh == 21.0 { saw_architect = true }
+        if o.mesh == 22.0 { saw_bulwark = true }
+        if o.mesh == 23.0 { saw_gunship = true }
     }
-    assert saw_turret_pod && saw_shield_pod && saw_striker && saw_cruiser && saw_aa
+    assert saw_turret_pod && saw_shield_pod && saw_striker && saw_cruiser && saw_aa && saw_architect && saw_bulwark && saw_gunship
+
+    let wt = World.new(116, 30, 78)
+    wt.sector = 55
+    wt.call_boss()
+    let ft = Flight {}
+    ft.battle(wt, 0.0, 1.0)
+    let saw_manta = false
+    for o in ft.objects { if o.mesh == 20.0 { saw_manta = true } }
+    assert saw_manta
 }
 
 test "a warning and the curtain gap use the exact combat coordinates" {
@@ -94,7 +267,7 @@ test "native hangar mouse selects cards without bombing, alarm tucks prow, and h
     for p in f.particles { assert p.kind != 6.0 }
 
     // Off-screen boss during alarm hold is tucked above y = -8.0 so long prows never poke into the arena.
-    g.world.sector = 4
+    g.world.sector = 20
     g.world.call_boss()
     let f2 = Flight {}
     f2.battle(g.world, 0.0, 1.0)
@@ -120,10 +293,10 @@ test "native hangar mouse selects cards without bombing, alarm tucks prow, and h
 test "a frame between two steps shows everything where it was in between" {
     let w = World.new(76, 46, 5)
     w.warp = 9999
-    w.sector = 6
+    w.sector = 100
     w.call_boss()
-    let kinds: [FoeKind; 9] = [FoeKind.Scout, .Weaver, .Dart, .Gunner, .Rock, .Pebble, .Striker, .Cruiser, .Turret]
-    for i in 0..kinds.len() { w.spawn(kinds[i], 2 + 7 * i.to_i64(), 12) }
+    let kinds: [FoeKind; 11] = [FoeKind.Scout, .Weaver, .Dart, .Gunner, .Rock, .Pebble, .Striker, .Cruiser, .Turret, .Bulwark, .Gunship]
+    for i in 0..kinds.len() { w.spawn(kinds[i], 2 + 6 * i.to_i64(), 12) }
     w.foes[1].sweep(30 * CELL, 16 * CELL, 5 * CELL, 90, 10)
     for step in 0..80u64 {
         w.ship_x = 0
@@ -148,12 +321,12 @@ test "a frame between two steps shows everything where it was in between" {
         back.battle(w, 1.0, 1.0)
         let half = Flight { old_x: ship.0, old_y: ship.1 }
         half.battle(w, 0.5, 1.0)
-        if w.foes.len() != 10 || w.foe_shots.len() != 1 || w.drops.len() != 1 { continue }
+        if w.foes.len() != 12 || w.foe_shots.len() != 1 || w.drops.len() != 1 { continue }
         assert back.objects.len() == before.objects.len() && half.objects.len() == before.objects.len()
         for i in 0..back.objects.len() {
             let (a, b, h, c) = (before.objects[i], back.objects[i], half.objects[i], after.objects[i])
             // The boss is drawn a little higher while it is above the edge.
-            if (a.mesh == 16.0 || a.mesh >= 9.0 && a.mesh <= 11.0 || a.mesh == 17.0 || a.mesh == 18.0) && w.foes[0].y <= CELL { continue }
+            if (a.mesh == 16.0 || a.mesh == 20.0 || a.mesh == 21.0 || a.mesh >= 9.0 && a.mesh <= 11.0 || a.mesh == 17.0 || a.mesh == 18.0) && w.foes[0].y <= CELL { continue }
             assert a.mesh == b.mesh && (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01
             assert (h.x * 2.0 - a.x - c.x).abs() < 0.02 && (h.y * 2.0 - a.y - c.y).abs() < 0.02
         }

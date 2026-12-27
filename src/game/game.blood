@@ -10,17 +10,23 @@ priv const FOREVER: u64 = std.u64.MAX
 /// How long the title waits for the player before it shows a demo, and how long that runs.
 pub const IDLE_STEPS: u64 = 20 * STEPS_PER_SECOND
 pub const DEMO_STEPS: u64 = 45 * STEPS_PER_SECOND
-/// The sectors the demos show, in turn. Every other one begins just before the boss.
-priv const DEMO_SECTORS: [u64; 6] = [4, 1, 2, 3, 5, 6]
+/// The levels the demos show, showcasing all 4 factions (Machines, Space Aliens, The Tau, Space SI).
+priv const DEMO_SECTORS: [u64; 8] = [1, 5, 26, 30, 51, 55, 76, 80]
 /// How long the hangar has to be open before it takes a choice, so the last bomb of the fight,
 /// pressed a moment too late, doesn't pick one.
 pub const HANGAR_LOCK: u64 = 24
 /// How long the news of a medal stays on screen.
 priv const TOAST_STEPS: u64 = 200
 
-/// The step until which each direction is held.
+/// The step until which each physical steering key is held (WASD and arrows tracked separately so
+/// releasing one never cancels the other).
 @derive(Copy)
-priv struct Held { left: u64 = 0, right: u64 = 0, up: u64 = 0, down: u64 = 0 }
+priv struct Held {
+    left_key: u64 = 0, left_arrow: u64 = 0,
+    right_key: u64 = 0, right_arrow: u64 = 0,
+    up_key: u64 = 0, up_arrow: u64 = 0,
+    down_key: u64 = 0, down_arrow: u64 = 0,
+}
 
 pub struct Game {
     phase: Phase = .Title,
@@ -28,6 +34,9 @@ pub struct Game {
     sound_until: u64 = 0,
     muted: bool = false,
     music_volume: i32 = 10, effects_volume: i32 = 10, mix_until: u64 = 0,
+    /// Dampens shake, flash whiteout, space warp and rapid strobes while keeping gameplay identical.
+    reduced_motion: bool = false,
+    motion_until: u64 = 0,
     world: World,
     best: u64 = 0,
     seed: u64,
@@ -49,6 +58,8 @@ pub struct Game {
     density: i32 = 0,
     /// Difficulty tier: 0 = Easy, 1 = Normal, 2 = Hard.
     difficulty: i32 = 1,
+    /// Selected starting Faction Act on Title / Game Over (0=Machines L1, 1=Aliens L26, 2=Tau L51, 3=Space SI L76).
+    start_faction: i32 = 0,
     /// Between-stage ship upgrade hangar state, and the `clock` when it opened.
     upgrading: bool = false,
     upgrade_pick: i32 = 0,
@@ -70,9 +81,10 @@ pub struct Game {
     /// Medals this run won for the first time, one bit each, and whether it set a new best score.
     fresh: u64 = 0,
     new_best: bool = false,
-    /// The medal just won, shown until `toast_until`.
+    /// The medal just won, shown until `toast_until`, and its sequence number for back-to-back toasts.
     toast: str = "",
     toast_until: u64 = 0,
+    toast_seq: u64 = 0,
     /// The run so far, for a replay.
     tape: Recorder = Recorder {},
 }
@@ -99,6 +111,7 @@ priv fn Game.launch(mut g: Game) {
     g.seed += 1
     g.world = World.new(width, height, g.seed)
     g.world.set_difficulty(g.difficulty)
+    g.world.start_at_faction(g.start_faction)
     // Keys that are down already steer from the first step.
     g.mouse = .None
     g.attract = false
@@ -145,6 +158,7 @@ priv fn Game.watch_medals(mut g: Game) {
         g.fresh |= 1u64 << i
         g.toast = MEDAL_NAMES[i].clone()
         g.toast_until = g.clock + TOAST_STEPS
+        g.toast_seq += 1
         g.world.ship_cue(.Extra)
         return
     }
@@ -200,7 +214,7 @@ pub fn Game.start_demo(mut g: Game) {
     w.shield = MAX_SHIELD
     w.upg_fire = 1
     w.lay_out()
-    if g.demos % 2 == 1 { w.sector_step = SECTOR_STEPS - 150 }
+    if is_boss_level(w.sector) { w.sector_step = level_steps(w.sector) - 150 }
     w.say(sector_name(w.sector), 110)
     g.world = move w
     g.demos += 1
@@ -232,15 +246,16 @@ pub fn Game.hangar_ready(g: Game) -> bool { g.clock >= g.opened + HANGAR_LOCK }
 pub fn Game.steer(g: Game) -> Steer {
     let x: i64 = 0
     let y: i64 = 0
-    if g.held.left > g.clock { x -= 1 }
-    if g.held.right > g.clock { x += 1 }
-    if g.held.up > g.clock { y -= 1 }
-    if g.held.down > g.clock { y += 1 }
+    if g.held.left_key > g.clock || g.held.left_arrow > g.clock { x -= 1 }
+    if g.held.right_key > g.clock || g.held.right_arrow > g.clock { x += 1 }
+    if g.held.up_key > g.clock || g.held.up_arrow > g.clock { y -= 1 }
+    if g.held.down_key > g.clock || g.held.down_arrow > g.clock { y += 1 }
     Steer { x, y, target: g.mouse }
 }
 
 pub fn Game.pause(mut g: Game) {
     g.held = Held {}
+    g.mouse = .None
     if g.phase == .Playing { g.phase = .Paused }
 }
 
@@ -272,6 +287,7 @@ pub fn Game.tick(mut g: Game) {
             if !g.world.shots.is_empty() { g.tape.step(steer) }
             g.world.advance(steer)
             g.note_best()
+            if g.world.shots.is_empty() { g.finish_run() }
         }
         .Title => if g.attract { g.fly_demo() } else {
             g.world.drift()
@@ -283,7 +299,8 @@ pub fn Game.tick(mut g: Game) {
         g.phase = .Over
         g.ended = g.clock
         g.world.ship_cue(.Over)
-        g.finish_run()
+        g.note_best()
+        if g.world.shots.is_empty() { g.finish_run() }
     }
 }
 
@@ -319,7 +336,7 @@ pub fn Game.on_event(mut g: Game, ev: terminal.Event) -> tui.Action {
                 }
                 return .Redraw
             }
-            g.mouse = .Some((mx, my))
+            if g.phase == .Playing { g.mouse = .Some((mx, my)) }
             if kind == terminal.MOUSE_PRESS && button == 0 {
                 if g.phase == .Playing { let _ = g.bomb() } else { g.go() }
             }
@@ -339,21 +356,35 @@ priv fn Game.go(mut g: Game) {
         .Title => g.launch()
         .Paused => g.phase = .Playing
         // Lets the last explosion play, and stops a bomb press from skipping the score.
-        .Over => if g.world.sparks.is_empty() { g.launch() }
+        .Over => if g.world.sparks.is_empty() { g.finish_run(); g.launch() }
         .Playing => {}
     }
 }
 
+/// Whether `code` is a directional steering key.
+priv fn is_steer_key(code: u32) -> bool {
+    code == terminal.KEY_LEFT || code == 'a' || code == terminal.KEY_RIGHT || code == 'd' ||
+        code == terminal.KEY_UP || code == 'w' || code == terminal.KEY_DOWN || code == 's'
+}
+
 /// Holds a steering key until `until`. Returns `false` for any other key.
 priv fn Game.on_steer_key(mut g: Game, code: u32, until: u64) -> bool {
-    if code == terminal.KEY_LEFT || code == 'a' {
-        g.held.left = until
-    } else if code == terminal.KEY_RIGHT || code == 'd' {
-        g.held.right = until
-    } else if code == terminal.KEY_UP || code == 'w' {
-        g.held.up = until
-    } else if code == terminal.KEY_DOWN || code == 's' {
-        g.held.down = until
+    if code == 'a' {
+        g.held.left_key = until
+    } else if code == terminal.KEY_LEFT {
+        g.held.left_arrow = until
+    } else if code == 'd' {
+        g.held.right_key = until
+    } else if code == terminal.KEY_RIGHT {
+        g.held.right_arrow = until
+    } else if code == 'w' {
+        g.held.up_key = until
+    } else if code == terminal.KEY_UP {
+        g.held.up_arrow = until
+    } else if code == 's' {
+        g.held.down_key = until
+    } else if code == terminal.KEY_DOWN {
+        g.held.down_arrow = until
     } else {
         return false
     }
@@ -400,14 +431,25 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
         }
         return .None
     }
-    if g.on_steer_key(code, until) {
-        g.mouse = .None
+    if is_steer_key(code) {
+        if g.phase != .Paused {
+            let _ = g.on_steer_key(code, until)
+            g.mouse = .None
+        }
         return .None
     }
     if is_repeat { return .None }
     if code == 'q' { return .Quit }
     if (g.phase == .Title || g.phase == .Over) && (code == 9 || code == 'g') {
         g.difficulty = (g.difficulty + 1) % 3
+        return .Redraw
+    }
+    if (g.phase == .Title || g.phase == .Over) && (code == 'c' || code == ']') {
+        g.start_faction = (g.start_faction + 1) % 4
+        return .Redraw
+    }
+    if (g.phase == .Title || g.phase == .Over) && code == '[' {
+        g.start_faction = (g.start_faction + 3) % 4
         return .Redraw
     }
     if code >= '1' && code <= '4' {
@@ -425,6 +467,11 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
         g.sound = match g.sound { .All => .Effects, .Effects => .Silent, .Silent => .All }
         g.sound_until = g.clock + 100
     }
+    if code == 'r' {
+        g.reduced_motion = !g.reduced_motion
+        g.motion_until = g.clock + 100
+        g.unsaved = true
+    }
     if code == 'v' {
         g.classic = !g.classic
         g.picked = true
@@ -432,7 +479,7 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
     if code == 't' && (g.phase == .Paused || g.phase == .Over) { g.to_title() }
     if code == terminal.KEY_ESCAPE || code == 'p' {
         match g.phase {
-            .Playing => g.phase = .Paused
+            .Playing => g.pause()
             .Paused => g.phase = .Playing
             .Over => if code == terminal.KEY_ESCAPE { g.to_title() }
             .Title => return if code == 'p' { .None } else { .Quit }

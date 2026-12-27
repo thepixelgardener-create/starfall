@@ -9,6 +9,7 @@ layout(location = 1) uniform vec4 box;
 layout(location = 2) uniform vec4 params; // style (0..4), flash, dimmer, damage
 layout(location = 3) uniform vec2 alert;  // x = boss alarm pulse, y = critical hull pulse
 layout(location = 4) uniform vec2 inv_hdr;
+layout(location = 5) uniform float calm;
 
 in vec2 uv;
 out vec4 color;
@@ -18,8 +19,8 @@ void main() {
     float flash=params.y, dimmer=params.z, damage=params.w;
     vec2 p=vec2(uv.x,1.-uv.y);
     bool in_box=!(p.x<box.x || p.x>box.z || p.y<box.y || p.y>box.w);
-    // Subtle radial chromatic aberration on heavy hull damage or bomb blasts.
-    float ab=max(flash*.0042,max(0.,damage)*.0052);
+    // Subtle radial chromatic aberration on heavy hull damage or bomb blasts (disabled in reduced motion).
+    float ab=calm>.5 ? 0. : max(flash*.0042,max(0.,damage)*.0052);
     vec3 scene;
     if(ab>.0004){
         vec2 dir=(p-.5)*ab;

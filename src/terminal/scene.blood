@@ -36,6 +36,8 @@ pub struct Scene {
     flying: Flying = Flying {},
     /// The window and sky the nebula was last painted for.
     painted: (i64, i64, u64),
+    /// Calms camera jolt, warp streaks and bomb flash washout without changing simulation.
+    reduced_motion: bool = false,
 }
 
 priv const TILE: i64 = 256
@@ -162,11 +164,17 @@ priv fn Lens.at(l: Lens, x: i64, y: i64, right: f32, down: f32) -> (f32, f32) {
     (l.x + (units(x) + right) * l.scale, l.y + (units(y) + down) * 2.0 * l.scale)
 }
 
-priv const HUES: [(u32, u32); 5] = [(0x2B5CFF, 0xC038FF), (0xC02CD8, 0x3060FF), (0x12B8A0, 0x4A50F0), (0xF0561C, 0xA01C90), (0x2888FF, 0x20D0B0)]
+/// Distinct nebula hues per 25-level faction (Machines, Space Aliens, The Tau, Space SI).
+priv const FACTION_HUES: [(u32, u32); 4] = [
+    (0xF06820, 0x3A58C8), // The Machines: molten copper & steel cobalt
+    (0x18D878, 0xB828D8), // The Space Aliens: bioluminescent emerald & xeno violet
+    (0x20B8FF, 0xE8B848), // The Tau: glacial plasma-cyan & sept gold
+    (0xE82058, 0x5A28F0), // The Space SI: abyssal crimson & singularity violet
+]
 
 /// Clouds of gas in two colours with dark lanes between, lit by whatever burns nearby.
 priv fn Scene.draw_nebula(mut s: Scene, w: World, l: Lens) needs { std.tasks.Tasks } {
-    let pair = HUES[(w.sector - 1 + w.seed % 5) % 5]
+    let pair = FACTION_HUES[level_faction(w.sector).id().to_u64()]
     let gas = Gas {
         cold: Rgb.hex(pair.0), warm: Rgb.hex(pair.1), step: 4.0 / l.scale, far: s.drift * 0.35, near: s.drift * 0.6,
         offset: (w.seed % 97).to_f32() * 2.6 + w.sector.to_f32() * 61.0,
@@ -174,7 +182,7 @@ priv fn Scene.draw_nebula(mut s: Scene, w: World, l: Lens) needs { std.tasks.Tas
     let row = (s.canvas.across * 4).to_u64()
     let sky = std.mem.replace(mut s.canvas.sky, [])
     std.tasks.par_for_chunks_mut(mut sky.view_of_mut(), row * 8, { i: u64, mut part: [f32] =>
-        for y in 0..part.len / row {
+        for y in 0..part.len() / row {
             let from = (i * 8 + y) * row
             gas.paint(mut part[y * row..(y + 1) * row], s.canvas.spread.view_of()[from..from + row], i * 8 + y, s.noise.view_of())
         }
@@ -190,7 +198,7 @@ priv fn Gas.paint(g: Gas, mut row: [f32], glow: [f32], y: u64, noise: [f32]) {
     let v = y.to_f32() * g.step
     let vf = v - g.far
     let vn = v - g.near
-    let n = row.len / 4
+    let n = row.len() / 4
     let v_vf05 = std.simd.f32x8.splat(vf * 0.5)
     let v_vf72 = std.simd.f32x8.splat(vf * 0.72)
     let v_vn19 = std.simd.f32x8.splat(vn * 1.9)
@@ -303,10 +311,10 @@ priv fn Scene.ensure_stars(mut s: Scene, seed: u64, width: i64, height: i64) {
     }
 }
 
-priv fn Scene.draw_stars(mut s: Scene, w: World, l: Lens) {
+priv fn Scene.draw_stars(mut s: Scene, w: World, l: Lens, reduced_motion: bool) {
     let (width, height) = (s.canvas.width, s.canvas.height)
     s.ensure_stars(w.seed, width, height)
-    let rush = if w.warp > 0 { std.f32.min(w.warp.to_f32() / 40.0, 1.0) } else { 0.0 }
+    let rush = if !reduced_motion && w.warp > 0 { std.f32.min(w.warp.to_f32() / 40.0, 1.0) } else { 0.0 }
     let hf = height.to_f32()
     let inv_hf = 1.0 / hf
     let drift_s = s.drift * l.scale
@@ -827,6 +835,11 @@ priv fn Scene.place_lamps(mut s: Scene, w: World, l: Lens) {
             .Striker => s.canvas.lamp(x, y - l.scale * 2.4, Rgb { r: 0.3, g: 1.6, b: 2.4 }.times(size))
             .Cruiser => s.canvas.lamp(x, y + l.scale * 1.6, Rgb { r: 2.6, g: 0.9, b: 0.5 }.times(size * f.charge(w)))
             .Turret => s.canvas.lamp(x, y + l.scale * 1.8, Rgb { r: 2.2, g: 0.6, b: 0.4 }.times(size * f.charge(w)))
+            .Bulwark => s.canvas.lamp(x, y + l.scale * 3.0, (if f.armor > 0 { Rgb { r: 0.4, g: 2.4, b: 3.4 } } else { Rgb { r: 2.2, g: 1.0, b: 0.4 } }).times(size))
+            .Gunship => {
+                s.canvas.lamp(x, y - l.scale * 4.8, Rgb { r: 3.4, g: 1.4, b: 0.3 }.times(size))
+                s.canvas.lamp(x, y + l.scale * 2.4, Rgb { r: 2.6, g: 1.1, b: 0.3 }.times(size * f.charge(w)))
+            }
             .Pebble => {}
         }
         if f.kind == .Boss { for p in w.parts {
@@ -856,14 +869,8 @@ pub fn DropKind.ink(kind: DropKind) -> Rgb {
 /// How brightly a foe's guns burn: it builds up before a shot.
 priv fn Foe.charge(f: Foe, w: World) -> f32 { 1.0 + f.windup(w.sector).to_f32() * 0.13 }
 
-/// The colour a boss's model is lit in, for those that share a hull.
-pub fn boss_tint(design: u64) -> Rgb {
-    match design {
-        4 => Rgb { r: 0.62, g: 1.15, b: 1.6 }
-        5 => Rgb { r: 1.75, g: 0.62, b: 0.5 }
-        _ => Rgb { r: 1.0, g: 1.0, b: 1.0 }
-    }
-}
+/// The colour a boss's model is lit in. All 6 boss designs now have bespoke hulls and palettes.
+pub fn boss_tint(_design: u64) -> Rgb { Rgb { r: 1.0, g: 1.0, b: 1.0 } }
 
 /// A tongue of flame from an engine, `way` down the screen or, at -1, up.
 priv fn Scene.flame(mut s: Scene, x: f32, y: f32, way: f32, long: f32, wide: f32, ink: Rgb, beat: u64) {
@@ -937,6 +944,16 @@ priv fn Scene.draw_foe(mut s: Scene, f: Foe, w: World, l: Lens) {
         }
         // Bolted to the ground, so it neither sways nor burns.
         .Turret => s.canvas.model(s.models.turret, Pose { scale: l.scale * 0.95, pulse: f.charge(w), ..pose })
+        .Bulwark => {
+            s.canvas.model(s.models.bulwark, Pose { roll: std.f32.sin(age * 0.025) * 0.08, pitch: 0.1, pulse: f.charge(w), ..pose })
+            if f.armor > 0 {
+                s.canvas.streak(x - l.scale * 5.2, y + l.scale * 3.6, x + l.scale * 5.2, y + l.scale * 3.6, l.scale * 0.65, Rgb { r: 0.3, g: 2.4, b: 3.4 })
+            }
+        }
+        .Gunship => {
+            s.flame(x, y - l.scale * 4.6, -1.0, l.scale * 4.4, l.scale * 0.85, Rgb { r: 2.0, g: 0.85, b: 0.2 }, f.age)
+            s.canvas.model(s.models.gunship, Pose { roll: f.dx.to_f32() / CELL.to_f32() * 0.8, pitch: 0.1, pulse: f.charge(w), ..pose })
+        }
     }
 }
 
@@ -1026,6 +1043,7 @@ priv fn Scene.draw_ship(mut s: Scene, w: World, l: Lens) {
         s.canvas.glow(gx, gy, u * 1.3, Rgb { r: 1.4, g: 2.6, b: 1.3 }.times(left))
     }
     if w.shield > 0 { s.bubble(x, y, u * 5.2, 0.03 + w.shield.to_f32() * 0.045 + (if w.safe > 60 { 0.9 } else { 0.0 }), w.step) }
+    if w.overdrive_left > 0 { s.canvas.glow(x, y, u * 5.8, Rgb { r: 2.2, g: 1.6, b: 0.35 }) }
 }
 
 /// The shield: a sphere of light you see mostly at its edge, with ripples running over it.
@@ -1207,13 +1225,31 @@ priv fn Scene.draw_fire(mut s: Scene, w: World, l: Lens) {
         s.canvas.streak(x, y, x - spark.dx.to_f32() * back, y - spark.dy.to_f32() * back * 2.0, std.f32.max(l.scale * 0.24 * left, 0.9), ink)
     }
     for i in 0..w.blasts.len() { s.draw_blast(w.blasts[i], l) }
+    let fac_glow: Rgb = match level_faction(w.sector) {
+        .Machines => Rgb { r: 3.4, g: 1.4, b: 0.25 }
+        .SpaceAliens => Rgb { r: 0.45, g: 3.2, b: 0.8 }
+        .Tau => Rgb { r: 0.35, g: 2.8, b: 3.6 }
+        .SpaceSI => Rgb { r: 3.2, g: 0.45, b: 3.4 }
+    }
     for shot in w.foe_shots {
         let (x, y) = l.at(shot.x, shot.y, 0.5, 0.5)
         let beat = 1.0 + 0.18 * std.f32.sin(w.step.to_f32() * 0.5 + units(shot.x))
-        let back = 3.0 * l.scale / CELL.to_f32()
-        s.canvas.streak(x, y, x - shot.dx.to_f32() * back, y - shot.dy.to_f32() * back * 2.0, l.scale * 0.6, Rgb { r: 1.6, g: 0.12, b: 0.5 })
-        s.canvas.glow(x, y, l.scale * 1.05 * beat, Rgb { r: 3.2, g: 0.4, b: 1.1 })
-        s.canvas.glow(x, y, l.scale * 0.55, Rgb { r: 3.0, g: 2.6, b: 2.8 })
+        let back = (if shot.kind == 1 { 4.8 } else { 3.0 }) * l.scale / CELL.to_f32()
+        if shot.kind == 1 {
+            s.canvas.streak(x, y, x - shot.dx.to_f32() * back, y - shot.dy.to_f32() * back * 2.0, l.scale * 0.85, fac_glow)
+            s.canvas.glow(x, y, l.scale * 0.85, Rgb { r: 3.4, g: 3.4, b: 3.4 })
+        } else if shot.kind == 2 {
+            s.canvas.streak(x, y, x - shot.dx.to_f32() * back, y - shot.dy.to_f32() * back * 2.0, l.scale * 0.55, fac_glow.times(0.55))
+            s.canvas.glow(x, y, l.scale * 1.15 * beat, fac_glow)
+            s.canvas.glow(x, y, l.scale * 0.55, Rgb { r: 3.2, g: 3.2, b: 3.2 })
+        } else if shot.kind == 3 {
+            s.canvas.streak(x, y, x - shot.dx.to_f32() * back, y - shot.dy.to_f32() * back * 2.4, l.scale * 0.8, Rgb { r: 3.2, g: 1.3, b: 0.25 })
+            s.canvas.glow(x, y, l.scale * 1.05 * beat, Rgb { r: 3.4, g: 2.2, b: 0.6 })
+        } else {
+            s.canvas.streak(x, y, x - shot.dx.to_f32() * back, y - shot.dy.to_f32() * back * 2.0, l.scale * 0.6, Rgb { r: 1.6, g: 0.12, b: 0.5 })
+            s.canvas.glow(x, y, l.scale * 1.05 * beat, Rgb { r: 3.2, g: 0.4, b: 1.1 })
+            s.canvas.glow(x, y, l.scale * 0.55, Rgb { r: 3.0, g: 2.6, b: 2.8 })
+        }
     }
 }
 
@@ -1236,7 +1272,7 @@ priv fn Scene.follow(mut s: Scene, w: World, l: Lens) {
     s.sky_seen = w.sky
     // A new game, a new sky.
     if steps < 0 || steps > 60 { steps = 0 }
-    let rush: f32 = if w.warp > 40 { 9.0 } else if w.warp > 0 { 1.0 + w.warp.to_f32() * 0.2 } else { 1.0 }
+    let rush: f32 = if s.reduced_motion { 1.0 } else if w.warp > 40 { 9.0 } else if w.warp > 0 { 1.0 + w.warp.to_f32() * 0.2 } else { 1.0 }
     s.drift += steps.to_f32() * 0.1 * rush
     if s.drift > 100000.0 { s.drift -= 100000.0 }
 
@@ -1256,9 +1292,10 @@ priv fn Scene.follow(mut s: Scene, w: World, l: Lens) {
 
 /// Draws the whole scene. `show_title` puts the name of the game over it.
 pub fn Scene.draw(mut s: Scene, w: World, cols: i64, rows: i64, f: Frame, show_title: bool, clock: u64) needs { std.tasks.Tasks } {
+    let reduced_motion = s.reduced_motion
     s.canvas.reset(cols, rows)
     let scale = f.zoom * PX_COLS.to_f32()
-    let jolt = if w.shake > 0 { std.f32.min(w.shake.to_f32() / 14.0, 1.6) * f.zoom } else { 0.0 }
+    let jolt = if !reduced_motion && w.shake > 0 { std.f32.min(w.shake.to_f32() / 14.0, 1.6) * f.zoom } else { 0.0 }
     let l = Lens {
         x: f.left * PX_COLS.to_f32() + std.f32.sin(clock.to_f32() * 2.3) * jolt * 1.5,
         y: f.top * PX_ROWS.to_f32() + std.f32.sin(clock.to_f32() * 3.1 + 1.0) * jolt * 1.5,
@@ -1272,7 +1309,7 @@ pub fn Scene.draw(mut s: Scene, w: World, cols: i64, rows: i64, f: Frame, show_t
     let view = (cols, rows, w.sector * 1000 + w.seed)
     if clock % 2 == 0 || view != s.painted { s.draw_nebula(w, l) }
     s.painted = view
-    s.draw_stars(w, l)
+    s.draw_stars(w, l, reduced_motion)
     if is_surface(w.sector) && !show_title { s.draw_canyon(w, l) } else { s.draw_planet(w, l, if show_title { 0.12 } else { 0.5 }) }
     s.draw_walls(w, f, l)
     if show_title {
@@ -1293,15 +1330,17 @@ pub fn Scene.draw(mut s: Scene, w: World, cols: i64, rows: i64, f: Frame, show_t
     for d in w.drops {
         let (x, y) = l.at(d.x, d.y, 1.5, 0.5)
         let turn = w.step.to_f32() * 0.06
-        s.canvas.glow(x, y, scale * 2.9, d.kind.ink().times(0.35))
-        s.canvas.model(s.models.crystal, Pose { x, y, scale, yaw: turn, pitch: 0.5, roll: turn * 0.7, tint: d.kind.ink() })
+        s.canvas.glow(x, y, scale * 3.2, d.kind.ink().times(0.45))
+        let m: view Model = match d.kind { .Gun => s.models.crystal, .Shield => s.models.drop_shield, .Bomb => s.models.drop_bomb }
+        s.canvas.model(m, Pose { x, y, scale: scale * 1.12, yaw: turn, pitch: 0.42, roll: turn * 0.65 })
     }
     for i in 0..w.foes.len() { s.draw_foe(w.foes[i], w, l) }
     s.draw_ship(w, l)
     s.draw_fire(w, l)
-    // A bomb washes everything out for a moment.
+    // A bomb washes everything out for a moment (dampened under reduced motion).
     let flash = w.flash.to_f32() / 14.0
-    s.canvas.finish(flash * flash * flash * 0.8)
+    let wash = if reduced_motion { flash * flash * 0.2 } else { flash * flash * flash * 0.8 }
+    s.canvas.finish(wash)
 }
 
 /// Copies the finished picture to the terminal.

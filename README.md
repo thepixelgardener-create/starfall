@@ -1,6 +1,6 @@
 # Starfall
 
-Fly a twin-engine interceptor through six sectors, pick apart the boss ships and build a ×4 chain. Starfall is a Linux arcade shooter written in [Blood](https://github.com/anomalyco/blood). Play in a native OpenGL window or run the same campaign in your terminal.
+Fly a twin-engine interceptor through 100 levels across four Acts. Graze enemy fire to trigger Slipstream Overdrive, build a ×8 chain and pick apart 20 bosses. Starfall is a Linux arcade shooter written in [Blood](https://github.com/anomalyco/blood). Play in a native OpenGL window or run the same campaign in your terminal.
 
 [Player guide](docs/playing.md) · [Build and install](docs/development.md) · [Architecture](docs/architecture.md) · [Decisions](docs/decisions/README.md) · [Contributing](CONTRIBUTING.md)
 
@@ -8,7 +8,7 @@ Fly a twin-engine interceptor through six sectors, pick apart the boss ships and
 
 ## First flight
 
-On Linux x86-64, install Git, curl, Clang with C23 `#embed` support and the SDL3 and OpenGL development files. The window needs an OpenGL 4.5 driver. For sound, install PipeWire and `pw-cat`.
+On Linux x86-64, install Git, curl, Clang with C23 `#embed` support and the SDL3 and OpenGL development files. The window needs an OpenGL 4.5 driver. Audio uses SDL3 with an optional PipeWire `pw-cat` fallback.
 
 ```sh
 git clone https://github.com/thepixelgardener-create/starfall.git
@@ -22,7 +22,7 @@ blood build starfall.main --release -o ./starfall
 
 Already have Blood 0.0.19 on your PATH? Skip the setup script and the export. For desktop installation or help with dependencies, see the [Linux setup guide](docs/development.md).
 
-Press **Space** to launch. Steer with **WASD**, the arrows, a mouse or a gamepad. Your ship fires automatically. Press **Space** again to drop a bomb, **P** to pause or **Q** to quit.
+Press **C** to choose a starting Act and **Space** to launch. Steer with **WASD**, the arrows, a mouse or a gamepad. Your ship fires automatically. Press **Space** again to drop a bomb, **P** to pause, **R** for reduced motion or **Q** to quit.
 
 | Command | Mode |
 | --- | --- |

@@ -94,12 +94,22 @@ test "the control packet preserves score, cue identity and stereo position" {
     let b = std.bytes.Bytes.new()
     let events: Vec<SoundEvent> = []
     let s = ScoreState { theme: .Boss, sector: 8, build: 2, music_volume: 3, effects_volume: 7, paused: true, mode: .Effects }
-    encode_tick(mut b, s, [SoundEvent { cue: .Gun, pan: -0.66 }, SoundEvent { cue: .Launch, pan: 0.45 }])
+    encode_tick(mut b, s, [
+        SoundEvent { cue: .Gun, pan: -0.66 },
+        SoundEvent { cue: .Launch, pan: 0.45 },
+        SoundEvent { cue: .Graze, pan: -0.25 },
+        SoundEvent { cue: .Overdrive, pan: 0.25 },
+        SoundEvent { cue: .BossCharge, pan: -0.5 },
+        SoundEvent { cue: .BossBeam, pan: 0.65 },
+    ])
+    assert b.len() == 7 + 6 * 2 && 7u64 + 23 * 2 <= 64
     let out = decode_tick(b.view_of(), mut events)
     assert out.theme == .Boss && out.mode == .Effects && out.paused && out.build == 2 && out.sector == 2
     assert out.music_volume == 3 && out.effects_volume == 7
-    assert events.len() == 2 && events[0].cue == .Gun && events[1].cue == .Launch
+    assert events.len() == 6 && events[0].cue == .Gun && events[1].cue == .Launch && events[2].cue == .Graze
+    assert events[3].cue == .Overdrive && events[4].cue == .BossCharge && events[5].cue == .BossBeam
     assert (events[0].pan + 0.66).abs() < 0.005 && (events[1].pan - 0.45).abs() < 0.005
+    assert (events[4].pan + 0.5).abs() < 0.005 && (events[5].pan - 0.65).abs() < 0.005
 }
 
 test "flight control packets round-trip all six sectors and wrap on the next circuit" {
@@ -223,7 +233,12 @@ test "all themes and sectors pass offline mix QA, contrast cleanly, and escalate
     assert (s2.sub_db - s3.sub_db).abs() > 0.3 || (s2.stereo_correlation - s3.stereo_correlation).abs() > 0.02
     // Catch a fallback to any earlier flight route at the same build.
     let sectors = [s1, s2, s3, s4, s5, s6]
-    for i in 3..6u64 {
+    provide { std.sys.SystemStdio } {
+        for i in 0..6u64 {
+            std.sys.Stdio.eprintln("Sector ${i + 1}  low ${sectors[i].low_db}  high ${sectors[i].high_db} dBFS")
+        }
+    }
+    for i in 1..6u64 {
         for j in 0..i {
             assert (sectors[i].low_db - sectors[j].low_db).abs() > 0.2
                 || (sectors[i].high_db - sectors[j].high_db).abs() > 0.2
@@ -231,16 +246,22 @@ test "all themes and sectors pass offline mix QA, contrast cleanly, and escalate
     }
 }
 
-test "all 19 SFX cues are click-free, bounded, panned, and gunfire stays restrained" {
-    let cues: [(Cue, u64); 19] = [
+test "all 23 SFX cues are click-free, bounded, panned, and gunfire stays restrained" {
+    let cues: [(Cue, u64); 23] = [
         (.Gun, 8000), (.Hit, 8000), (.Small, 12000), (.Medium, 16000), (.Large, 18000),
         (.BossHit, 10000), (.Breakup, 20000), (.Bomb, 20000), (.Shield, 14000), (.Lost, 18000),
         (.GunUp, 14000), (.ShieldUp, 16000), (.BombUp, 14000), (.Extra, 18000), (.Enemy, 8000),
         (.Warning, 18000), (.Sector, 24000), (.Over, 24000), (.Launch, 16000),
+        (.Graze, 8000), (.Overdrive, 20000), (.BossCharge, 42000), (.BossBeam, 36000),
     ]
-    for item in cues {
+    for i in 0..cues.len() {
+        let item = cues[i]
         let buf = render_cue_offline(item.0, 0.35, item.1)
         let qa = audio.analyze_qa(buf, -25.0, 25.0, -2.0)
+        provide { std.sys.SystemStdio } {
+            std.sys.Stdio.eprintln("Cue $i  ${audio.fmt_fixed(qa.peak_dbfs, 2)} dBFS  ${audio.fmt_fixed(qa.true_peak_dbtp, 2)} dBTP  DC ${audio.fmt_fixed(qa.dc_offset, 6)}")
+        }
+        assert qa.passed
         assert qa.clipped_samples == 0
         assert qa.click_count == 0
         assert qa.true_peak_dbtp <= -2.0
@@ -253,6 +274,9 @@ test "all 19 SFX cues are click-free, bounded, panned, and gunfire stays restrai
     let hit = audio.analyze_qa(render_cue_offline(.Hit, 0.0, 8000), -25.0, 25.0, -2.0)
     let med = audio.analyze_qa(render_cue_offline(.Medium, 0.0, 14000), -25.0, 25.0, -2.0)
     let bomb = audio.analyze_qa(render_cue_offline(.Bomb, 0.0, 18000), -25.0, 25.0, -2.0)
+    provide { std.sys.SystemStdio } {
+        std.sys.Stdio.eprintln("Centered gun, hit, medium, bomb (dBTP)  ${gun.true_peak_dbtp}  ${hit.true_peak_dbtp}  ${med.true_peak_dbtp}  ${bomb.true_peak_dbtp}")
+    }
     assert gun.true_peak_dbtp < hit.true_peak_dbtp - 4.0
     assert hit.true_peak_dbtp < med.true_peak_dbtp
     assert med.true_peak_dbtp < bomb.true_peak_dbtp
@@ -261,6 +285,38 @@ test "all 19 SFX cues are click-free, bounded, panned, and gunfire stays restrai
     let (l_left, r_left) = channel_rms(render_cue_offline(.Hit, -0.65, 6400))
     let (l_right, r_right) = channel_rms(render_cue_offline(.Hit, 0.65, 6400))
     assert l_left > r_left * 1.35 && r_right > l_right * 1.35
+}
+
+test "delayed detonations, ignition and fanfares stay clean through their final notes" {
+    // The short attack windows above finish before the sector landing, the
+    // last two stages of the boss collapse and the game-over resolution.
+    for cue in [Cue.Breakup, .Bomb, .Sector, .Launch, .Overdrive, .Over] {
+        let buf = render_cue_offline(cue, -0.45, 3 * 48000)
+        let qa = audio.analyze_qa(buf, -25.0, 25.0, -2.0)
+        assert qa.passed && qa.click_count == 0 && qa.clipped_samples == 0
+        assert qa.true_peak_dbtp <= -2.0 && qa.peak_dbfs > -30.0 && qa.dc_offset < 0.002
+        for i in buf.samples.len() - 1600..buf.samples.len() { assert buf.samples[i] == 0.0 }
+    }
+}
+
+test "Overdrive follows the sounding chord including events exactly on a downbeat" {
+    let m = Mixer.new()
+    let bytes = std.bytes.Bytes.with_capacity(3200)
+    let st = ScoreState { theme: .Flight, sector: 5 }
+    let ignition = [SoundEvent { cue: .Overdrive, pan: 0.0 }]
+    // Aurora Pulse moves from F# minor to D major after one bar.
+    m.render(st, ignition, mut bytes)
+    assert m.bass_root == 30
+    assert (m.sfx.bloom.voice.base_freq_hz - hz(65)).abs() < 0.05
+    let left = BAR_FRAMES - 800
+    while left > 0 {
+        let n = std.num.min(800u64, left)
+        m.render(st, [], mut bytes, n)
+        left -= n
+    }
+    m.render(st, ignition, mut bytes)
+    assert m.bass_root == 38
+    assert (m.sfx.bloom.voice.base_freq_hz - hz(61)).abs() < 0.05
 }
 
 test "theme transitions and dense boss combat stay clean without clicks or clipping" {
@@ -389,7 +445,15 @@ test "audio critic covers the full Singularity loop and live wrap" {
     provide { std.sys.SystemStdio } { check_score_loop(ScoreState { theme: .Flight, sector: 6, build: 2 }) }
 }
 
-test "audio critic covers the full Boss loop and live wrap" {
+test "audio critic covers the full Boss Phase 1 loop and live wrap" {
+    provide { std.sys.SystemStdio } { check_score_loop(ScoreState { theme: .Boss, build: 0 }) }
+}
+
+test "audio critic covers the full Boss Phase 2 loop and live wrap" {
+    provide { std.sys.SystemStdio } { check_score_loop(ScoreState { theme: .Boss, build: 1 }) }
+}
+
+test "audio critic covers the full Boss Phase 3 loop and live wrap" {
     provide { std.sys.SystemStdio } { check_score_loop(ScoreState { theme: .Boss, build: 2 }) }
 }
 
@@ -571,4 +635,290 @@ test "malformed control packets decode safely without panicking" {
     events.clear()
     let back = decode_tick(b.view_of(), mut events)
     assert back.sector == 1 && back.build == 2 && back.music_volume == 10 && back.effects_volume == 0
+}
+
+test "Mixer.render is bit-identical across 256-frame and 800-frame blocks on Boss theme" {
+    let total: u64 = 6400
+    let st = ScoreState { theme: .Boss, sector: 1, build: 2 }
+
+    let m256 = Mixer.new()
+    let chunk = std.bytes.Bytes.with_capacity(3200)
+    let out256 = std.bytes.Bytes.with_capacity(total * 4)
+    for _ in 0..25u64 {
+        m256.render(st, [], mut chunk, 256)
+        out256.push_bytes(chunk.view_of())
+    }
+
+    let m800 = Mixer.new()
+    let out800 = std.bytes.Bytes.with_capacity(total * 4)
+    for _ in 0..8u64 {
+        m800.render(st, [], mut chunk, 800)
+        out800.push_bytes(chunk.view_of())
+    }
+
+    assert out256.len() == total * 4 && out800.len() == total * 4
+    assert peak16(out256) > 100
+    let a = out256.view_of()
+    let b = out800.view_of()
+    for i in 0..a.len() {
+        assert a[i] == b[i]
+    }
+}
+
+// 6,400 is the first shared boundary between 256- and 800-frame blocks.
+// The FM tail is still live there. The beam follows 38,400 frames of charge.
+priv fn render_fm_blocks(block: u64) -> std.bytes.Bytes {
+    let m = Mixer.new()
+    let st = ScoreState { theme: .Boss, build: 2 }
+    let chunk = std.bytes.Bytes.with_capacity(3200)
+    let out = std.bytes.Bytes.with_capacity(64000 * 4)
+    for i in 0..64000u64 / block {
+        let frame = i * block
+        if frame == 0 {
+            m.render(st, [SoundEvent { cue: .Graze, pan: -0.5 }, SoundEvent { cue: .Overdrive, pan: 0.3 },
+                SoundEvent { cue: .BossCharge, pan: -0.2 }], mut chunk, block)
+        } else if frame == 38400 {
+            m.render(st, [SoundEvent { cue: .BossBeam, pan: -0.2 }], mut chunk, block)
+        } else if frame % 6400 == 0 {
+            m.render(st, [SoundEvent { cue: .Graze, pan: 0.4 }], mut chunk, block)
+        } else {
+            m.render(st, [], mut chunk, block)
+        }
+        out.push_bytes(chunk.view_of())
+    }
+    out
+}
+
+test "FM grazes and Overdrive under a boss charge and beam are block-size invariant" {
+    let small = render_fm_blocks(256)
+    let large = render_fm_blocks(800)
+    let a = small.view_of()
+    let b = large.view_of()
+    assert a.len() == 64000 * 4 && b.len() == a.len()
+    for i in 0..a.len() { assert a[i] == b[i] }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn render_graze_streak(mut m: Mixer, mut bytes: std.bytes.Bytes, mut buf: audio.Buffer) {
+    let st = ScoreState { mode: .Effects }
+    let first: f32 = 0.0
+    let prev: f32 = 0.0
+    for tick in 0..64u64 {
+        // Seven consecutive ticks, then a gap of exactly 28,800 frames.
+        if tick <= 6 || tick == 42 {
+            m.render(st, [SoundEvent { cue: .Graze, pan: if tick % 2 == 0 { -0.38 } else { 0.38 } }], mut bytes)
+            let f = m.sfx.zip.voice.base_freq_hz
+            assert m.sfx.zip.voice.is_active() && m.sfx.zip.voice.current_ratio() > 1.0
+            assert m.duck == 0.0 && peak16(bytes) > 100
+            if tick == 0 { first = f }
+            else if tick < 6 { assert f > prev }
+            else if tick == 6 { assert f == prev && f <= first * 2.001 }
+            else { assert f == first }
+            prev = f
+        } else {
+            m.render(st, [], mut bytes)
+        }
+        unpack_to_buf(bytes, mut buf, tick * 800, 800)
+    }
+    assert !m.sfx.zip.voice.is_active() && !m.sfx.is_active()
+}
+
+test "FM graze streak climbs, caps, and resets click-free without ducking or heap allocations" {
+    let m = Mixer.new()
+    let bytes = std.bytes.Bytes.with_capacity(3200)
+    let buf = audio.Buffer.silent(audio.SR, 64 * 800)
+    render_graze_streak(mut m, mut bytes, mut buf)
+    let qa = audio.analyze_qa(buf, -25.0, 25.0, -2.0)
+    assert qa.passed && qa.click_count == 0 && qa.clipped_samples == 0
+    assert qa.max_step < 0.25 && qa.dc_offset < 0.002
+}
+
+@budget(max_heap_allocs: 0)
+priv fn render_boss_cues_zero_alloc(mut m: Mixer, mut bytes: std.bytes.Bytes) -> i32 {
+    let st = ScoreState { theme: .Boss, sector: 1, build: 2 }
+    let open_cues: [SoundEvent; 3] = [
+        SoundEvent { cue: .Warning, pan: -0.2 },
+        SoundEvent { cue: .BossHit, pan: 0.35 },
+        SoundEvent { cue: .Graze, pan: -0.4 },
+    ]
+    let charge_cue: [SoundEvent; 1] = [SoundEvent { cue: .BossCharge, pan: -0.25 }]
+    let hit_cue: [SoundEvent; 2] = [SoundEvent { cue: .BossHit, pan: -0.3 }, SoundEvent { cue: .Overdrive, pan: 0.0 }]
+    let bomb_cue: [SoundEvent; 1] = [SoundEvent { cue: .Bomb, pan: 0.1 }]
+    let beam_cue: [SoundEvent; 1] = [SoundEvent { cue: .BossBeam, pan: 0.2 }]
+    let peak: i32 = 0
+    for tick in 0..16u64 {
+        if tick == 0 {
+            m.render(st, open_cues, mut bytes, 800)
+            assert m.sfx.zip.voice.is_active()
+        } else if tick == 2 {
+            m.render(st, charge_cue, mut bytes, 800)
+        } else if tick == 4 {
+            m.render(st, hit_cue, mut bytes, 800)
+            assert m.sfx.bloom.voice.is_active() && m.sfx.zip.voice.is_active()
+        } else if tick == 8 {
+            m.render(st, bomb_cue, mut bytes, 800)
+        } else if tick == 12 {
+            m.render(st, beam_cue, mut bytes, 800)
+        } else {
+            m.render(st, [], mut bytes, 800)
+        }
+        peak = std.num.max(peak, peak16(bytes))
+    }
+    peak
+}
+
+test "Mixer.render with Warning, BossHit, BossCharge, BossBeam, and Bomb over Boss music performs zero heap allocations" {
+    let m = Mixer.new()
+    let bytes = std.bytes.Bytes.with_capacity(3200)
+    let peak = render_boss_cues_zero_alloc(mut m, mut bytes)
+    assert peak > 100 && peak <= 25001
+    assert m.sfx.cinema.horn.active && m.sfx.modal_left > 0u32
+    assert m.sfx.riser.active && m.sfx.riser_left > 0u32
+}
+
+test "BossCharge riser retriggers click-free, drains cleanly, and leads cleanly into BossBeam" {
+    let charge_qa = audio.analyze_qa(render_cue_offline(.BossCharge, 0.35, 42000), -25.0, 25.0, -2.0)
+    let beam_qa = audio.analyze_qa(render_cue_offline(.BossBeam, 0.35, 36000), -25.0, 25.0, -2.0)
+    provide { std.sys.SystemStdio } {
+        std.sys.Stdio.eprintln("=== BossCharge QA ===")
+        std.sys.Stdio.eprintln(charge_qa.to_table())
+        std.sys.Stdio.eprintln("=== BossBeam QA ===")
+        std.sys.Stdio.eprintln(beam_qa.to_table())
+    }
+    assert charge_qa.clipped_samples == 0 && charge_qa.click_count == 0
+    assert charge_qa.true_peak_dbtp <= -2.0 && charge_qa.peak_dbfs > -30.0 && charge_qa.dc_offset < 0.002
+    assert beam_qa.clipped_samples == 0 && beam_qa.click_count == 0
+    assert beam_qa.true_peak_dbtp <= -2.0 && beam_qa.peak_dbfs > -30.0 && beam_qa.dc_offset < 0.002
+    assert beam_qa.true_peak_dbtp > charge_qa.true_peak_dbtp
+
+    // Retrigger BossCharge mid-swell, let the full 48-tick riser finish, then fire BossBeam.
+    let m = Mixer.new()
+    let st = ScoreState { mode: .Effects }
+    let total: u64 = 120 * 800
+    let buf = audio.Buffer.silent(audio.SR, total)
+    let bytes = std.bytes.Bytes.with_capacity(3200)
+    for tick in 0..120u64 {
+        if tick == 0 {
+            m.render(st, [SoundEvent { cue: .BossCharge, pan: -0.45 }], mut bytes, 800)
+            assert m.sfx.riser.active && m.sfx.riser_left > 0u32 && m.sfx.is_active()
+        } else if tick == 20 {
+            m.render(st, [SoundEvent { cue: .BossCharge, pan: 0.45 }], mut bytes, 800)
+            assert m.sfx.riser.active && m.sfx.riser_left > 0u32
+        } else if tick == 68 {
+            assert !m.sfx.riser.active && m.sfx.riser_left == 0u32
+            m.render(st, [SoundEvent { cue: .BossBeam, pan: 0.45 }], mut bytes, 800)
+        } else {
+            m.render(st, [], mut bytes, 800)
+        }
+        unpack_to_buf(bytes, mut buf, tick * 800, 800)
+    }
+    let seq_qa = audio.analyze_qa(buf, -25.0, 25.0, -2.0)
+    assert seq_qa.clipped_samples == 0 && seq_qa.click_count == 0
+    assert seq_qa.true_peak_dbtp <= -2.0 && seq_qa.dc_offset < 0.002
+
+    // Also verify BossCharge -> BossBeam over live Boss music stays clean and bounded.
+    let bm = Mixer.new()
+    let b_st = ScoreState { theme: .Boss, sector: 1, build: 2 }
+    let b_buf = audio.Buffer.silent(audio.SR, 120 * 800)
+    for tick in 0..120u64 {
+        if tick == 10 {
+            bm.render(b_st, [SoundEvent { cue: .BossCharge, pan: -0.3 }], mut bytes, 800)
+        } else if tick == 58 {
+            bm.render(b_st, [SoundEvent { cue: .BossBeam, pan: 0.3 }], mut bytes, 800)
+        } else {
+            bm.render(b_st, [], mut bytes, 800)
+        }
+        unpack_to_buf(bytes, mut b_buf, tick * 800, 800)
+    }
+    let mix_qa = audio.analyze_qa(b_buf, -14.0, 5.0, -2.0)
+    assert mix_qa.passed && mix_qa.clipped_samples == 0 && mix_qa.click_count == 0
+    assert mix_qa.true_peak_dbtp <= -2.0 && mix_qa.dc_offset < 0.002
+}
+
+test "boss phases 1 through 3 map to build 0..2, pass QA, and escalate into Phase 3" {
+    let g = Game.new(60, 24, 3)
+    g.phase = .Playing
+    g.world.boss_called = true
+    g.world.boss_phase = 0
+    assert score_state(g).theme == .Boss && score_state(g).build == 0
+    g.world.boss_phase = 1
+    assert score_state(g).theme == .Boss && score_state(g).build == 0
+    g.world.boss_phase = 2
+    assert score_state(g).theme == .Boss && score_state(g).build == 1
+    g.world.boss_phase = 3
+    assert score_state(g).theme == .Boss && score_state(g).build == 2
+
+    let two_bars: u64 = BAR_FRAMES * 2
+    let p1 = audio.analyze_qa(render_score_offline(ScoreState { theme: .Boss, sector: 1, build: 0 }, two_bars), -14.0, 5.0, -2.0)
+    let p2 = audio.analyze_qa(render_score_offline(ScoreState { theme: .Boss, sector: 1, build: 1 }, two_bars), -14.0, 5.0, -2.0)
+    let p3 = audio.analyze_qa(render_score_offline(ScoreState { theme: .Boss, sector: 1, build: 2 }, two_bars), -14.0, 5.0, -2.0)
+
+    for qa in [p1, p2, p3] {
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln(qa.to_table()) }
+        assert qa.passed
+        assert qa.clipped_samples == 0
+        assert qa.click_count == 0
+        assert qa.true_peak_dbtp <= -2.0
+        assert qa.dc_offset < 0.002
+        assert qa.stereo_correlation >= 0.25 && qa.stereo_correlation < 0.96
+        assert qa.sub_side_db < qa.sub_db - 15.0
+    }
+
+    assert p2.integrated_lufs > p1.integrated_lufs && p3.integrated_lufs > p2.integrated_lufs
+    assert p3.high_db > p1.high_db
+    assert p2.high_db > p1.high_db && p3.high_db > p2.high_db
+}
+
+test "mid-bar boss escalations keep the beat through the first fill" {
+    let m = Mixer.new()
+    let buf = audio.Buffer.silent(audio.SR, 4 * BAR_FRAMES + 2 * PULSE)
+    let bytes = std.bytes.Bytes.with_capacity(3200)
+    let done: u64 = 0
+    while done < buf.frames() {
+        let build: u64 = if done < 37600 { 0 } else if done < 169600 { 1 } else { 2 }
+        let n = std.num.min(800u64, buf.frames() - done)
+        m.render(ScoreState { theme: .Boss, build }, [], mut bytes, n)
+        unpack_to_buf(bytes, mut buf, done, n)
+        done += n
+        assert m.pulse == (done + 2 * PULSE - 1) / (2 * PULSE)
+        if done == 48000 { assert m.boss_build == 1 }
+        if done == 180000 { assert m.boss_build == 2 }
+    }
+    let qa = audio.analyze_qa(buf, -14.0, 3.0, -2.0)
+    assert qa.passed && qa.dc_offset < 0.002 && qa.click_count == 0 && qa.clipped_samples == 0
+}
+
+test "SDL3 audio stream FFI opens, queues PCM, delays, and closes cleanly" {
+    provide { AudioSys, std.sys.SystemEnv } {
+        let force_pwcat = std.sys.Env.var("STARFALL_AUDIO") == .Some("pw-cat")
+        let dummy_driver = std.sys.Env.var("SDL_AUDIO_DRIVER") == .Some("dummy")
+        let target = AudioSys.audio_open()
+        if force_pwcat {
+            assert target == 0 && AudioSys.audio_queued() == -1
+            AudioSys.audio_close()
+        } else {
+            if dummy_driver { assert target >= 6144 }
+            if target > 0 {
+                let m = Mixer.new()
+                let bytes = std.bytes.Bytes.with_capacity(1024)
+                for _ in 0..8u64 {
+                    m.render(ScoreState { theme: .Boss, sector: 1, build: 2 }, [], mut bytes, 256)
+                    assert AudioSys.audio_write(bytes.view_of()) == 1
+                }
+                assert AudioSys.audio_queued() == 8192
+                assert AudioSys.audio_start() == 1
+                for _ in 0..250 {
+                    if AudioSys.audio_queued() < 8192 { break }
+                    AudioSys.audio_delay(4)
+                }
+                let remaining = AudioSys.audio_queued()
+                assert remaining >= 0 && remaining < 8192
+                AudioSys.audio_close()
+                assert AudioSys.audio_queued() == -1
+            } else {
+                assert AudioSys.audio_queued() == -1
+                AudioSys.audio_close()
+            }
+        }
+    }
 }

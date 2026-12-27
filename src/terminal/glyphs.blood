@@ -119,7 +119,7 @@ pub fn Glyphs.new() -> Glyphs {
 pub fn Glyphs.ensure_built(mut g: Glyphs) {
     if g.known.len() == 65536 { return }
     let strokes: [u8] = STROKES
-    let n = strokes.len
+    let n = strokes.len()
     let inks: [i32; 320] = [0; 320]
     for k in 0..n {
         let c = strokes[k].to_u64() - FIRST

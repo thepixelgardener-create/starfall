@@ -72,16 +72,16 @@ pub fn patch_pad_cs80() -> audio.AnalogPatch {
         osc2_detune: -9.5
         sub_oct: 1u8
         sub_shape: audio.OscShape.Sine
-        sub_level: 0.22
+        sub_level: 0.12
         noise_level: 0.022
         noise_pink: 0.72
         unison: 1u8
         unison_detune: 0.0
         unison_spread: 0.60
-        hpf_cutoff_hz: 180.0
+        hpf_cutoff_hz: 226.0
         hpf_res: 0.22
         hpf_env_oct: -0.25
-        lpf_cutoff_hz: 940.0
+        lpf_cutoff_hz: 850.0
         lpf_res: 0.25
         lpf_drive: 1.38
         lpf_keytrack: 0.52
@@ -91,8 +91,8 @@ pub fn patch_pad_cs80() -> audio.AnalogPatch {
         amp_decay_ms: 620.0
         amp_sustain: 0.78
         amp_release_ms: 780.0
-        mod_attack_ms: 340.0
-        mod_decay_ms: 850.0
+        mod_attack_ms: 420.0
+        mod_decay_ms: 960.0
         mod_sustain: 0.42
         mod_release_ms: 650.0
         lfo1_shape: audio.LfoShape.Sine
@@ -103,7 +103,7 @@ pub fn patch_pad_cs80() -> audio.AnalogPatch {
         lfo2_rate_hz: 0.42
         lfo2_pwm: 0.16
         lfo2_cutoff_oct: 0.20
-        mod_wheel_pitch_cents: 16.0
+        mod_wheel_pitch_cents: 8.0
         mod_wheel_cutoff_oct: 1.50
         glide_ms: 0.0
         drift: 0.55
@@ -329,7 +329,7 @@ pub fn patch_lead_boss() -> audio.AnalogPatch {
         osc2_detune: 15.0
         sub_oct: 1u8
         sub_shape: audio.OscShape.Pulse
-        sub_level: 0.34
+        sub_level: 0.24
         noise_level: 0.020
         noise_pink: 0.35
         unison: 1u8
@@ -337,7 +337,7 @@ pub fn patch_lead_boss() -> audio.AnalogPatch {
         unison_spread: 0.32
         hpf_cutoff_hz: 235.0
         hpf_res: 0.18
-        lpf_cutoff_hz: 1850.0
+        lpf_cutoff_hz: 1260.0
         lpf_res: 0.40
         lpf_drive: 2.40
         lpf_keytrack: 0.66
@@ -359,9 +359,9 @@ pub fn patch_lead_boss() -> audio.AnalogPatch {
         lfo2_shape: audio.LfoShape.Tri
         lfo2_rate_hz: 2.1
         lfo2_cutoff_oct: 0.16
-        mod_wheel_pitch_cents: 18.0
-        mod_wheel_cutoff_oct: 1.40
-        glide_ms: 16.0
+        mod_wheel_pitch_cents: 10.0
+        mod_wheel_cutoff_oct: 2.10
+        glide_ms: 9.0
         drift: 0.38
         drift_cents: 4.5
         pan_spread: 0.28
@@ -520,7 +520,7 @@ pub fn patch_lead_singularity() -> audio.AnalogPatch {
 
 @derive(Copy, Eq)
 pub enum DrumKind {
-    Kick, Snare, GhostSnare, Clap, ClosedHat, OpenHat, TomHi, TomMid, TomLow, Crash
+    Kick, Snare, GhostSnare, Clap, ClosedHat, OpenHat, TomHi, TomMid, TomLow, Crash, Ride
 }
 
 @derive(Copy)
@@ -559,7 +559,7 @@ priv struct DrumHit {
     flt2: audio.CytomicSvf = audio.CytomicSvf {}
 }
 
-pub const SYNTH_DRUM_VOICES: u64 = 14
+pub const SYNTH_DRUM_VOICES: u64 = 18
 priv const INV_SR: f32 = 1.0 / audio.SR_F32
 priv const INV_240: f32 = 1.0 / 240.0
 priv const METALLIC_DT: [f32; 6] = [
@@ -718,6 +718,16 @@ pub fn SynthDrums.trigger(mut d: SynthDrums, kind: DrumKind, vel: f32, pan: f32,
             h.rev_send = 0.42
             h.max_frames = 78000u32
         }
+        .Ride => {
+            // Short stick contact over a pair of inharmonic bell modes.
+            h.freq = 2510.0 * p_sc
+            h.amp_decay = audio.fast_exp(-1.0 / (0.138 * audio.SR_F32))
+            h.snap_decay = audio.fast_exp(-1.0 / (0.012 * audio.SR_F32))
+            h.flt_l = audio.CytomicSvf.new(5200.0 + 1400.0 * br, 0.92)
+            h.flt2 = audio.CytomicSvf.new(8150.0, 1.18)
+            h.rev_send = 0.24
+            h.max_frames = 31200u32
+        }
     }
     d.used = std.num.max(d.used, slot + 1)
     d.voices[slot] = h
@@ -817,8 +827,9 @@ pub fn SynthDrums.step(mut d: SynthDrums) -> (f32, f32, f32, f32) {
                 let wl = v.flt_l.step(audio.SvfMode.BandPass, nl) * v.snap_env * 0.52
                 let wr = v.flt_r.step(audio.SvfMode.BandPass, nr) * v.snap_env * 0.52
                 v.snap_env = audio.denorm_guard(v.snap_env * v.snap_decay)
-                sl = (body + wl) * 0.55
-                sr = (body + wr) * 0.55
+                let att = std.num.min(1.0f32, v.age.to_f32() / 18.0)
+                sl = (body + wl) * 0.55 * att
+                sr = (body + wr) * 0.55 * att
             }
             .Clap => {
                 // 4 staggered micro-bursts (~11 ms apart) + stereo bandpass tail
@@ -872,6 +883,21 @@ pub fn SynthDrums.step(mut d: SynthDrums) -> (f32, f32, f32, f32) {
                 v.amp_env = audio.denorm_guard(v.amp_env * v.amp_decay)
                 sl = (fl * 0.74 + sh) * e
                 sr = (fr * 0.74 - sh * 0.85) * e
+            }
+            .Ride => {
+                v.phase = audio.wrap01(v.phase + v.freq * INV_SR)
+                v.phase2 = audio.wrap01(v.phase2 + 1.483 * v.freq * INV_SR)
+                let stick = audio.rng_bipolar(mut v.rng_l) * (0.16 + v.snap_env * 0.52)
+                let ring = audio.fast_sin01(v.phase) + 0.53 * audio.fast_sin01(v.phase2)
+                let air = v.flt_l.step(.HighPass, metallic_cluster(mut v.ph_m, 1.26) + stick)
+                let wash = v.flt2.step(.BandPass, air)
+                let att = std.num.min(1.0f32, v.age.to_f32() / 36.0)
+                let bell = ring * (0.066 + 0.085 * v.snap_env)
+                let level = att * v.amp_env
+                sl = (bell + air * 0.21 + wash * 0.20) * level
+                sr = (bell + air * 0.21 + wash * 0.32) * level
+                v.snap_env = audio.denorm_guard(v.snap_env * v.snap_decay)
+                v.amp_env = audio.denorm_guard(v.amp_env * v.amp_decay)
             }
         }
         let rem = v.max_frames - v.age
@@ -1076,19 +1102,26 @@ pub fn Cinema.strike(mut c: Cinema, cue: Cue, pan: f32, seed: u64) {
         .Bomb => {
             c.drum.trigger(37.0, 0.97, 590.0, 1.0, 0.62, 0.38, seed, audio.SubPhaseLock {})
             // Leave room for the longer boss horn when the bomb also kills it.
-            if !c.horn.active { c.horn.trigger(55.0, 0.16, 21500, 185.0, 0.68, 0.0, 0.42) }
+            if !c.horn.active {
+                c.horn.set_character(0.55, 0.38, 0.14)
+                c.horn.trigger(55.0, 0.16, 21500, 185.0, 0.68, 0.0, 0.42)
+            }
             delay = 148
             ring = 554.37
         }
         .Breakup => {
             c.drum.trigger(49.0, 0.82, 420.0, 0.95, 0.76, 0.41, seed, audio.SubPhaseLock {})
+            c.horn.set_character(0.40, 0.72, 0.25)
             c.horn.trigger(41.20, 0.24, 49800, 665.0, 0.86, 6.0, 0.5)
             delay = 990
             ring = 246.94
         }
         .Warning => {
             // Guard against hard-chopping an active horn/riser during repeated boss alarm klaxons.
-            if !c.horn.active { c.horn.trigger(41.20, 0.16, 50300, 930.0, 0.62, 1.0, 0.4) }
+            if !c.horn.active {
+                c.horn.set_character(0.35, 0.30, 0.18)
+                c.horn.trigger(41.20, 0.16, 50300, 930.0, 0.62, 1.0, 0.4)
+            }
             if !c.rise.active { c.rise.trigger(51840, 0.13, 0.45, seed) }
             delay = 710
             ring = 311.13
@@ -1201,8 +1234,58 @@ pub struct SfxVoice {
 
 pub const SFX_VOICES_MAX: u64 = 40
 
+// Each accent owns its operators and decimator. Keep the wingtip separate so
+// grazing through the ignition chord can't steal either part of the sound.
+pub struct FmAccent {
+    voice: audio.FmVoice = audio.FmVoice.new()
+    last_l: f32 = 0.0, last_r: f32 = 0.0
+    tail_l: f32 = 0.0, tail_r: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn FmAccent.trigger(mut a: FmAccent, f: f32, gain: f32, pan: f32, bloom: bool) {
+    // Continue the previous sample while the fresh operators attack. The
+    // saved sample includes the tail, even on consecutive one-frame steals.
+    a.tail_l = a.last_l
+    a.tail_r = a.last_r
+    let body = audio.FmOpEnv { attack_ms: if bloom { 48.0 } else { 0.85 },
+        decay_ms: if bloom { 420.0 } else { 96.0 } }
+    let tine = audio.FmOpEnv { attack_ms: if bloom { 16.0 } else { 0.4 },
+        decay_ms: if bloom { 185.0 } else { 25.0 } }
+    // Two stereo carriers. The zip resolves up a fifth, the slower swell
+    // opens from a semitone below into a slightly beating unison.
+    a.voice.trigger_custom(audio.FmPatch {
+        algo: .TwoTwo
+        ratios: if bloom { [1.0, 2.0, 1.004, 3.012] } else { [1.0, 2.0, 1.5, 4.5] }
+        levels: [0.85, 0.23, 0.69, 0.16]
+        feedback: 0.06
+        envs: [body, tine, body, tine]
+    }, if bloom { f * 0.9438743 } else { f }, gain, pan)
+    if bloom { a.voice.set_glide(1.0, 48.0) } else { a.voice.set_glide(7.0, 34.0) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn FmAccent.step(mut a: FmAccent) -> (f32, f32) {
+    let (l, r) = a.voice.step()
+    a.tail_l = audio.denorm_guard(a.tail_l * 0.976)
+    a.tail_r = audio.denorm_guard(a.tail_r * 0.976)
+    a.last_l = l + a.tail_l
+    a.last_r = r + a.tail_r
+    (a.last_l, a.last_r)
+}
+
 pub struct SfxSynth {
     cinema: Cinema = Cinema {}
+    zip: FmAccent = FmAccent {}
+    bloom: FmAccent = FmAccent {}
+    modal: audio.ModalVoice = audio.ModalVoice.new()
+    modal_left: u32 = 0u32
+    modal_last_l: f32 = 0.0, modal_last_r: f32 = 0.0
+    riser: audio.TensionRiser = audio.TensionRiser.new()
+    riser_left: u32 = 0u32
+    riser_quantum: u32 = 0u32
+    riser_pan_l: f32 = 0.70710677, riser_pan_r: f32 = 0.70710677
+    riser_last_l: f32 = 0.0, riser_last_r: f32 = 0.0
     used: u64 = 0
     steal_l: f32 = 0.0, steal_r: f32 = 0.0
     voices: Vec<SfxVoice>
@@ -1216,7 +1299,39 @@ pub fn SfxSynth.new() -> SfxSynth {
 @inline
 @budget(max_heap_allocs: 0)
 pub fn SfxSynth.is_active(s: SfxSynth) -> bool {
-    s.used > 0 || s.cinema.active || s.steal_l != 0.0 || s.steal_r != 0.0
+    s.used > 0 || s.cinema.active || s.zip.voice.is_active() || s.bloom.voice.is_active()
+        || s.modal_left > 0u32 || s.riser_left > 0u32 || s.steal_l != 0.0 || s.steal_r != 0.0
+}
+
+/// Physical 16-mode metallic hull/armor clang (`audio.ModalVoice`, zero-alloc, click-free re-trigger).
+@budget(max_heap_allocs: 0)
+pub fn SfxSynth.strike_metal(mut s: SfxSynth, freq_hz: f32, vel: f32, pan: f32, tight: f32, bright: f32, seed: u64) {
+    if s.modal_left > 0u32 {
+        s.steal_l += s.modal_last_l
+        s.steal_r += s.modal_last_r
+    }
+    s.modal.trigger(audio.ModalMaterial.Metal, freq_hz, vel, pan, tight, bright, seed)
+    s.modal_left = 24000u32
+    s.modal_last_l = 0.0
+    s.modal_last_r = 0.0
+}
+
+/// Rising ~0.8s (48-tick) boss tension charge swell (`audio.TensionRiser`, zero-alloc, click-free re-trigger).
+@budget(max_heap_allocs: 0)
+pub fn SfxSynth.trigger_charge(mut s: SfxSynth, pan: f32, seed: u64) {
+    if s.riser_left > 0u32 {
+        s.steal_l += s.riser_last_l
+        s.steal_r += s.riser_last_r
+    }
+    let (pl, pr) = audio.equal_power_pan(audio.clamp_f32(pan, -0.82, 0.82))
+    s.riser.trigger(38400, 0.28, 0.80, seed)
+    s.riser.update_quantum()
+    s.riser_left = 38400u32
+    s.riser_quantum = 64u32
+    s.riser_pan_l = pl
+    s.riser_pan_r = pr
+    s.riser_last_l = 0.0
+    s.riser_last_r = 0.0
 }
 
 @budget(max_heap_allocs: 0)
@@ -1302,6 +1417,63 @@ pub fn SfxSynth.chime(mut s: SfxSynth, f: f32, gain: f32, pan: f32, ms: f32, del
 @budget(max_heap_allocs: 0)
 pub fn SfxSynth.step(mut s: SfxSynth) -> (f32, f32, f32, f32) {
     let (dl, dr, sl, sr) = s.cinema.step()
+    if s.zip.voice.is_active() {
+        let (l, r) = s.zip.step()
+        dl += l
+        dr += r
+        sl += l * 0.22
+        sr += r * 0.22
+    }
+    if s.bloom.voice.is_active() {
+        let (l, r) = s.bloom.step()
+        dl += l
+        dr += r
+        sl += l * 0.46
+        sr += r * 0.46
+    }
+    if s.modal_left > 0u32 {
+        let (ml, mr) = s.modal.step(false)
+        let ol = ml * 0.26
+        let or_s = mr * 0.26
+        s.modal_last_l = ol
+        s.modal_last_r = or_s
+        dl += ol
+        dr += or_s
+        sl += ol * 0.35
+        sr += or_s * 0.35
+        s.modal_left -= 1u32
+        if s.modal_left == 0u32 {
+            s.steal_l += ol
+            s.steal_r += or_s
+            s.modal_last_l = 0.0
+            s.modal_last_r = 0.0
+        }
+    }
+    if s.riser_left > 0u32 {
+        if s.riser_quantum == 0u32 {
+            s.riser.update_quantum()
+            s.riser_quantum = 64u32
+        }
+        s.riser_quantum -= 1u32
+        let (rl, rr) = s.riser.step()
+        let tail = if s.riser_left < 384u32 { s.riser_left.to_f32() * (1.0 / 384.0) } else { 1.0 }
+        let ol = rl * s.riser_pan_l * tail
+        let or_s = rr * s.riser_pan_r * tail
+        s.riser_last_l = ol
+        s.riser_last_r = or_s
+        dl += ol
+        dr += or_s
+        sl += ol * 0.36
+        sr += or_s * 0.36
+        s.riser_left -= 1u32
+        if s.riser_left == 0u32 {
+            let _ = s.riser.step()
+            s.steal_l += ol
+            s.steal_r += or_s
+            s.riser_last_l = 0.0
+            s.riser_last_r = 0.0
+        }
+    }
     // Continue a stolen voice from its last sample with a short decay.
     s.steal_l = audio.denorm_guard(s.steal_l * 0.976)
     s.steal_r = audio.denorm_guard(s.steal_r * 0.976)

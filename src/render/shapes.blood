@@ -83,17 +83,17 @@ priv fn Rib.at(r: Rib, side: u64, sides: u64, middle: V3) -> V3 {
 
 /// A hull stretched over ribs, `sides` faces around.
 pub fn Model.hull(mut m: Model, middle: V3, ribs: [Rib], sides: u64, skin: Skin) {
-    for i in 1..ribs.len {
+    for i in 1..ribs.len() {
         let (p, q) = (ribs[i - 1], ribs[i])
         let inside = v3(middle.x, middle.y + (p.y + q.y) * 0.5, middle.z)
         for s in 0..sides {
             m.quad(p.at(s, sides, middle), p.at(s + 1, sides, middle), q.at(s + 1, sides, middle), q.at(s, sides, middle), inside, skin)
         }
     }
-    for end in [ribs[0], ribs[ribs.len - 1]] {
+    for end in [ribs[0], ribs[ribs.len() - 1]] {
         if end.wide < 0.05 { continue }
         let hub = v3(middle.x, middle.y + end.y, middle.z)
-        let inside = v3(middle.x, middle.y + (ribs[0].y + ribs[ribs.len - 1].y) * 0.5, middle.z)
+        let inside = v3(middle.x, middle.y + (ribs[0].y + ribs[ribs.len() - 1].y) * 0.5, middle.z)
         for s in 0..sides { m.face(hub, end.at(s, sides, middle), end.at(s + 1, sides, middle), inside, skin) }
     }
 }
@@ -131,9 +131,9 @@ pub fn Model.block(mut m: Model, middle: V3, half: V3, skin: Skin) {
 
 /// A shape spun around an upright axis: `(radius, height)` from the top down.
 pub fn Model.spun(mut m: Model, middle: V3, rings: [(f32, f32)], sides: u64, skin: Skin) {
-    let low = rings[rings.len - 1].1
+    let low = rings[rings.len() - 1].1
     let inside = middle.plus(v3(0.0, 0.0, (rings[0].1 + low) * 0.5))
-    for i in 1..rings.len {
+    for i in 1..rings.len() {
         for s in 0..sides {
             let (s0, c0) = std.f32.sin_cos(s.to_f32() * 6.2831855 / sides.to_f32())
             let (s1, c1) = std.f32.sin_cos((s + 1).to_f32() * 6.2831855 / sides.to_f32())
