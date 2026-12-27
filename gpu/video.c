@@ -5,28 +5,28 @@
 
 // Shader sources travel in the executable. No working directory or asset path.
 static const char sky_source[] = {
-#embed "sky.frag"
+#embed "shaders/sky.frag"
     , 0};
 static const char mesh_vert[] = {
-#embed "mesh.vert"
+#embed "shaders/mesh.vert"
     , 0};
 static const char mesh_frag[] = {
-#embed "mesh.frag"
+#embed "shaders/mesh.frag"
     , 0};
 static const char fx_vert[] = {
-#embed "fx.vert"
+#embed "shaders/fx.vert"
     , 0};
 static const char fx_frag[] = {
-#embed "fx.frag"
+#embed "shaders/fx.frag"
     , 0};
 static const char cells_comp[] = {
-#embed "cells.comp"
+#embed "shaders/cells.comp"
     , 0};
 static const char blur_comp[] = {
-#embed "blur.comp"
+#embed "shaders/blur.comp"
     , 0};
 static const char finish_source[] = {
-#embed "finish.frag"
+#embed "shaders/finish.frag"
     , 0};
 static const char quad[] = "#version 450 core\n"
                            "out vec2 uv; void main(){ uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);"
