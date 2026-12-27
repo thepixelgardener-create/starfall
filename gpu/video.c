@@ -514,9 +514,10 @@ static bool fit(const FrameData *s) {
     }
     float scale = fminf(1.f, fminf(cap_w / w, cap_h / h));
     int x = SDL_max(8, (int)lroundf(w * scale)), y = SDL_max(8, (int)lroundf(h * scale));
-    // Keep bloom crisp and bounded even at native 4K.
-    int target_bw = SDL_clamp(x / (screen.style == 2 ? 3 : 4), 1, 960);
-    int target_bh = SDL_clamp(y / (screen.style == 2 ? 3 : 4), 1, 540);
+    // Keep bloom crisp and bounded even at native 4K. A texel of it is never more than the four
+    // pixels across that the first pass can see.
+    int target_bw = SDL_clamp(x / (screen.style == 2 ? 3 : 4), 1, 640);
+    int target_bh = SDL_clamp(y / (screen.style == 2 ? 3 : 4), 1, 360);
     if (x != sw || y != sh || target_bw != bw || target_bh != bh) {
         sw = x;
         sh = y;
@@ -662,20 +663,42 @@ static void models(const Instance *objects, size_t count, const Particle *fx, si
     glDisable(GL_DEPTH_TEST);
 }
 
+// A Gaussian of 17 texels in 9 bilinear taps: the middle, then four pairs either side of it.
+static void gaussian(float sigma) {
+    float at[9], sum = 1.f;
+    for (int i = 0; i < 9; i++) {
+        at[i] = expf(-(float)(i * i) / (2.f * sigma * sigma));
+        sum += i ? 2.f * at[i] : 0.f;
+    }
+    float reach[4], weight[4];
+    for (int i = 0; i < 4; i++) {
+        float near = at[2 * i + 1], far = at[2 * i + 2], both = near + far;
+        reach[i] = 2 * i + 1 + (both > 0.f ? far / both : 0.f);
+        weight[i] = both / sum;
+    }
+    glUniform1f(3, 1.f / sum);
+    glUniform4fv(4, 1, reach);
+    glUniform4fv(5, 1, weight);
+}
+
 static void finish(const FrameData *s) {
-    // Pass 1 & 2: separable HDR bloom via OpenGL 4.5 compute shader (resolution-independent physical radius).
+    // Pass 1 to 3: HDR bloom, as wide on screen at every resolution (picture -> halo -> glow -> halo).
     glUseProgram(prog[BLUR]);
     glUniform2i(2, bw, bh);
-    for (int j = 0; j < 2; j++) {
-        glBindTextureUnit(0, tex[j ? GLOW : IMAGE]);
-        glBindImageTexture(0, tex[j ? HALO : GLOW], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R11F_G11F_B10F);
-        glUniform2f(0, j ? 0.f : 1.f / 384.f, j ? 1.f / 216.f : 0.f);
+    for (int j = 0; j < 3; j++) {
+        static const int from[3] = {IMAGE, HALO, GLOW}, to[3] = {HALO, GLOW, HALO};
+        glBindTextureUnit(0, tex[from[j]]);
+        glBindImageTexture(0, tex[to[j]], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R11F_G11F_B10F);
         glUniform1i(1, !j);
+        glUniform2f(0, j == 1 ? 1.f / bw : 0.f, j == 2 ? 1.f / bh : 0.f);
+        if (j)
+            gaussian(j == 1 ? bw / 210.f : bh / 118.f);
         glDispatchCompute((GLuint)((bw + 15) / 16), (GLuint)((bh + 7) / 8), 1);
-        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+        // The last pass writes what the second has read, so it has to wait for more than the writes.
+        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
     }
 
-    // Pass 3: screen-space ASCII glyph matching via OpenGL 4.5 compute shader.
+    // Pass 4: screen-space ASCII glyph matching via OpenGL 4.5 compute shader.
     if (screen.style != 1 && screen.style != 2) {
         glUseProgram(prog[CELLS]);
         glBindTextureUnit(0, tex[IMAGE]);
@@ -686,7 +709,7 @@ static void finish(const FrameData *s) {
         glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
     }
 
-    // Pass 4: final composite to default framebuffer at native pixel resolution.
+    // Pass 5: final composite to default framebuffer at native pixel resolution.
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, screen.w, screen.h);
     glUseProgram(prog[FINISH]);
@@ -700,7 +723,7 @@ static void finish(const FrameData *s) {
     else
         glUniform4f(1, screen.left / screen.w, screen.top / screen.h,
                     (screen.left + screen.wide) / screen.w, (screen.top + screen.tall) / screen.h);
-    glUniform4f(2, (float)screen.style, s->flash, s->phase >= 2 ? .4f : 1.f, s->damage);
+    glUniform4f(2, (float)screen.style, s->flash, 1.f - .6f * SDL_clamp(s->panel, 0.f, 1.f), s->damage);
     float alarm_pulse = (s->phase == 1 && s->boss == 2) ? (.5f + .5f * sinf(s->time * 11.5f)) : 0.f;
     float low_hull = (s->phase == 1 && s->lives == 1) ? (.5f + .5f * sinf(s->time * 7.5f)) : 0.f;
     glUniform2f(3, alarm_pulse, low_hull);
@@ -734,11 +757,12 @@ static void ring_mark(void) {
 
 int sf_frame(const FrameData *s, const Instance *objects, size_t n, const Particle *fx, size_t count,
              size_t behind, const Marker *marks, size_t total, const uint8_t *name, size_t n1,
-             const uint8_t *wave, size_t n2, const uint8_t *text, size_t n3) {
+             const uint8_t *wave, size_t n2, const uint8_t *text, size_t n3, const uint8_t *news, size_t n4) {
     if (!bake_meshes() || !fit(s) || behind > count)
         return 0;
 
-    screen.phase = s->phase;
+    // A demo takes the same buttons as the title behind it.
+    screen.phase = s->demo ? 0 : s->phase;
     ring_wait();
     pad_update_rumble(s);
 
@@ -784,11 +808,12 @@ int sf_frame(const FrameData *s, const Instance *objects, size_t n, const Partic
 
     finish(s);
 
-    char a[64], b[64], c[64];
+    char a[64], b[64], c[64], d[64];
     label(a, name, n1);
     label(b, wave, n2);
     label(c, text, n3);
-    draw_hud(ring_slot, s, a, b, c, objects, n, marks, total);
+    label(d, news, n4);
+    draw_hud(ring_slot, s, a, b, c, d, objects, n, marks, total);
 
     ring_mark();
     present();

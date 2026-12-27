@@ -353,6 +353,7 @@ test "bombs from the keys go through the recording" {
         let r = Rig.new(80, 30)
         let _ = r.press(' ')
         for _ in 0..10 { r.game.tick() }
+        r.game.world.foe_shots.push(Shot { x: CELL, y: CELL, dx: 0, dy: 0 })
         let bombs = r.game.world.bombs
         let _ = r.press(' ')
         let tape = r.game.replay()
@@ -368,7 +369,9 @@ test "stage upgrade hangar handles keys, repeat, arrows, pause, mute, mouse, and
         r.game.world.boss_called = true
         r.game.world.foes.push(Foe { kind: .Boss, x: 30 * CELL, y: 2 * CELL, dx: 0, dy: 0, home: 30 * CELL, hp: 5, full: 5 })
         assert r.game.bomb()
-        assert r.game.world.upgrade_pending && r.game.world.warp == 150
+        // The boss blows up first, and the hangar opens on the way to the next sector.
+        for _ in 0..VICTORY_STEPS { assert !r.game.world.upgrade_pending; r.game.tick() }
+        assert r.game.world.upgrade_pending && r.game.world.warp == 150 && !r.game.upgrading
         r.game.tick()
         assert r.game.upgrading && r.game.upgrade_pick == 0
 
@@ -423,5 +426,216 @@ test "difficulty cycles on title and game over and persists across retries" {
         assert r.game.difficulty == 0
         let _ = r.press(' ')
         assert r.game.phase == .Playing && r.game.world.difficulty == 0 && r.game.world.lives == MAX_LIVES && r.game.world.bombs == 3
+    }
+}
+
+/// Beats a boss that is all but dead and waits for the hangar to open.
+priv fn Rig.open_hangar(mut r: Rig) {
+    r.game.world.boss_called = true
+    r.game.world.foes.push(Foe { kind: .Boss, x: 30 * CELL, y: 2 * CELL, dx: 0, dy: 0, home: 30 * CELL, hp: 5, full: 5 })
+    let _ = r.game.bomb()
+    while !r.game.upgrading { r.game.tick() }
+}
+
+test "the hangar takes no choice at first, so the last bomb of a fight installs nothing" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(96, 34)
+        let _ = r.press(' ')
+        r.open_hangar()
+        // Long enough for a finger that was already on its way.
+        assert HANGAR_LOCK >= STEPS_PER_SECOND / 4
+        let bombs = r.game.world.bombs
+        let keys: [u32; 4] = [' ', terminal.KEY_ENTER, '1', '3']
+        for _ in 1..HANGAR_LOCK {
+            for key in keys { let _ = r.press(key) }
+            let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 50, row: 10, mods: 0 })
+            r.game.tick()
+        }
+        assert r.game.upgrading && !r.game.hangar_ready() && r.game.world.bombs == bombs
+        assert r.game.world.upg_fire + r.game.world.upg_hull + r.game.world.upg_engine == 0
+        r.game.tick()
+        assert r.game.hangar_ready()
+        let _ = r.press('3')
+        assert !r.game.upgrading && r.game.world.upg_engine == 1 && r.game.world.bombs == bombs + 2
+    }
+}
+
+test "a key held through the hangar still steers after it, and one let go there doesn't" {
+    provide { std.tasks.PoolTasks } {
+        for let_go in [false, true] {
+            let r = Rig.new(96, 34)
+            r.game.has_releases = true
+            let _ = r.press(' ')
+            let _ = r.press(terminal.KEY_LEFT)
+            r.open_hangar()
+            if let_go { let _ = r.send(terminal.KEY_LEFT, terminal.KEY_RELEASE) }
+            for _ in 0..HANGAR_LOCK { r.game.tick() }
+            let _ = r.press('1')
+            assert !r.game.upgrading && r.game.steer().x == (if let_go { 0 } else { -1 })
+        }
+        // One that goes down in the hangar picks a card there, and steers if it is still down later.
+        let r = Rig.new(96, 34)
+        r.game.has_releases = true
+        let _ = r.press(' ')
+        r.open_hangar()
+        for _ in 0..HANGAR_LOCK { r.game.tick() }
+        let _ = r.press(terminal.KEY_RIGHT)
+        assert r.game.upgrade_pick == 1
+        let _ = r.press(' ')
+        assert r.game.world.upg_hull == 1 && r.game.steer().x == 1
+    }
+}
+
+test "a medal is announced the moment it is won, one at a time and only once" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(80, 30)
+        r.game.profile = Profile { medals: 1u64 << MEDAL_CHAIN }
+        let _ = r.press(' ')
+        r.game.tick()
+        assert r.game.toast_until == 0 && r.game.fresh == 0
+        // Two at once, and one that is in the profile already.
+        r.game.world.sweeps = 1
+        r.game.world.armors_broken = 1
+        r.game.world.max_combo = COMBO_FULL
+        r.game.world.sounds.clear()
+        r.game.tick()
+        let chimes: u64 = 0
+        for e in r.game.world.sounds { if e.cue == .Extra { chimes += 1 } }
+        assert chimes == 1 && r.game.toast == "Armor Breaker"
+        r.draw()
+        assert r.shows("MEDAL: Armor Breaker")
+        let names: Vec<str> = []
+        for _ in 0..900 {
+            r.game.world.safe = 9
+            r.game.tick()
+            if r.game.clock < r.game.toast_until && (names.is_empty() || names[names.len() - 1] != r.game.toast) { names.push(r.game.toast.clone()) }
+        }
+        assert names == ["Armor Breaker", "Full Wave Sweep"] && r.game.clock > r.game.toast_until
+        assert r.game.fresh == (1u64 << MEDAL_ARMOR | 1u64 << MEDAL_SWEEP)
+    }
+}
+
+test "the news of a medal waits behind a pause and the hangar" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(96, 34)
+        let _ = r.press(' ')
+        r.game.world.sweeps = 1
+        r.game.tick()
+        let left = r.game.toast_until - r.game.clock
+        assert left > 100
+        let _ = r.press('p')
+        for _ in 0..500 { r.game.tick() }
+        assert r.game.toast_until - r.game.clock == left
+        let _ = r.press('p')
+        r.game.world.upgrade_pending = true
+        r.game.tick()
+        for _ in 0..500 { r.game.tick() }
+        assert r.game.upgrading && r.game.toast_until - r.game.clock == left - 1
+        let _ = r.press('1')
+        for _ in 0..left { r.game.world.safe = 9; r.game.tick() }
+        assert r.game.clock > r.game.toast_until
+    }
+}
+
+test "a run counts once, however it ends" {
+    provide { std.tasks.PoolTasks } {
+        // Left for the title from a pause, and quit from there.
+        let r = Rig.new(80, 30)
+        let _ = r.press(' ')
+        for _ in 0..30 { r.game.tick() }
+        r.game.world.score = 700
+        let _ = r.press('p')
+        let _ = r.press('t')
+        assert r.game.phase == .Title && r.game.profile.total_runs == 1 && r.game.best == 700 && r.game.unsaved
+        r.game.finish_run()
+        assert r.game.profile.total_runs == 1 && r.game.profile.best_score == 700
+
+        // Quit in the middle.
+        let _ = r.press(' ')
+        for _ in 0..30 { r.game.tick() }
+        r.game.world.score = 900
+        assert r.press('q') == tui.Action.Quit
+        r.game.finish_run()
+        r.game.finish_run()
+        assert r.game.profile.total_runs == 2 && r.game.profile.best_score == 900
+
+        // Shot down. The screen says it is a new best, and the way back to the title is Escape.
+        let _ = r.press('t')
+        r.game.phase = .Title
+        let _ = r.press(' ')
+        r.game.tick()
+        assert !r.game.new_best
+        r.game.world.score = 1000
+        r.game.world.sweeps = 1
+        r.game.world.lives = 0
+        r.game.tick()
+        for _ in 0..200 { r.game.tick() }
+        r.draw()
+        assert r.game.phase == .Over && r.game.profile.total_runs == 3 && r.game.new_best
+        assert r.shows("a new best!") && r.shows("new medal: Full Wave Sweep") && r.shows("difficulty: NORMAL")
+        assert r.press(terminal.KEY_ESCAPE) == tui.Action.Redraw
+        assert r.game.phase == .Title && r.game.profile.total_runs == 3 && r.game.world.step == 0
+        assert r.press(terminal.KEY_ESCAPE) == tui.Action.Quit
+
+        // Nothing was played, so nothing counts.
+        let r = Rig.new(80, 30)
+        r.game.finish_run()
+        r.game.start_demo()
+        for _ in 0..300 { r.game.tick() }
+        r.game.finish_run()
+        assert r.game.profile == Profile {} && r.game.best == 0
+    }
+}
+
+test "a title left alone shows a demo, and any key takes it back" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(80, 30)
+        r.game.arena = .Some((76, 46))
+        for _ in 0..IDLE_STEPS - 1 { r.game.tick() }
+        assert !r.game.attract
+        // The mouse moving is a sign of life too.
+        let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_MOVE, button: 0, col: 20, row: 6, mods: 0 })
+        for _ in 0..IDLE_STEPS - 1 { r.game.tick() }
+        assert !r.game.attract
+        r.game.tick()
+        assert r.game.attract && r.game.phase == .Title && r.game.world.width == 76 && r.game.world.height == 46
+        r.draw()
+        assert r.shows("= DEMO =")
+        for _ in 0..100 { r.game.tick() }
+        assert r.game.world.step == 100 && r.game.world.width == 76
+        // Escape ends it, without quitting, and the title gets its own sky back.
+        assert r.press(terminal.KEY_ESCAPE) == tui.Action.Redraw
+        assert !r.game.attract && r.game.world.step == 0 && r.game.world.width == r.game.frame.width
+        let first = r.game.demos
+
+        // Left alone, it runs for its time and gives way to the title, and then the next one flies.
+        for _ in 0..IDLE_STEPS { r.game.tick() }
+        assert r.game.attract && r.game.demos == first + 1
+        let sector = r.game.world.sector
+        for _ in 0..DEMO_STEPS { r.game.world.safe = 9; r.game.tick() }
+        assert !r.game.attract
+        for _ in 0..IDLE_STEPS { r.game.tick() }
+        assert r.game.attract && r.game.world.sector != sector
+
+        // Space goes straight into a game of its own.
+        let _ = r.press(' ')
+        assert r.game.phase == .Playing && !r.game.attract && r.game.world.step == 0 && r.game.world.sector == 1
+        assert r.game.world.width == 76 && r.game.world.gun == 1
+        // And nobody's game turns into a demo.
+        for _ in 0..IDLE_STEPS * 2 { r.game.world.safe = 9; r.game.world.lives = 3; r.game.tick() }
+        assert !r.game.attract && r.game.phase == .Playing
+    }
+}
+
+test "a boss goes down in silence, but for the blast" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(96, 34)
+        let _ = r.press(' ')
+        r.game.world.boss_called = true
+        assert score_state(r.game).theme == .Boss
+        r.game.world.foes.push(Foe { kind: .Boss, x: 30 * CELL, y: 2 * CELL, dx: 0, dy: 0, home: 30 * CELL, hp: 5, full: 5 })
+        assert r.game.bomb() && score_state(r.game).theme == .End
+        while r.game.world.victory > 0 { r.game.tick() }
+        assert score_state(r.game).theme == .Flight
     }
 }

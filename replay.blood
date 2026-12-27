@@ -5,7 +5,7 @@
 /// change to the rules makes old replays play out differently: bump `VERSION` with it.
 namespace starfall
 
-priv const VERSION: str = "SFR2"
+priv const VERSION: str = "SFR3"
 /// A day of play, more than any run lasts.
 priv const MAX_STEPS: u64 = 24 * 3600 * STEPS_PER_SECOND
 /// The largest sky a replay may ask for.
@@ -309,7 +309,7 @@ priv fn wish(w: World) -> i64 {
     let near: i64 = std.i64.MAX
     let goal: Option<i64> = .None
     for d in w.drops {
-        let left = (w.ship_y - d.y) / (CELL / 8)
+        let left = (w.ship_y - d.y) / DROP_FALL
         let gap = (d.x - CELL - w.ship_x).abs()
         if left < -20 || left > 130 || gap / CELL > std.num.max(left, 0) + 20 || left >= near { continue }
         near = left

@@ -1,4 +1,4 @@
-/// The game around the world: title, pause and game over, and what the keys and mouse do.
+/// The game around the world: title, demo, pause, hangar and game over, and what the keys and mouse do.
 namespace starfall
 
 @derive(Copy, Eq)
@@ -7,6 +7,16 @@ pub enum Phase { Title, Playing, Paused, Over }
 /// How long a key press steers in a terminal that doesn't report key releases.
 priv const GLIDE_STEPS: u64 = 9
 priv const FOREVER: u64 = std.u64.MAX
+/// How long the title waits for the player before it shows a demo, and how long that runs.
+pub const IDLE_STEPS: u64 = 20 * STEPS_PER_SECOND
+pub const DEMO_STEPS: u64 = 45 * STEPS_PER_SECOND
+/// The sectors the demos show, in turn. Every other one begins just before the boss.
+priv const DEMO_SECTORS: [u64; 6] = [4, 1, 2, 3, 5, 6]
+/// How long the hangar has to be open before it takes a choice, so the last bomb of the fight,
+/// pressed a moment too late, doesn't pick one.
+pub const HANGAR_LOCK: u64 = 24
+/// How long the news of a medal stays on screen.
+priv const TOAST_STEPS: u64 = 200
 
 /// The step until which each direction is held.
 @derive(Copy)
@@ -16,6 +26,7 @@ pub struct Game {
     phase: Phase = .Title,
     sound: SoundMode = .All,
     sound_until: u64 = 0,
+    muted: bool = false,
     music_volume: i32 = 10, effects_volume: i32 = 10, mix_until: u64 = 0,
     world: World,
     best: u64 = 0,
@@ -38,11 +49,30 @@ pub struct Game {
     density: i32 = 0,
     /// Difficulty tier: 0 = Easy, 1 = Normal, 2 = Hard.
     difficulty: i32 = 1,
-    /// Between-stage ship upgrade hangar state.
+    /// Between-stage ship upgrade hangar state, and the `clock` when it opened.
     upgrading: bool = false,
     upgrade_pick: i32 = 0,
-    /// Flies a demo behind the title instead of just drifting.
+    opened: u64 = 0,
+    /// Flies a demo behind the title instead of just drifting, until `demo_ends` on the `clock`.
     attract: bool = false,
+    demo_ends: u64 = FOREVER,
+    demos: u64 = 0,
+    /// The `clock` when the player last did anything, and when the last run ended.
+    stirred: u64 = 0,
+    ended: u64 = 0,
+    /// The size runs and demos are flown in, when that isn't the size of the title's sky.
+    arena: Option<(i64, i64)> = .None,
+    /// Records, medals and settings, whether the run being played is in them yet, and whether they
+    /// changed since they were last saved.
+    profile: Profile = Profile {},
+    counted: bool = true,
+    unsaved: bool = false,
+    /// Medals this run won for the first time, one bit each, and whether it set a new best score.
+    fresh: u64 = 0,
+    new_best: bool = false,
+    /// The medal just won, shown until `toast_until`.
+    toast: str = "",
+    toast_until: u64 = 0,
     /// The run so far, for a replay.
     tape: Recorder = Recorder {},
 }
@@ -55,6 +85,8 @@ pub fn Game.new(width: i64, height: i64, seed: u64) -> Game {
 pub fn Game.fit(mut g: Game, frame: Frame) {
     let (width, height) = (frame.width, frame.height)
     g.frame = frame
+    // An arena keeps its size, however the window changes around it.
+    if g.arena is .Some(_) && (g.phase != .Title || g.attract) { return }
     if width == g.world.width && height == g.world.height { return }
     if g.phase == .Title { g.world = World.new(width, height, g.seed) } else {
         g.tape.resize(width, height)
@@ -63,16 +95,68 @@ pub fn Game.fit(mut g: Game, frame: Frame) {
 }
 
 priv fn Game.launch(mut g: Game) {
+    let (width, height) = g.arena ?? (g.world.width, g.world.height)
     g.seed += 1
-    g.world = World.new(g.world.width, g.world.height, g.seed)
+    g.world = World.new(width, height, g.seed)
     g.world.set_difficulty(g.difficulty)
-    g.held = Held {}
+    // Keys that are down already steer from the first step.
     g.mouse = .None
+    g.attract = false
     g.upgrading = false
     g.upgrade_pick = 0
+    g.counted = false
+    g.fresh = 0
+    g.new_best = false
+    g.toast_until = 0
     g.world.ship_cue(.Launch)
     g.tape = Recorder.new(g.world)
     g.phase = .Playing
+}
+
+/// Puts the run being played into the records, once: when it ends, or when the player leaves it.
+pub fn Game.finish_run(mut g: Game) {
+    if g.counted { return }
+    g.counted = true
+    g.fresh |= g.medals_since(g.profile.medals)
+    let _ = g.profile.record(g.world)
+    g.note_best()
+    g.unsaved = true
+}
+
+priv fn Game.note_best(mut g: Game) {
+    if g.world.score <= g.best { return }
+    g.best = g.world.score
+    g.new_best = true
+}
+
+/// Medals this run has earned that aren't among `had`.
+priv fn Game.medals_since(g: Game, had: u64) -> u64 {
+    let won = medals_won(g.world)
+    won ^ (won & had)
+}
+
+/// Tells of a medal the moment it is won, one at a time.
+priv fn Game.watch_medals(mut g: Game) {
+    if g.clock < g.toast_until { return }
+    let won = g.medals_since(g.profile.medals | g.fresh)
+    if won == 0 { return }
+    for i in 0..MEDAL_COUNT {
+        if won >> i & 1 == 0 { continue }
+        g.fresh |= 1u64 << i
+        g.toast = MEDAL_NAMES[i].clone()
+        g.toast_until = g.clock + TOAST_STEPS
+        g.world.ship_cue(.Extra)
+        return
+    }
+}
+
+/// Leaves a run, which counts all the same, for the title.
+pub fn Game.to_title(mut g: Game) {
+    g.finish_run()
+    g.phase = .Title
+    g.upgrading = false
+    g.mouse = .None
+    g.end_demo()
 }
 
 /// The run being played, or the last one, up to now.
@@ -107,14 +191,43 @@ priv fn Game.check_tape(mut g: Game) {
     if g.world.step == 0 && !g.tape.follows(g.world) { g.tape = Recorder.new(g.world) }
 }
 
-/// One step of the demo. It is silent, and starts over when its ship is lost.
+/// Lets the pilot show one of the sectors, in a ship that has been to the hangar.
+pub fn Game.start_demo(mut g: Game) {
+    let (width, height) = g.arena ?? (g.world.width, g.world.height)
+    let w = World.new(width, height, g.seed + (g.demos + 1) * 7919)
+    w.sector = DEMO_SECTORS[g.demos % DEMO_SECTORS.len()]
+    w.gun = 3
+    w.shield = MAX_SHIELD
+    w.upg_fire = 1
+    w.lay_out()
+    if g.demos % 2 == 1 { w.sector_step = SECTOR_STEPS - 150 }
+    w.say(sector_name(w.sector), 110)
+    g.world = move w
+    g.demos += 1
+    g.attract = true
+    g.demo_ends = g.clock + DEMO_STEPS
+}
+
+/// Back to the quiet title.
+priv fn Game.end_demo(mut g: Game) {
+    g.attract = false
+    g.demo_ends = FOREVER
+    g.stirred = g.clock
+    g.world = World.new(g.frame.width, g.frame.height, g.seed)
+}
+
+/// One step of the demo. It is silent, and ends when its time is up or its ship is lost.
 priv fn Game.fly_demo(mut g: Game) {
-    if g.world.is_over() && g.world.sparks.is_empty() {
-        g.world = World.new(g.world.width, g.world.height, g.world.seed + 1)
+    if g.clock >= g.demo_ends || (g.world.is_over() && g.world.sparks.is_empty()) {
+        g.end_demo()
+        return
     }
     g.world.advance(autopilot(g.world))
     g.world.sounds.clear()
 }
+
+/// Whether the hangar takes a choice yet.
+pub fn Game.hangar_ready(g: Game) -> bool { g.clock >= g.opened + HANGAR_LOCK }
 
 pub fn Game.steer(g: Game) -> Steer {
     let x: i64 = 0
@@ -134,37 +247,43 @@ pub fn Game.pause(mut g: Game) {
 /// Moves the game on by one frame.
 pub fn Game.tick(mut g: Game) {
     g.clock += 1
+    // The news of a medal waits while a menu lies over it.
+    if (g.upgrading || g.phase == .Paused) && g.clock <= g.toast_until { g.toast_until += 1 }
     match g.phase {
         .Playing => {
-            if !g.attract && g.world.upgrade_pending && !g.world.is_over() {
+            if g.upgrading { return }
+            if g.world.upgrade_pending && !g.world.is_over() {
+                // Keys stay held through the hangar: their releases are seen there too.
                 g.upgrading = true
-                g.held = Held {}
+                g.opened = g.clock
                 g.mouse = .None
                 g.world.lean = 0
-                return
-            }
-            if g.upgrading {
                 return
             }
             let steer = g.steer()
             g.check_tape()
             g.tape.step(steer)
             g.world.advance(steer)
+            g.watch_medals()
         }
         .Over => {
             // Shots still in the air can score, so the recording ends with the last of them.
             let steer = g.steer()
             if !g.world.shots.is_empty() { g.tape.step(steer) }
             g.world.advance(steer)
-            g.best = std.num.max(g.best, g.world.score)
+            g.note_best()
         }
-        .Title => if g.attract { g.fly_demo() } else { g.world.drift() }
+        .Title => if g.attract { g.fly_demo() } else {
+            g.world.drift()
+            if g.clock - g.stirred >= IDLE_STEPS { g.start_demo() }
+        }
         .Paused => {}
     }
     if g.phase == .Playing && g.world.is_over() {
         g.phase = .Over
+        g.ended = g.clock
         g.world.ship_cue(.Over)
-        g.best = std.num.max(g.best, g.world.score)
+        g.finish_run()
     }
 }
 
@@ -189,12 +308,13 @@ pub fn Game.on_event(mut g: Game, ev: terminal.Event) -> tui.Action {
             .None
         }
         terminal.Event.Mouse { kind, button, col, row, .. } => {
+            g.stirred = g.clock
             let cell = CELL.to_f32() / g.frame.zoom
             let mx = ((col.to_f32() + 0.5 - g.frame.left) * cell).to_i64()
             let my = ((row.to_f32() + 0.5 - g.frame.top) * cell).to_i64()
             if g.phase == .Playing && g.upgrading {
                 g.upgrade_pick = g.hangar_slot_for_x(mx)
-                if kind == terminal.MOUSE_PRESS && button == 0 {
+                if kind == terminal.MOUSE_PRESS && button == 0 && g.hangar_ready() {
                     g.choose_upgrade(g.upgrade_pick.to_u64())
                 }
                 return .Redraw
@@ -241,7 +361,15 @@ priv fn Game.on_steer_key(mut g: Game, code: u32, until: u64) -> bool {
 }
 
 priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
+    g.stirred = g.clock
+    if g.phase == .Title && g.attract && code != 'q' && code != ' ' && code != terminal.KEY_ENTER {
+        g.end_demo()
+        return .Redraw
+    }
+    let until: u64 = if g.has_releases { FOREVER } else { g.clock + 1 + GLIDE_STEPS }
     if g.phase == .Playing && g.upgrading {
+        // The same keys fly the ship once the hangar closes, if they are still down then.
+        let _ = g.on_steer_key(code, until)
         if is_repeat { return .None }
         if code == 'q' { return .Quit }
         if code == terminal.KEY_ESCAPE || code == 'p' {
@@ -255,7 +383,7 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
             return .Redraw
         }
         if code == '1' || code == '2' || code == '3' {
-            g.choose_upgrade((code - '1').to_u64())
+            if g.hangar_ready() { g.choose_upgrade((code - '1').to_u64()) }
             return .Redraw
         }
         if code == terminal.KEY_LEFT || code == 'a' || code == terminal.KEY_UP || code == 'w' {
@@ -267,12 +395,12 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
             return .Redraw
         }
         if code == ' ' || code == terminal.KEY_ENTER {
-            g.choose_upgrade(g.upgrade_pick.to_u64())
+            if g.hangar_ready() { g.choose_upgrade(g.upgrade_pick.to_u64()) }
             return .Redraw
         }
         return .None
     }
-    if g.on_steer_key(code, if g.has_releases { FOREVER } else { g.clock + 1 + GLIDE_STEPS }) {
+    if g.on_steer_key(code, until) {
         g.mouse = .None
         return .None
     }
@@ -301,11 +429,13 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
         g.classic = !g.classic
         g.picked = true
     }
+    if code == 't' && (g.phase == .Paused || g.phase == .Over) { g.to_title() }
     if code == terminal.KEY_ESCAPE || code == 'p' {
         match g.phase {
             .Playing => g.phase = .Paused
             .Paused => g.phase = .Playing
-            .Title | .Over => return if code == 'p' { .None } else { .Quit }
+            .Over => if code == terminal.KEY_ESCAPE { g.to_title() }
+            .Title => return if code == 'p' { .None } else { .Quit }
         }
     }
     if code == ' ' || code == terminal.KEY_ENTER {

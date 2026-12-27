@@ -141,7 +141,7 @@ test "a new wave is announced, unless a fresher message is showing" {
     w.sector_step = start_of(w, 3)
     w.say("GUN UP", 60)
     w.advance(Steer {})
-    assert w.notice == "GUN UP" && w.later == "WEAVERS"
+    assert w.notice == "GUN UP" && w.later.len() == 1 && w.later[0].text == "WEAVERS"
     for _ in 0..60 { w.advance(Steer {}) }
     assert w.notice == "WEAVERS"
 }
@@ -344,7 +344,8 @@ test "whole games through several sectors stay sane, in small and large skies" {
                 if w.step % 1200 == 0 { let _ = w.bomb() }
                 if w.step % 30 == 0 {
                     assert w.foes.len() <= 60 && w.queue.len() < 20 && w.foe_shots.len() < 300
-                    assert w.notice.len() <= 23 && w.later.len() <= 23
+                    assert w.notice.len() <= 23 && w.later.len() <= 2
+                    for n in w.later { assert n.text.len() <= 23 }
                     assert w.wave_at <= w.plan.len() && w.boss_phase <= 3
                     for f in w.foes {
                         let (width, _) = f.kind.size()
@@ -358,7 +359,7 @@ test "whole games through several sectors stay sane, in small and large skies" {
     assert furthest >= 5
 }
 
-test "a bomb killing the boss and its escorts pays once and leaves the warp clear" {
+test "a bomb killing the boss and its escorts pays once and leaves the sky clear" {
     let w = calm(116, 30, 43)
     w.boss_called = true
     w.foes.push(boss(10, 0))
@@ -366,8 +367,12 @@ test "a bomb killing the boss and its escorts pays once and leaves the warp clea
     w.foes[1].loot = true
     w.spawn(.Rock, 27, 8)
     assert w.bomb()
-    assert w.foes.is_empty() && w.sector == 2 && w.drops.len() >= 1
-    assert w.score == 1000 + 500 + 60 + 30
+    // No pebbles from the rock either: they would only be in the way.
+    assert w.foes.is_empty() && w.victory == VICTORY_STEPS && w.drops.len() >= 1
+    assert w.score == 1000 + 60 + 30
+    w.drops.clear()
+    for _ in 0..VICTORY_STEPS { w.advance(Steer {}); assert w.foes.is_empty() && w.queue.is_empty() }
+    assert w.sector == 2 && w.score == 1000 + 500 + 60 + 30
 }
 
 test "a squadron sweeps in one by one, lines up, fires together once and leaves" {

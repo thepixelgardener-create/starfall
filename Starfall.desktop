@@ -1,7 +1,7 @@
 [Desktop Entry]
 Version=1.0
 Name=Starfall
-Comment=Fly through three sectors in a GPU-powered ASCII space shooter
+Comment=Fly through six sectors in a GPU-powered ASCII space shooter
 Exec=/home/frueh/.local/bin/starfall
 Terminal=false
 Type=Application

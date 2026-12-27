@@ -20,7 +20,8 @@ pub fn score_state(g: Game) -> ScoreState {
     let theme: Theme = match g.phase {
         .Title => .Title
         .Over => .End
-        _ => if g.world.boss_called { .Boss } else { .Flight }
+        // A beaten boss takes the music down with it, which leaves room for the blast and the fanfare.
+        _ => if g.world.victory > 0 { .End } else if g.world.boss_called { .Boss } else { .Flight }
     }
     ScoreState { theme, sector: g.world.sector, build: std.num.min(2, g.world.sector_step / (SECTOR_STEPS / 3)),
         music_volume: g.music_volume, effects_volume: g.effects_volume, mode: g.sound, paused: g.phase == .Paused }

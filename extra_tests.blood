@@ -179,22 +179,22 @@ test "a replay costs little: nothing for steps where nothing changes" {
     let w = World.new(60, 24, 9)
     let r = Recorder.new(w)
     for _ in 0..5000 { r.step(Steer {}) }
-    assert r.replay.events.is_empty() && r.replay.encode() == "SFR2 9 60 24 5000\n\n"
+    assert r.replay.events.is_empty() && r.replay.encode() == "SFR3 9 60 24 5000\n\n"
     r.step(Steer { x: -1 })
     r.bomb()
     r.step(Steer { x: 1, target: .Some((1200, 600)) })
     r.step(Steer { target: .Some((1260, 540)) })
     r.step(Steer { target: .Some((1260, 540)) })
-    assert r.replay.encode() == "SFR2 9 60 24 5004\n5000k-1,0 1b m1200,600 1m60,-60\n"
+    assert r.replay.encode() == "SFR3 9 60 24 5004\n5000k-1,0 1b m1200,600 1m60,-60\n"
     assert Replay.decode(r.replay.encode()) == .Some(r.replay.clone())
 }
 
 test "text that isn't a safe replay is refused" {
-    for text in ["", "\n", "SFR2", "SFR1 1 60 24 10\n", "SFR9 1 60 24 10\n", "SFR2 1 60 24\n", "SFR2 x 60 24 10\n", "SFR2 1 10 24 10\n", "SFR2 1 60 5 10\n",
-        "SFR2 1 999999 24 10\n", "SFR2 1 60 24 99999999999\n", "SFR2 18446744073709551615 60 24 10\n", "SFR2 1 60 24 10\n5",
-        "SFR2 1 60 24 10\nz", "SFR2 1 60 24 10\n5é", "SFR2 1 60 24 10\nk5,0", "SFR2 1 60 24 10\nk1", "SFR2 1 60 24 10\nk1,1,1",
-        "SFR2 1 60 24 10\nb7", "SFR2 1 60 24 10\nr1,1", "SFR2 1 60 24 10\n8b 8b", "SFR2 1 60 24 10\nm9223372036854775807,0",
-        "SFR2 1 60 24 10\nm-9223372036854775808,0", "SFR2 1 60 24 10\n99999999999999999999b"] {
+    for text in ["", "\n", "SFR3", "SFR1 1 60 24 10\n", "SFR2 1 60 24 10\n", "SFR9 1 60 24 10\n", "SFR3 1 60 24\n", "SFR3 x 60 24 10\n", "SFR3 1 10 24 10\n", "SFR3 1 60 5 10\n",
+        "SFR3 1 999999 24 10\n", "SFR3 1 60 24 99999999999\n", "SFR3 18446744073709551615 60 24 10\n", "SFR3 1 60 24 10\n5",
+        "SFR3 1 60 24 10\nz", "SFR3 1 60 24 10\n5é", "SFR3 1 60 24 10\nk5,0", "SFR3 1 60 24 10\nk1", "SFR3 1 60 24 10\nk1,1,1",
+        "SFR3 1 60 24 10\nb7", "SFR3 1 60 24 10\nr1,1", "SFR3 1 60 24 10\n8b 8b", "SFR3 1 60 24 10\nm9223372036854775807,0",
+        "SFR3 1 60 24 10\nm-9223372036854775808,0", "SFR3 1 60 24 10\n99999999999999999999b"] {
         assert Replay.decode(text) is .None
     }
     // Every cut of a real one is either refused or safe to play.
@@ -234,7 +234,8 @@ test "a game whose world is swapped before its first step records the new one" {
     let g = Game.new(60, 24, 40)
     let _ = g.on_event(key_down(' '))
     g.world = World.new(100, 30, g.seed)
-    assert g.bomb()
+    // Refused over an empty sky, and refused again when it is played back.
+    assert !g.bomb()
     for _ in 0..500 { g.tick() }
     let r = g.replay()
     assert r.width == 100 && r.events.len() == 1 && same(g.world, r.play())
@@ -382,8 +383,8 @@ test "replays preserve difficulty and between-stage hangar upgrades deterministi
     assert same(w, played) && played.difficulty == 2 && played.upg_fire == 1 && played.upg_engine == 1
 
     // Invalid difficulty and upgrade tokens are rejected.
-    for bad in ["SFR2 1 60 24 10 d3\n", "SFR2 1 60 24 10 d-1\n", "SFR2 1 60 24 10 x\n",
-        "SFR2 1 60 24 10\nu\n", "SFR2 1 60 24 10\nu3\n", "SFR2 1 60 24 10\nu12\n"] {
+    for bad in ["SFR3 1 60 24 10 d3\n", "SFR3 1 60 24 10 d-1\n", "SFR3 1 60 24 10 x\n",
+        "SFR3 1 60 24 10\nu\n", "SFR3 1 60 24 10\nu3\n", "SFR3 1 60 24 10\nu12\n"] {
         assert Replay.decode(bad) is .None
     }
 }
@@ -400,4 +401,57 @@ test "profile persists difficulty and clamps invalid values" {
     let q = Profile {}
     g.sync_profile(mut q)
     assert q.difficulty == 0
+}
+
+test "there is always another medal to go for, until all are won" {
+    let p = Profile { medals: 0b111101 }
+    for turn in 0..4u64 { assert p.next_goal(turn) == "NEXT MEDAL: ${MEDAL_HINTS[MEDAL_ARMOR]}" }
+    let seen: Vec<str> = []
+    for turn in 0..MEDAL_COUNT {
+        let goal = (Profile {}).next_goal(turn)
+        assert !seen.contains(goal) && goal.len() < 50
+        seen.push(goal)
+    }
+    assert (Profile { medals: 63 }).next_goal(7) == "ALL 6 MEDALS WON"
+    assert medal_line(1u64 << MEDAL_CHAIN) == "new medal: 4x Chain"
+    assert medal_line(0b11) == "new medals: Untouchable Sector, Armor Breaker" && medal_line(0b111) == "3 new medals"
+}
+
+test "Iron Veil is won with its boss, not only in the sector after it" {
+    let w = World.new(60, 24, 1)
+    w.sector = 3
+    w.boss_called = true
+    assert medals_won(w) == 0
+    w.foes.push(Foe { kind: .Boss, x: 20 * CELL, y: 2 * CELL, dx: 0, dy: 0, home: 20 * CELL, hp: 5, full: 5 })
+    assert w.bomb() && w.victory > 0
+    assert medals_won(w) == 1u64 << MEDAL_VEIL
+}
+
+test "a game that was silenced from outside keeps the player's own sound setting" {
+    provide { std.sys.MemFs } {
+        let path = "/home/me/starfall/profile.txt"
+        let g = Game.new(60, 24, 3)
+        g.apply_profile(Profile { sound_mode: 1, medals: 4, total_runs: 9 })
+        g.mute()
+        assert g.sound == .Silent
+        g.music_volume = 3
+        g.unsaved = true
+        assert g.save(path) && !g.unsaved
+        let back = load_profile(path)
+        assert back.sound_mode == 1 && back.music_volume == 3 && back.medals == 4 && back.total_runs == 9
+        // One silenced with the M key stays silent.
+        let g = Game.new(60, 24, 3)
+        g.apply_profile(back)
+        g.sound = .Silent
+        assert g.save(path) && load_profile(path).sound_mode == 2
+        // Without a place for it there is nothing to fail.
+        assert g.save("") && !g.save("/home/me/starfall/profile.txt/deeper")
+    }
+}
+
+test "the game tells the same version as its package" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_regular_bounded("package.blood", 65_536)?.to_str()?
+        assert text.contains("version: \"$GAME_VERSION\"")
+    }
 }

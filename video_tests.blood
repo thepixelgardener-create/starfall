@@ -30,6 +30,9 @@ test "mouse steering is in world units, bombs and retries stay single events" {
     assert g.native(NativeInput { key: -2, x: 1200, y: 1800 })
     for _ in 0..40 { g.tick() }
     assert g.world.ship_x + 5 * CELL / 2 == 1200 && g.world.ship_y + 3 * CELL / 2 == 1800
+    // One with nothing to hit stays aboard.
+    assert g.world.has_targets() || (g.native(click) && g.world.bombs == 2)
+    g.world.foe_shots.push(Shot { x: CELL, y: CELL, dx: 0, dy: 0 })
     assert g.native(click) && g.world.bombs == 1
     g.world.lives = 0
     g.tick()
@@ -40,7 +43,7 @@ test "mouse steering is in world units, bombs and retries stay single events" {
 test "render command records match the C and shader inputs" {
     assert std.mem.size_of<Instance>() == 48
     assert std.mem.size_of<Particle>() == 48
-    assert std.mem.size_of<VideoFrame>() == 132
+    assert std.mem.size_of<VideoFrame>() == 164
     assert std.mem.size_of<Marker>() == 16
     assert std.mem.size_of<NativeInput>() == 16
 }
@@ -103,9 +106,95 @@ test "native hangar mouse selects cards without bombing, alarm tucks prow, and h
     g.world.upgrade_pending = true
     g.tick()
     assert g.upgrading
+    // The click that dropped the last bomb of the fight must not install anything.
+    assert g.native(NativeInput { key: -2, down: 1, x: (38 * CELL).to_i32(), y: (20 * CELL).to_i32() })
+    assert g.upgrading && g.world.upg_hull == 0
+    for _ in 0..HANGAR_LOCK { g.tick() }
     let bombs_before = g.world.bombs
     assert g.native(NativeInput { key: -2, down: 0, x: (70 * CELL).to_i32(), y: (20 * CELL).to_i32() })
     assert g.upgrade_pick == 2 && g.mouse is .None
     assert g.native(NativeInput { key: -2, down: 1, x: (38 * CELL).to_i32(), y: (20 * CELL).to_i32() })
     assert !g.upgrading && g.world.upg_hull == 1 && g.world.bombs == bombs_before
+}
+
+test "a frame between two steps shows everything where it was in between" {
+    let w = World.new(76, 46, 5)
+    w.warp = 9999
+    w.sector = 6
+    w.call_boss()
+    let kinds: [FoeKind; 9] = [FoeKind.Scout, .Weaver, .Dart, .Gunner, .Rock, .Pebble, .Striker, .Cruiser, .Turret]
+    for i in 0..kinds.len() { w.spawn(kinds[i], 2 + 7 * i.to_i64(), 12) }
+    w.foes[1].sweep(30 * CELL, 16 * CELL, 5 * CELL, 90, 10)
+    for step in 0..80u64 {
+        w.ship_x = 0
+        w.shots.clear()
+        w.safe = 99
+        w.drops = [Drop { kind: .Gun, x: 60 * CELL, y: 20 * CELL + step.to_i64() }]
+        w.foe_shots = [Shot { x: 60 * CELL, y: 20 * CELL, dx: 7, dy: 30 }]
+        w.sparks.clear()
+        w.blasts.clear()
+        w.parts[0].alive = true
+        let before = Flight {}
+        before.battle(w, 0.0, 1.0)
+        let ship = (w.ship_x, w.ship_y)
+        w.advance(Steer {})
+        w.shots.clear()
+        w.sparks.clear()
+        w.blasts.clear()
+        // One whole step back is the step before, and half a step lies in the middle.
+        let after = Flight {}
+        after.battle(w, 0.0, 1.0)
+        let back = Flight { old_x: ship.0, old_y: ship.1 }
+        back.battle(w, 1.0, 1.0)
+        let half = Flight { old_x: ship.0, old_y: ship.1 }
+        half.battle(w, 0.5, 1.0)
+        if w.foes.len() != 10 || w.foe_shots.len() != 1 || w.drops.len() != 1 { continue }
+        assert back.objects.len() == before.objects.len() && half.objects.len() == before.objects.len()
+        for i in 0..back.objects.len() {
+            let (a, b, h, c) = (before.objects[i], back.objects[i], half.objects[i], after.objects[i])
+            // The boss is drawn a little higher while it is above the edge.
+            if (a.mesh == 16.0 || a.mesh >= 9.0 && a.mesh <= 11.0 || a.mesh == 17.0 || a.mesh == 18.0) && w.foes[0].y <= CELL { continue }
+            assert a.mesh == b.mesh && (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01
+            assert (h.x * 2.0 - a.x - c.x).abs() < 0.02 && (h.y * 2.0 - a.y - c.y).abs() < 0.02
+        }
+    }
+}
+
+test "a menu opens over a few steps, and the one after a crash waits for the blast" {
+    let g = Game.new(116, 30, 91)
+    g.has_releases = true
+    let f = Flight {}
+    assert g.native(NativeInput { key: 32, down: 1 })
+    f.tick(mut g)
+    assert f.panel == 0.0
+    assert g.native(NativeInput { key: 27, down: 1 })
+    f.tick(mut g)
+    assert f.panel > 0.0 && f.panel < 1.0
+    for _ in 0..12 { f.tick(mut g) }
+    assert f.panel == 1.0
+    assert g.native(NativeInput { key: 27, down: 1 })
+    for _ in 0..12 { f.tick(mut g) }
+    assert f.panel == 0.0 && g.phase == .Playing
+    g.world.lives = 0
+    f.tick(mut g)
+    assert g.phase == .Over
+    for _ in 0..30 { f.tick(mut g); assert f.panel == 0.0 }
+    for _ in 0..40 { f.tick(mut g) }
+    assert f.panel == 1.0
+}
+
+test "a demo in the window ends with a click, a key or the pad, and only then a run begins" {
+    let g = Game.new(116, 30, 91)
+    g.has_releases = true
+    g.arena = .Some((76, 46))
+    g.start_demo()
+    let f = Flight {}
+    for _ in 0..200 { f.tick(mut g) }
+    assert g.attract && g.phase == .Title && f.panel == 0.0
+    assert g.native(NativeInput { key: 27, down: 1 }) && !g.attract && g.phase == .Title
+    g.start_demo()
+    // Another view or moving the mouse doesn't end it, a click starts a run.
+    assert g.native(NativeInput { key: -3 }) && g.native(NativeInput { key: -2, x: 100, y: 100 }) && g.attract
+    assert g.native(NativeInput { key: -2, down: 1, x: 100, y: 100 })
+    assert g.phase == .Playing && g.world.width == 76 && g.world.sector == 1 && g.world.bombs == 2
 }

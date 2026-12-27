@@ -5,7 +5,7 @@ priv fn heard(w: World, cue: Cue) -> bool {
     false
 }
 
-test "a salvo, the three pickups, a boss kill and a new sector emit positional cues" {
+test "a salvo, the three pickups, a boss kill and the fanfare after it emit positional cues" {
     let w = World.new(60, 24, 5)
     w.step = 8
     for kind in [DropKind.Gun, .Shield, .Bomb] {
@@ -17,8 +17,10 @@ test "a salvo, the three pickups, a boss kill and a new sector emit positional c
     w.spawn(.Boss, 1, 10)
     w.foes[0].hp = 19
     assert w.bomb() && heard(w, .BossHit) && heard(w, .Bomb)
-    assert w.bomb() && heard(w, .Breakup) && heard(w, .Sector)
-    assert w.sounds[1].pan < 0.0 && w.sounds.len() == 4
+    assert w.bomb() && heard(w, .Breakup) && !heard(w, .Sector)
+    assert w.sounds[1].pan < 0.0 && w.sounds.len() == 3
+    while w.victory > 0 { w.advance(Steer {}) }
+    assert heard(w, .Sector)
 }
 
 test "a fatal hit records both the ship loss and the game over cadence" {
@@ -322,7 +324,8 @@ test "independent music and effect volume controls clamp and silence either bus"
 
 priv const BAR_FRAMES: u64 = 16 * PULSE * 2
 
-priv fn check_loop(buf: audio.Buffer, bars: u64, effects_only: bool = false) needs { std.sys.Stdio } {
+/// Listens for faults. A `scene` goes somewhere, so its bars may differ more than those of a loop.
+priv fn check_loop(buf: audio.Buffer, bars: u64, effects_only: bool = false, scene: bool = false) needs { std.sys.Stdio } {
     let qa = audio.analyze_qa(buf, if effects_only { -18.0 } else { -14.0 }, 3.0, -2.0)
     let critic = audio.analyze_critic(buf, BAR_FRAMES)
     std.sys.Stdio.eprintln(qa.to_table())
@@ -332,11 +335,13 @@ priv fn check_loop(buf: audio.Buffer, bars: u64, effects_only: bool = false) nee
     assert qa.sub_side_db < qa.sub_db - 14.0
     assert critic.bars == bars
     let movement = critic.bar_env_corr ?? 1.0
-    if effects_only {
-        // Unmetered impacts can be unrelated across bars and have larger
-        // changes in sub energy. Their attacks must still survive the bus.
-        assert critic.sharp_transients >= 3
-        assert critic.sub_spread_db < 10.0 && movement.abs() < 0.65
+    // The attacks of unmetered impacts must survive the bus.
+    if effects_only { assert critic.sharp_transients >= 3 }
+    if scene {
+        // Impacts can be unrelated across bars and have larger changes in sub energy, and the music
+        // stops for the end of a boss. Without any music, the bar of that blast stands far above
+        // those with nothing but shots.
+        assert critic.sub_spread_db < (if effects_only { 16.0 } else { 10.0 }) && movement.abs() < 0.65
     } else {
         assert critic.sub_spread_db < 6.0
         assert movement > 0.2 && movement < 0.75
@@ -388,7 +393,10 @@ test "audio critic covers the full Boss loop and live wrap" {
     provide { std.sys.SystemStdio } { check_score_loop(ScoreState { theme: .Boss, build: 2 }) }
 }
 
+/// The end of a boss fight: a bomb kills it, the music makes room for the blast, the fanfare follows
+/// and the next sector begins.
 priv fn combat_burst(mode: SoundMode) -> audio.Buffer {
+    let kill: u64 = 230
     let m = Mixer.new()
     let buf = audio.Buffer.silent(audio.SR, 4 * BAR_FRAMES)
     let bytes = std.bytes.Bytes.with_capacity(3200)
@@ -399,7 +407,7 @@ priv fn combat_burst(mode: SoundMode) -> audio.Buffer {
         let n = std.num.min(800u64, buf.frames() - offset)
         events.clear()
         if tick == 0 { events.push(SoundEvent { cue: .Warning, pan: 0.0 }) }
-        if tick < 330 {
+        if tick < kill || tick > kill + VICTORY_STEPS + HANGAR_LOCK {
             if tick % 7 == 0 { events.push(SoundEvent { cue: .Gun, pan: -0.2 }) }
             if tick % 9 == 0 { events.push(SoundEvent { cue: .Enemy, pan: 0.55 }) }
             if tick % 17 == 1 { events.push(SoundEvent { cue: .Hit, pan: -0.3 }) }
@@ -412,12 +420,13 @@ priv fn combat_burst(mode: SoundMode) -> audio.Buffer {
         if tick == 173 { events.push(SoundEvent { cue: .ShieldUp, pan: -0.15 }) }
         if tick == 226 { events.push(SoundEvent { cue: .BombUp, pan: 0.15 }) }
         if tick == 269 { events.push(SoundEvent { cue: .Extra, pan: 0.25 }) }
-        if tick == 330 {
+        if tick == kill {
             events.push(SoundEvent { cue: .Breakup, pan: -0.6 })
-            events.push(SoundEvent { cue: .Sector, pan: 0.0 })
             events.push(SoundEvent { cue: .Bomb, pan: 0.45 })
         }
-        let state = if tick < 330 { ScoreState { theme: .Boss, build: 2, mode } }
+        if tick == kill + VICTORY_STEPS / 2 { events.push(SoundEvent { cue: .Sector, pan: 0.0 }) }
+        let state = if tick < kill { ScoreState { theme: .Boss, build: 2, mode } }
+            else if tick < kill + VICTORY_STEPS { ScoreState { theme: .End, mode } }
             else { ScoreState { theme: .Flight, sector: 2, mode } }
         m.render(state, events.view_of(), mut bytes, n)
         unpack_to_buf(bytes, mut buf, offset, n)
@@ -428,10 +437,10 @@ priv fn combat_burst(mode: SoundMode) -> audio.Buffer {
     buf
 }
 
-test "audio critic covers boss combat, a simultaneous bomb kill and sector arrival" {
+test "audio critic covers boss combat, a bomb kill, the fanfare and the next sector" {
     provide { std.sys.SystemStdio } {
-        check_loop(combat_burst(.All), 4)
-        check_loop(combat_burst(.Effects), 4, true)
+        check_loop(combat_burst(.All), 4, false, true)
+        check_loop(combat_burst(.Effects), 4, true, true)
     }
 }
 

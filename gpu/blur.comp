@@ -1,41 +1,36 @@
 #version 450 core
-// OpenGL 4.5 separable bloom compute pass with compile-time Gaussian weights.
+// Bloom in three passes: `first` keeps what is bright and shrinks it, then a Gaussian blurs it along
+// one axis and the other. Shrinking comes before the blur, so its taps lie one texel after another
+// and a thin laser spreads into one smooth glow instead of a comb of ghosts.
 layout(local_size_x = 16, local_size_y = 8) in;
 
 layout(binding = 0) uniform sampler2D source;
 layout(r11f_g11f_b10f, binding = 0) writeonly uniform image2D dst_img;
 
-layout(location = 0) uniform vec2 axis;
+layout(location = 0) uniform vec2 axis; // one texel along the blur
 layout(location = 1) uniform int first;
 layout(location = 2) uniform ivec2 dst_size;
+layout(location = 3) uniform float middle;  // weight of the texel itself
+layout(location = 4) uniform vec4 reach;    // where each pair of texels is tapped, in texels
+layout(location = 5) uniform vec4 weight;   // and what it counts for
 
-const float W0 = 0.22000000;
-const float W1 = 0.18935576;
-const float W2 = 0.12073858;
-const float W3 = 0.05703320;
-const float W4 = 0.01995790;
+vec3 bright(vec2 uv){ return max(texture(source, uv).rgb - 0.12, 0.0); }
+vec3 both(vec2 uv, vec2 off){ return texture(source, uv - off).rgb + texture(source, uv + off).rgb; }
 
 void main(){
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
     if (gid.x >= dst_size.x || gid.y >= dst_size.y)
         return;
     vec2 uv = (vec2(gid) + 0.5) / vec2(dst_size);
-    vec2 a2 = axis * 2.0;
-    vec2 a3 = axis * 3.0;
-    vec2 a4 = axis * 4.0;
     vec3 c;
     if (first != 0) {
-        c  = max(texture(source, uv).rgb - 0.12, 0.0) * W0;
-        c += (max(texture(source, uv - axis).rgb - 0.12, 0.0) + max(texture(source, uv + axis).rgb - 0.12, 0.0)) * W1;
-        c += (max(texture(source, uv - a2).rgb   - 0.12, 0.0) + max(texture(source, uv + a2).rgb   - 0.12, 0.0)) * W2;
-        c += (max(texture(source, uv - a3).rgb   - 0.12, 0.0) + max(texture(source, uv + a3).rgb   - 0.12, 0.0)) * W3;
-        c += (max(texture(source, uv - a4).rgb   - 0.12, 0.0) + max(texture(source, uv + a4).rgb   - 0.12, 0.0)) * W4;
+        // Four bilinear taps cover every pixel of the picture under this texel.
+        vec2 q = 0.25 / vec2(dst_size);
+        c = 0.25 * (bright(uv - q) + bright(uv + q) + bright(uv + vec2(q.x, -q.y)) + bright(uv + vec2(-q.x, q.y)));
     } else {
-        c  = texture(source, uv).rgb * W0;
-        c += (texture(source, uv - axis).rgb + texture(source, uv + axis).rgb) * W1;
-        c += (texture(source, uv - a2).rgb   + texture(source, uv + a2).rgb)   * W2;
-        c += (texture(source, uv - a3).rgb   + texture(source, uv + a3).rgb)   * W3;
-        c += (texture(source, uv - a4).rgb   + texture(source, uv + a4).rgb)   * W4;
+        c = texture(source, uv).rgb * middle
+          + both(uv, axis * reach.x) * weight.x + both(uv, axis * reach.y) * weight.y
+          + both(uv, axis * reach.z) * weight.z + both(uv, axis * reach.w) * weight.w;
     }
     imageStore(dst_img, gid, vec4(c, 1.0));
 }

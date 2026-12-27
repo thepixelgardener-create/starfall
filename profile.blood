@@ -53,6 +53,14 @@ pub fn Profile.earned(p: Profile) -> Vec<str> {
     names
 }
 
+/// Something to go for: how to win one of the medals that are still missing, another each `turn`.
+pub fn Profile.next_goal(p: Profile, turn: u64) -> str {
+    let missing: Vec<u64> = []
+    for i in 0..MEDAL_COUNT { if !p.has(i) { missing.push(i) } }
+    if missing.is_empty() { return "ALL $MEDAL_COUNT MEDALS WON" }
+    "NEXT MEDAL: ${MEDAL_HINTS[missing[turn % missing.len()]]}"
+}
+
 /// The nearest profile whose every value is in range.
 priv fn Profile.bounded(p: Profile) -> Profile {
     Profile {
@@ -103,6 +111,17 @@ pub fn Profile.decode(text: str) -> Profile {
     p.bounded()
 }
 
+/// The medals a run has earned so far, one bit each.
+pub fn medals_won(w: World) -> u64 {
+    let won: [bool; 6] = [
+        w.clean_sectors > 0, w.armors_broken > 0, w.sweeps > 0,
+        w.max_combo >= COMBO_FULL, w.sectors_cleared() >= 3, w.score >= ACE_SCORE,
+    ]
+    let bits: u64 = 0
+    for i in 0..MEDAL_COUNT { if won[i] { bits |= 1u64 << i } }
+    bits
+}
+
 /// Adds a finished run and returns the names of the medals it won for the first time. Call it once
 /// for each run, when it ends.
 pub fn Profile.record(mut p: Profile, w: World) -> Vec<str> {
@@ -112,13 +131,10 @@ pub fn Profile.record(mut p: Profile, w: World) -> Vec<str> {
     p.total_runs += 1
     p.bosses_beaten += w.bosses_beaten
     p = p.bounded()
-    let won: [bool; 6] = [
-        w.clean_sectors > 0, w.armors_broken > 0, w.sweeps > 0,
-        w.max_combo >= COMBO_FULL, w.sector > 3, w.score >= ACE_SCORE,
-    ]
+    let won = medals_won(w)
     let fresh: Vec<str> = []
     for i in 0..MEDAL_COUNT {
-        if won[i] && !p.has(i) {
+        if won >> i & 1 == 1 && !p.has(i) {
             p.medals |= 1u64 << i
             fresh.push(MEDAL_NAMES[i].clone())
         }
@@ -129,6 +145,7 @@ pub fn Profile.record(mut p: Profile, w: World) -> Vec<str> {
 /// Sets a game up the way the player left it.
 pub fn Game.apply_profile(mut g: Game, p: Profile) {
     let p = p.bounded()
+    g.profile = p
     g.best = std.num.max(g.best, p.best_score)
     g.music_volume = p.music_volume
     g.effects_volume = p.effects_volume
@@ -138,17 +155,32 @@ pub fn Game.apply_profile(mut g: Game, p: Profile) {
     g.difficulty = p.difficulty
 }
 
+/// Silences the game from outside. That is no wish of the player's, so it isn't kept.
+pub fn Game.mute(mut g: Game) {
+    g.sound = .Silent
+    g.muted = true
+}
+
 /// Copies the game's settings and best score into the profile. It doesn't count a run: that is
 /// `Profile.record`.
 pub fn Game.sync_profile(g: Game, mut p: Profile) {
     p.best_score = std.num.max(p.best_score, g.best)
     p.music_volume = g.music_volume
     p.effects_volume = g.effects_volume
-    p.sound_mode = match g.sound { .All => 0, .Effects => 1, .Silent => 2 }
+    if !g.muted { p.sound_mode = match g.sound { .All => 0, .Effects => 1, .Silent => 2 } }
     p.view_style = g.view_style
     p.density = g.density
     p.difficulty = g.difficulty
     p = p.bounded()
+}
+
+/// Writes the records and settings to `path`. Without one, they last only as long as the game.
+/// Returns `false` when they couldn't be kept.
+pub fn Game.save(mut g: Game, path: str) -> bool needs { std.sys.Fs } {
+    g.unsaved = false
+    let p = g.profile
+    g.sync_profile(mut p)
+    path.is_empty() || save_profile(path, p)
 }
 
 /// The profile at `path`, or a new one when there is none that can be read.

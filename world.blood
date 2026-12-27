@@ -10,15 +10,25 @@ pub const CELL: i64 = 120
 pub const MAX_LIVES: u64 = 5
 pub const MAX_GUN: u64 = 4
 pub const MAX_SHIELD: u64 = 3
+/// The highest level of each hangar upgrade.
+pub const MAX_UPGRADE: u64 = 4
 pub const MIN_WIDTH: i64 = 50
 pub const MIN_HEIGHT: i64 = 18
 
 /// How long the waves of a sector last, before its boss. See `levels.blood`.
 pub const SECTOR_STEPS: u64 = 2700
+/// How long a beaten boss takes to blow up, with nothing left to fear, before the next sector.
+pub const VICTORY_STEPS: u64 = 120
+/// Steps of that left when the worst of the blast is over: then the fanfare sounds, and a sector
+/// without a hit is paid for.
+priv const FANFARE_AT: u64 = 60
 priv const SAFE_STEPS: u64 = 120
 /// Steps the ship moves gently for before it reaches full speed, so a tap is a small move.
 priv const RUN_UP: u64 = 8
 priv const FIRST_EXTRA_SHIP: u64 = 5000
+priv const EXTRA_SHIP: str = "EXTRA SHIP"
+/// A message with more steps than this left hasn't been read yet.
+pub const FRESH: u64 = 30
 priv const FOE_LIMIT: u64 = 40
 priv const SKY_SPEED: i64 = 6
 
@@ -34,6 +44,9 @@ pub const VOLLEY_AT: u64 = 30
 priv const MAX_LEAD: i64 = 6
 /// How fast the ground goes by under a planet's sky, and with it the turrets that stand on it.
 pub const TERRAIN_SPEED: i64 = CELL / 6
+/// How fast pickups fall, and the points of a kill rise.
+pub const DROP_FALL: i64 = CELL / 8
+pub const PRIZE_RISE: i64 = CELL / 10
 /// Steps a striker, cruiser or turret glows before it fires.
 pub const WINDUP: u64 = 24
 /// The age, counted from each reload, at which it does.
@@ -75,6 +88,9 @@ pub struct Foe {
     /// A boss's armor takes hits in full and lets a quarter through, and a live shield pod halves
     /// what reaches the hull. `chip` counts the eighths that don't yet make up a whole point.
     armor: i64 = 0, armor_full: i64 = 0, chip: i64 = 0,
+    /// How far it really went in the last step, for a display that draws between two of them. Not
+    /// every kind moves by its `dx` and `dy`.
+    went_x: i64 = 0, went_y: i64 = 0,
 }
 
 /// A gun or pod on a boss that can be shot off. A broken one stays in the list, not `alive`, so the
@@ -106,6 +122,9 @@ pub struct Blast { kind: BlastKind = .Fire, x: i64, y: i64, size: i64, delay: u6
 /// Points drifting up from a kill.
 @derive(Copy)
 pub struct Prize { x: i64, y: i64, points: u64, age: u64 = 0 }
+
+/// Something to tell the player, and for how many steps.
+pub struct Notice { text: str, steps: u64 }
 
 @derive(Copy)
 pub struct Star { x: i64, y: i64, speed: i64 }
@@ -154,6 +173,9 @@ pub struct World {
     boss_called: bool = false,
     /// Countdown for the classical boss arrival alarm before the dreadnought looms in.
     boss_alarm: u64 = 0,
+    /// Steps left of a beaten boss's end. The ship is safe and may fly, and the sector stays the old
+    /// one until it is over.
+    victory: u64 = 0,
     /// 0 = Easy, 1 = Normal, 2 = Hard.
     difficulty: i32 = 1,
     /// Permanent between-stage ship upgrades (0..4 each) and pending hangar trigger.
@@ -169,8 +191,8 @@ pub struct World {
     shake: u64 = 0,
     notice: str = "",
     notice_left: u64 = 0,
-    /// A message waiting for the one on screen to end.
-    later: str = "",
+    /// Messages waiting for the one on screen to end, the next one first.
+    later: Vec<Notice> = [],
     /// The waves of this sector, the one running, and how each went.
     plan: Vec<Wave> = [],
     wave_at: u64 = 0,
@@ -305,9 +327,20 @@ priv fn World.keep_ship_inside(mut w: World) {
     w.ship_y = std.num.clamp(w.ship_y, (w.height / 3) * CELL, (w.height - SHIP_HEIGHT - 1) * CELL)
 }
 
+/// Shows a message at once. One that starts with `!` is an alarm, and one with `*` good news.
 pub fn World.say(mut w: World, text: str, steps: u64) {
     w.notice = text.clone()
     w.notice_left = steps
+}
+
+/// Shows a message in its turn, once those before it have had their time.
+pub fn World.say_next(mut w: World, text: str, steps: u64) { w.later.push(Notice { text: text.clone(), steps }) }
+
+/// Shows the next message that is waiting, when there is none on screen.
+pub fn World.tell(mut w: World) {
+    if w.notice_left > 0 || w.later.is_empty() { return }
+    let next = w.later.remove(0) ?? Notice { text: "", steps: 0 }
+    w.say(next.text, next.steps)
 }
 
 /// Applies difficulty settings (0 = Easy, 1 = Normal, 2 = Hard) at the start of a run.
@@ -350,37 +383,42 @@ pub fn World.boss_waiting(w: World) -> bool {
     w.foes[at].y + h * CELL <= 0
 }
 
+/// Bosses beaten on the way, counting one that is still blowing up.
+pub fn World.sectors_cleared(w: World) -> u64 { w.sector - 1 + (if w.victory > 0 { 1 } else { 0 }) }
+
 /// Installs one of three between-stage hangar upgrades (0 = Overdrive, 1 = Aegis, 2 = Thrusters).
 pub fn World.apply_upgrade(mut w: World, choice: u64) {
+    // The hangar hid the name of the sector it opened before.
+    if w.upgrade_pending { w.say_next(sector_name(w.sector), 100) }
     w.upgrade_pending = false
     if choice == 0 {
-        let maxed = w.upg_fire >= 4 && w.gun >= MAX_GUN
-        w.upg_fire = std.num.min(w.upg_fire + 1, 4)
+        let maxed = w.upg_fire >= MAX_UPGRADE && w.gun >= MAX_GUN
+        w.upg_fire = std.num.min(w.upg_fire + 1, MAX_UPGRADE)
         w.gun = std.num.min(w.gun + 1, MAX_GUN)
         w.ship_cue(.GunUp)
         if maxed {
             w.earn(1000)
-            w.say("OVERDRIVE MAX +1000", 110)
+            w.say("OVERDRIVE MAX +${w.worth(1000)}", 50)
         } else {
-            w.say("OVERDRIVE LV ${w.upg_fire}", 110)
+            w.say("OVERDRIVE LV ${w.upg_fire}", 50)
         }
     } else if choice == 1 {
-        let maxed = w.upg_hull >= 4 && w.lives >= MAX_LIVES && w.shield >= MAX_SHIELD
-        w.upg_hull = std.num.min(w.upg_hull + 1, 4)
+        let maxed = w.upg_hull >= MAX_UPGRADE && w.lives >= MAX_LIVES && w.shield >= MAX_SHIELD
+        w.upg_hull = std.num.min(w.upg_hull + 1, MAX_UPGRADE)
         w.lives = std.num.min(w.lives + 1, MAX_LIVES)
         w.shield = MAX_SHIELD
         w.ship_cue(.ShieldUp)
         if maxed {
             w.earn(1000)
-            w.say("AEGIS MAX +1000", 110)
+            w.say("AEGIS MAX +${w.worth(1000)}", 50)
         } else {
-            w.say("AEGIS HULL LV ${w.upg_hull}", 110)
+            w.say("AEGIS HULL LV ${w.upg_hull}", 50)
         }
     } else {
-        w.upg_engine = std.num.min(w.upg_engine + 1, 4)
+        w.upg_engine = std.num.min(w.upg_engine + 1, MAX_UPGRADE)
         w.bombs += 2
         w.ship_cue(.Extra)
-        w.say("THRUSTERS LV ${w.upg_engine}", 110)
+        w.say("THRUSTERS LV ${w.upg_engine}", 50)
     }
 }
 
@@ -449,7 +487,7 @@ priv fn World.age_effects(mut w: World) {
     w.blasts.retain { b => b.age < b.life }
     for p in mut w.prizes {
         p.age += 1
-        p.y -= CELL / 10
+        p.y -= PRIZE_RISE
     }
     w.prizes.retain { p => p.age < 45 }
     for p in mut w.parts { p.hurt = less(p.hurt) }
@@ -481,12 +519,13 @@ priv fn World.move_ship(mut w: World, steer: Steer) {
 /// Steps between shots (accelerated by Overdrive upgrades).
 pub fn World.reload(w: World) -> u64 {
     let base: u64 = if w.gun >= 4 { 7 } else { 9 }
-    let cut = std.num.min(w.upg_fire, 4)
+    let cut = std.num.min(w.upg_fire, MAX_UPGRADE)
     if base > cut + 4 { base - cut } else { 4 }
 }
 
 priv fn World.fire(mut w: World) {
-    if w.step % w.reload() != 0 { return }
+    // The guns rest while a boss blows up: nothing is left to shoot.
+    if w.victory > 0 || w.step % w.reload() != 0 { return }
     w.fired = w.step
     let nose = w.ship_x + 2 * CELL
     w.cue(.Gun, nose)
@@ -496,6 +535,11 @@ priv fn World.fire(mut w: World) {
         let lean: i64 = if w.gun >= 3 { CELL / 6 } else { 0 }
         w.shots.push(Shot { x: nose - 2 * CELL, y: y + CELL, dx: -lean, dy: -CELL })
         w.shots.push(Shot { x: nose + 2 * CELL, y: y + CELL, dx: lean, dy: -CELL })
+    }
+    // A full gun can't reload any faster, so the last level of Overdrive widens it.
+    if w.gun >= MAX_GUN && w.upg_fire >= MAX_UPGRADE {
+        w.shots.push(Shot { x: nose - 2 * CELL, y: y + CELL, dx: -CELL / 3, dy: -CELL })
+        w.shots.push(Shot { x: nose + 2 * CELL, y: y + CELL, dx: CELL / 3, dy: -CELL })
     }
 }
 
@@ -645,7 +689,7 @@ priv fn World.break_part(mut w: World, at: u64, part: BossPart) {
         w.sparks.push(Spark { x, y, dx, dy, char: if i % 3 == 0 { '#' } else { '*' }, life })
     }
     let points = PART_POINTS * w.multiplier()
-    w.prizes.push(Prize { x: x - CELL, y, points })
+    w.prizes.push(Prize { x: x - CELL, y, points: w.worth(points) })
     w.earn(points)
     if part.kind.is_pod() {
         w.drops.push(Drop { kind: w.needed(), x: std.num.clamp(x - CELL, 0, (w.width - 3) * CELL), y })
@@ -656,7 +700,7 @@ priv fn World.break_part(mut w: World, at: u64, part: BossPart) {
         w.shatter_armor(w.foes[at])
     }
     w.say("${part.kind.name()} ${if part.kind.is_pod() { "DOWN" } else { "DESTROYED" }}!", 90)
-    if stripped { w.later = "ARMOR SHATTERED!" }
+    if stripped { w.say_next("ARMOR SHATTERED!", 70) }
     if part.kind == .PlasmaPod {
         w.foes[at].hurt = 4
         w.foes[at].hp -= w.foes[at].full * PLASMA_SHOCK / 100
@@ -676,13 +720,14 @@ priv fn World.destroy(mut w: World, foe: Foe, times: u64) {
     }, center)
     w.explode(foe)
     let points = (foe.kind.points() + if foe.crystal { ORE_POINTS } else { 0 }) * w.sector * times
-    w.prizes.push(Prize { x: foe.x + (width / 2 - 1) * CELL, y: foe.y, points })
-    w.earn(points)
+    w.prizes.push(Prize { x: foe.x + (width / 2 - 1) * CELL, y: foe.y, points: w.worth(points) })
     match foe.kind {
         .Boss => w.win_sector()
-        .Rock => { if w.warp == 0 { w.shatter(foe) }; w.maybe_drop(foe) }
+        // No pebbles from one that goes down with its boss: nothing is left to fight.
+        .Rock => { if w.victory == 0 { w.shatter(foe) }; w.maybe_drop(foe) }
         _ => w.maybe_drop(foe)
     }
+    w.earn(points)
 }
 
 /// The last of a boss's armor flies off, and from here on every hit counts in full.
@@ -748,27 +793,31 @@ priv fn World.shatter(mut w: World, rock: Foe) {
     }
 }
 
+/// What points come to at this difficulty: half as many again on Hard.
+pub fn World.worth(w: World, points: u64) -> u64 { if w.difficulty == 2 { points * 3 / 2 } else { points } }
+
 pub fn World.earn(mut w: World, points: u64) {
-    let gain = if w.difficulty == 2 { points * 3 / 2 } else { points }
-    w.score += gain
+    w.score += w.worth(points)
     if w.score < w.next_ship { return }
     w.next_ship *= 2
     if w.lives < MAX_LIVES && !w.is_over() {
         w.lives += 1
         w.ship_cue(.Extra)
-        w.say("EXTRA SHIP", 90)
+        // In its turn: what paid for it is told first.
+        w.say_next(EXTRA_SHIP, 90)
     }
 }
 
+/// The boss is beaten: the sky clears, and `VICTORY_STEPS` go by to watch it blow up.
 priv fn World.win_sector(mut w: World) {
-    w.cue(.Sector, w.width * CELL / 2)
-    w.sector_step = 0
-    w.boss_called = false
+    w.victory = VICTORY_STEPS
     w.boss_alarm = 0
-    w.upgrade_pending = true
     w.bombs += 1
-    w.warp = 150
     w.foe_shots.clear()
+    w.queue.clear()
+    w.parts.clear()
+    w.charge = 0
+    w.lane_left = 0
     // The boss's escorts go down with it, and drop what they carried.
     // Nobody shot them, so they add nothing to the chain.
     for i in 0..w.foes.len() {
@@ -778,18 +827,37 @@ priv fn World.win_sector(mut w: World) {
         }
     }
     w.bosses_beaten += 1
+    // Nobody wants to hear about the fight any more, but a ship won in it is still news.
+    w.later.retain { n => n.text == EXTRA_SHIP }
+    w.say("* ${boss_name(sector_kind(w.sector))} DESTROYED *", VICTORY_STEPS - FANFARE_AT)
+}
+
+/// One step of a beaten boss's end, and at the last of them the next sector. That one waits until all
+/// the news could be read.
+pub fn World.celebrate(mut w: World) {
+    if w.victory == 1 && (w.notice_left > FRESH || !w.later.is_empty()) { return }
+    w.victory = less(w.victory)
+    if w.victory == FANFARE_AT { w.cue(.Sector, w.width * CELL / 2) }
+    // Not at the kill itself: a ship that rammed the boss to beat it was hit after all.
+    if w.victory == FANFARE_AT && w.hits == 0 {
+        w.clean_sectors += 1
+        let points = 500 * w.sector
+        w.prizes.push(Prize { x: (w.width / 2 - 2) * CELL, y: (w.height / 2) * CELL, points: w.worth(points) })
+        w.say("* FLAWLESS +${w.worth(points)} *", FANFARE_AT)
+        w.earn(points)
+    }
+    if w.victory == 0 { w.next_sector() }
+}
+
+/// Jumps to the next sector, by way of the hangar.
+priv fn World.next_sector(mut w: World) {
     w.sector += 1
-    w.later = ""
-    let flawless = w.hits == 0
+    w.sector_step = 0
+    w.boss_called = false
+    w.upgrade_pending = true
+    w.warp = 150
     w.lay_out()
     w.say(sector_name(w.sector), 150)
-    if flawless {
-        w.clean_sectors += 1
-        let points = 500 * (w.sector - 1)
-        w.prizes.push(Prize { x: (w.width / 2 - 2) * CELL, y: (w.height / 2) * CELL, points })
-        w.earn(points)
-        w.later = "FLAWLESS +$points"
-    }
 }
 
 priv fn World.maybe_drop(mut w: World, foe: Foe) {
@@ -855,6 +923,8 @@ priv fn World.move_foes(mut w: World) {
         } }
         if f.loot && f.age % 24 == 0 { f.hurt = 2 }
         f.x = std.num.clamp(f.x, 0, edge)
+        f.went_x = f.x - w.foes[i].x
+        f.went_y = f.y - w.foes[i].y
         w.foes[i] = f
         if !w.is_over() { w.foe_fire(f) }
     }
@@ -1038,7 +1108,7 @@ priv fn World.take_drops(mut w: World) {
     let left = cell_of(w.ship_x)
     let top = cell_of(w.ship_y)
     for i in 0..w.drops.len() {
-        w.drops[i].y += CELL / 8
+        w.drops[i].y += DROP_FALL
         let d = w.drops[i]
         let col = cell_of(d.x) - left
         let row = cell_of(d.y) - top
@@ -1059,12 +1129,12 @@ priv fn World.take_drops(mut w: World) {
 
 /// Points for a drop the ship has no room for.
 priv fn World.bonus(mut w: World, d: Drop) {
-    w.prizes.push(Prize { x: d.x, y: d.y, points: 200 })
+    w.prizes.push(Prize { x: d.x, y: d.y, points: w.worth(200) })
     w.earn(200)
 }
 
 priv fn World.hit_ship(mut w: World) {
-    if w.safe > 0 { return }
+    if w.safe > 0 || w.victory > 0 { return }
     let x = cell_of(w.ship_x)
     let y = cell_of(w.ship_y)
     // Only the middle of the ship can be shot, so near misses are misses.
@@ -1135,9 +1205,15 @@ priv fn World.hurt_ship(mut w: World) {
     if w.lives > 0 { w.say("SHIP LOST", 90) }
 }
 
-/// Clears the sky: destroys every shot and small foe, and hurts a boss and all its parts.
+/// Whether there is anything in the sky for a bomb to hit. A boss on its way in is out of reach.
+pub fn World.has_targets(w: World) -> bool {
+    !w.foe_shots.is_empty() || w.foes.len() > (if w.boss_waiting() { 1 } else { 0 })
+}
+
+/// Clears the sky: destroys every shot and small foe, and hurts a boss and all its parts. A bomb is
+/// never spent on an empty sky.
 pub fn World.bomb(mut w: World) -> bool {
-    if w.bombs == 0 || w.is_over() { return false }
+    if w.bombs == 0 || w.is_over() || !w.has_targets() { return false }
     w.bombs -= 1
     w.ship_cue(.Bomb)
     w.flash = 14
@@ -1204,11 +1280,7 @@ pub fn World.spawn(mut w: World, kind: FoeKind, x: i64, y: i64) {
         .Cruiser => ((1 + w.height / 7) * CELL, 260u64),
         _ => (0i64, 0u64),
     }
-    let hp = if w.difficulty == 0 && hp > 1 {
-        std.num.max(hp * 3 / 4, 1)
-    } else if w.difficulty == 2 && (kind == .Boss || hp >= 3) {
-        hp * 5 / 4
-    } else { hp }
+    let hp = w.scale_hp(hp)
     let left = std.num.clamp(x, 0, w.width - width) * CELL
     let design = sector_kind(w.sector)
     w.foes.push(Foe { kind, x: left, y: (y - height) * CELL, dx, dy, home: left, hp, full: hp, design, hold, stay })

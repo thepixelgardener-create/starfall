@@ -49,6 +49,8 @@ void main() {
         float r=abs(uv.x)+abs(uv.y);
         v=exp(-abs(r-.84)*32.)+.24*exp(-d*d*3.);
     }
-    if(kind==1){float fade=smoothstep(-1.,-.92,uv.y);v*=fade;hot*=fade;}
+    // Nothing may reach the edge of its quad: there it would end in a hard line.
+    float fade=kind==1?smoothstep(-1.,-.92,uv.y)*(1.-smoothstep(.8,1.,abs(uv.x))):kind==2?1.:1.-smoothstep(.86,1.,d);
+    v*=fade;hot*=fade;
     color=vec4(paint.a*(paint.rgb*v+hot*vec3(.74,.87,1.)),1.);
 }

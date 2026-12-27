@@ -88,6 +88,7 @@ pub fn Pattern.name(p: Pattern) -> str {
 
 /// What is happening now, for the HUD: a wave, the warp, the boss on its way, or the boss and its phase.
 pub fn wave_name(w: World) -> str {
+    if w.victory > 0 { return "CLEAR" }
     if w.boss_called {
         for f in w.foes {
             if f.kind == .Boss { return "${boss_name(f.design)} ${std.num.max(w.boss_phase, 1)}/3" }
@@ -192,16 +193,17 @@ priv fn wave_now(w: World) -> (u64, u64) {
 
 /// Says `text` now, or after the message on screen if that one is fresh.
 pub fn World.announce(mut w: World, text: str, steps: u64) {
-    if w.notice_left > 30 { w.later = text.clone() } else { w.say(text, steps) }
+    if w.notice_left > FRESH || !w.later.is_empty() { w.say_next(text, steps) } else { w.say(text, steps) }
 }
 
 /// Sends in the next foes, by the sector's script, and then its boss.
 pub fn World.direct(mut w: World) {
-    if w.notice_left == 0 && !w.later.is_empty() {
-        let text = w.later.clone()
-        w.later = ""
-        w.say(text, 70)
-    }
+    if w.victory > 0 { w.celebrate() } else { w.lead() }
+    w.tell()
+}
+
+/// The sector's script, for one step.
+priv fn World.lead(mut w: World) {
     if w.warp > 0 { return }
     w.sector_step += 1
     w.release()
@@ -318,11 +320,11 @@ priv fn World.settle(mut w: World) {
         let p = w.plan[i].pattern
         if t.sent < 4 || t.lost > 0 || p == .Lull || p == .Patrol { continue }
         let points = t.sent * 20 * w.sector
-        w.prizes.push(Prize { x: (w.width / 2 - 2) * CELL, y: (w.height / 3) * CELL, points })
+        w.prizes.push(Prize { x: (w.width / 2 - 2) * CELL, y: (w.height / 3) * CELL, points: w.worth(points) })
         w.earn(points)
         w.sweeps += 1
         w.cue(.ShieldUp, w.width * CELL / 2)
-        w.announce("PERFECT +$points", 70)
+        w.announce("PERFECT +${w.worth(points)}", 70)
         // A cleared swarm leaves something behind.
         if p == .Swarm {
             w.drops.push(Drop { kind: w.needed(), x: (w.width / 2 - 1) * CELL, y: CELL })

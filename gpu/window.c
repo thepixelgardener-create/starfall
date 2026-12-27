@@ -109,7 +109,7 @@ static void pad_rumble(Uint16 low, Uint16 high, Uint32 ms) {
 void pad_update_rumble(const FrameData *s) {
     if (diagnostic)
         return;
-    if (s->phase != 1) {
+    if (s->phase != 1 || s->demo) {
         if (prev_flash > 0.f || fabsf(prev_damage) > 0.01f)
             pad_stop_rumble();
         prev_flash = 0.f;
@@ -218,7 +218,9 @@ static void pacing(void) {
     deadline = 0;
 }
 
-int sf_open(int mode) {
+int sf_open(int mode, const uint8_t *name, size_t n) {
+    char version[16] = "";
+    memcpy(version, name, SDL_min(n, sizeof version - 1));
     diagnostic = mode == 2;
     screen = (Display){0};
     vsync = false;
@@ -226,7 +228,7 @@ int sf_open(int mode) {
     frames = 0;
     q_head = q_tail = 0;
     prev_flash = prev_damage = 0.f;
-    SDL_SetAppMetadata("Starfall", "0.3.0", "org.starfall.Arcade");
+    SDL_SetAppMetadata("Starfall", version, "org.starfall.Arcade");
     if (!SDL_Init(diagnostic ? SDL_INIT_VIDEO : (SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))) {
         if (diagnostic || !SDL_Init(SDL_INIT_VIDEO))
             goto fail;
@@ -293,6 +295,14 @@ static void pointer(Input *i, float x, float y) {
     i->y = (int)lroundf((py - screen.top) * 60.f / screen.unit);
 }
 
+// Outside the menus, a change of the view is told in a corner for a while. It is nothing to the game,
+// but a sign that somebody is there.
+static bool stirred;
+static void view_changed(void) {
+    screen.view_until = SDL_GetTicks() + 1800;
+    stirred = true;
+}
+
 // Return one event at a time so a release never overwrites a press.
 int sf_poll(Input *i) {
     if (q_head != q_tail) {
@@ -314,6 +324,10 @@ int sf_poll(Input *i) {
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             pad_stop_rumble();
+            // The game lets go of everything as it pauses, so a stick that is still pushed when
+            // the window comes back has to press again.
+            memset(pad_dir, 0, sizeof pad_dir);
+            pad_rt = false;
             i->key = -1;
             return 1;
         case SDL_EVENT_GAMEPAD_ADDED:
@@ -365,7 +379,8 @@ int sf_poll(Input *i) {
                 i->down = down;
                 return 1;
             case SDL_GAMEPAD_BUTTON_START:
-                i->key = 27;
+                // Starts from the title and after a game, where Escape would leave.
+                i->key = screen.phase == 0 || screen.phase == 3 ? ' ' : 27;
                 i->down = down;
                 return 1;
             case SDL_GAMEPAD_BUTTON_WEST:
@@ -375,7 +390,7 @@ int sf_poll(Input *i) {
             case SDL_GAMEPAD_BUTTON_NORTH:
                 if (down) {
                     screen.style = (screen.style + 1) % 5;
-                    screen.view_notice = 110;
+                    view_changed();
                 }
                 break;
             case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
@@ -383,18 +398,19 @@ int sf_poll(Input *i) {
                     screen.density = (screen.density >= 7) ? -5 : screen.density + 1;
                     if (screen.style == 1 || screen.style == 2)
                         screen.style = 0;
-                    screen.view_notice = 110;
+                    view_changed();
                 }
                 break;
             case SDL_GAMEPAD_BUTTON_BACK:
                 if (down) {
-                    if (screen.phase == 0 || screen.phase == 3) {
-                        i->key = 9;
+                    if (screen.phase == 0 || screen.phase == 3 || screen.phase == 2) {
+                        // Difficulty, or from a pause back to the title.
+                        i->key = screen.phase == 2 ? 't' : 9;
                         i->down = 1;
                         return 1;
                     }
                     screen.density = 0;
-                    screen.view_notice = 110;
+                    view_changed();
                 }
                 break;
             }
@@ -465,7 +481,7 @@ int sf_poll(Input *i) {
             case SDLK_V:
                 if (i->down) {
                     screen.style = (screen.style + 1) % 5;
-                    screen.view_notice = 110;
+                    view_changed();
                 }
                 break;
             case SDLK_EQUALS:
@@ -475,7 +491,7 @@ int sf_poll(Input *i) {
                     screen.density = SDL_min(screen.density + 1, 7);
                     if (screen.style == 1 || screen.style == 2)
                         screen.style = 0;
-                    screen.view_notice = 110;
+                    view_changed();
                 }
                 break;
             case SDLK_MINUS:
@@ -484,13 +500,13 @@ int sf_poll(Input *i) {
                     screen.density = SDL_max(screen.density - 1, -5);
                     if (screen.style == 1 || screen.style == 2)
                         screen.style = 0;
-                    screen.view_notice = 110;
+                    view_changed();
                 }
                 break;
             case SDLK_0:
                 if (i->down) {
                     screen.density = 0;
-                    screen.view_notice = 110;
+                    view_changed();
                 }
                 break;
             default:
@@ -501,6 +517,11 @@ int sf_poll(Input *i) {
                 return 1;
             break;
         }
+    }
+    if (stirred) {
+        stirred = false;
+        *i = (Input){.key = -3};
+        return 1;
     }
     return 0;
 }
