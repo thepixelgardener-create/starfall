@@ -55,6 +55,8 @@ pub struct Profile {
     density: i32 = 0,
     difficulty: i32 = 1,
     reduced_motion: bool = false,
+    /// Selected soundtrack: 0 = Amiga Cruise (default), 1 = Chillwave.
+    soundtrack: i32 = 0,
     /// One bit for each medal earned.
     medals: u64 = 0,
 }
@@ -98,6 +100,7 @@ priv fn Profile.bounded(p: Profile) -> Profile {
         density: std.num.clamp(p.density, -5, 7),
         difficulty: std.num.clamp(p.difficulty, 0, 2),
         reduced_motion: p.reduced_motion,
+        soundtrack: std.num.clamp(p.soundtrack, 0, 1),
         medals: p.medals & ((1u64 << MEDAL_COUNT) - 1),
     }
 }
@@ -105,7 +108,7 @@ priv fn Profile.bounded(p: Profile) -> Profile {
 pub fn Profile.encode(p: Profile) -> str {
     let clean = p.bounded()
     let calm: i32 = if clean.reduced_motion { 1 } else { 0 }
-    let text = "$HEADER\nbest_score=${clean.best_score}\ntotal_runs=${clean.total_runs}\nbest_sector=${clean.best_sector}\nbosses_beaten=${clean.bosses_beaten}\nmax_combo=${clean.max_combo}\nmusic_volume=${clean.music_volume}\neffects_volume=${clean.effects_volume}\nsound_mode=${clean.sound_mode}\nview_style=${clean.view_style}\ndensity=${clean.density}\ndifficulty=${clean.difficulty}\nreduced_motion=$calm\nmedals=${clean.medals}\n"
+    let text = "$HEADER\nbest_score=${clean.best_score}\ntotal_runs=${clean.total_runs}\nbest_sector=${clean.best_sector}\nbosses_beaten=${clean.bosses_beaten}\nmax_combo=${clean.max_combo}\nmusic_volume=${clean.music_volume}\neffects_volume=${clean.effects_volume}\nsound_mode=${clean.sound_mode}\nview_style=${clean.view_style}\ndensity=${clean.density}\ndifficulty=${clean.difficulty}\nreduced_motion=$calm\nsoundtrack=${clean.soundtrack}\nmedals=${clean.medals}\n"
     for i in 0..clean.scores.len() {
         if clean.scores[i] > 0 { text.push("score_$i=${clean.scores[i]}\n") }
         if clean.levels[i] > 0 { text.push("level_$i=${clean.levels[i]}\n") }
@@ -113,9 +116,43 @@ pub fn Profile.encode(p: Profile) -> str {
     text
 }
 
+/// Outcome of reading a profile file, distinguishing a fresh install from an unreadable file.
+@derive(Copy, Eq)
+pub enum ProfileLoad { Loaded(Profile), Missing, Failed }
+
+priv fn is_profile_key(key: str) -> bool {
+    if key == "best_score" || key == "total_runs" || key == "best_sector" || key == "bosses_beaten"
+        || key == "max_combo" || key == "music_volume" || key == "effects_volume" || key == "sound_mode"
+        || key == "view_style" || key == "density" || key == "difficulty" || key == "reduced_motion"
+        || key == "soundtrack" || key == "medals" { return true }
+    if key.starts_with("score_") || key.starts_with("level_") {
+        let slot = std.num.parse_u64(key[6..key.len()]) ?? return false
+        return slot < 12
+    }
+    false
+}
+
+priv fn profile_recognized(text: str) -> bool {
+    for i in 0..text.len() {
+        if text.byte(i) == 0 { return false }
+    }
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.starts_with("starfall-profile ") { return true }
+        let parts = line.split("=")
+        if parts.len() != 2 { continue }
+        let _ = std.num.parse_i64(parts[1].trim()) catch { std.Malformed | std.Overflow => continue }
+        if is_profile_key(parts[0].trim()) { return true }
+    }
+    false
+}
+
 /// Reads a profile back. A line that is missing or makes no sense leaves its default, one with an
 /// unknown name is skipped, and a value out of range becomes the nearest that is in it.
 pub fn Profile.decode(text: str) -> Profile {
+    for i in 0..text.len() {
+        if text.byte(i) == 0 { return Profile {} }
+    }
     let p = Profile {}
     for line in text.lines() {
         let parts = line.split("=")
@@ -136,6 +173,7 @@ pub fn Profile.decode(text: str) -> Profile {
         else if key == "density" { p.density = small }
         else if key == "difficulty" { p.difficulty = small }
         else if key == "reduced_motion" { p.reduced_motion = n != 0 }
+        else if key == "soundtrack" { p.soundtrack = small }
         else if key == "medals" { p.medals = count }
         else if key.starts_with("score_") || key.starts_with("level_") {
             let slot = std.num.parse_u64(key[6..key.len()]) ?? continue
@@ -242,6 +280,15 @@ pub fn Profile.record(mut p: Profile, w: World) -> Vec<str> {
 pub fn Game.apply_profile(mut g: Game, p: Profile) {
     let clean = p.bounded()
     g.profile = clean
+    g.profile_base = clean
+    g.pending_runs = 0
+    g.pending_bosses = 0
+    g.profile_unreadable = false
+    g.unsaved = false
+    g.save_backoff = 0
+    g.save_retry_at = 0
+    g.save_warning = ""
+    g.save_warn_until = 0
     g.best = std.num.max(g.best, clean.best_score)
     g.music_volume = clean.music_volume
     g.effects_volume = clean.effects_volume
@@ -250,6 +297,27 @@ pub fn Game.apply_profile(mut g: Game, p: Profile) {
     g.density = clean.density
     g.difficulty = clean.difficulty
     g.reduced_motion = clean.reduced_motion
+    g.soundtrack = clean.soundtrack
+}
+
+/// Loads the profile at `path`, preserving unreadable files and warning the player.
+pub fn Game.load(mut g: Game, path: str) -> ProfileLoad needs { std.sys.Fs } {
+    if path.is_empty() { return .Missing }
+    let loaded = read_profile(path)
+    match loaded {
+        .Loaded(p) => g.apply_profile(p)
+        .Missing => {
+            g.profile_base = g.profile
+            g.profile_unreadable = false
+        }
+        .Failed => {
+            g.profile_base = g.profile
+            g.profile_unreadable = true
+            g.save_warning = "PROFILE UNREADABLE"
+            g.save_warn_until = g.clock + 360
+        }
+    }
+    loaded
 }
 
 /// Silences the game from outside. That is no wish of the player's, so it isn't kept.
@@ -269,31 +337,116 @@ pub fn Game.sync_profile(g: Game, mut p: Profile) {
     p.density = g.density
     p.difficulty = g.difficulty
     p.reduced_motion = g.reduced_motion
+    p.soundtrack = g.soundtrack
     p = p.bounded()
 }
 
-/// Writes the records and settings to `path`. Without one, they last only as long as the game.
-/// Returns `false` when they couldn't be kept.
+/// Combines an existing on-disk profile with only this session's unsaved deltas and changed preferences.
+priv fn merge_profile(disk: Profile, base: Profile, local: Profile, pending_runs: u64, pending_bosses: u64) -> Profile {
+    let scores = disk.scores
+    let levels = disk.levels
+    for i in 0..scores.len() {
+        scores[i] = std.num.max(scores[i], local.scores[i])
+        levels[i] = std.num.max(levels[i], local.levels[i])
+    }
+    Profile {
+        best_score: std.num.max(disk.best_score, local.best_score),
+        scores, levels,
+        total_runs: disk.total_runs + pending_runs,
+        best_sector: std.num.max(disk.best_sector, local.best_sector),
+        bosses_beaten: disk.bosses_beaten + pending_bosses,
+        max_combo: std.num.max(disk.max_combo, local.max_combo),
+        music_volume: if local.music_volume != base.music_volume { local.music_volume } else { disk.music_volume },
+        effects_volume: if local.effects_volume != base.effects_volume { local.effects_volume } else { disk.effects_volume },
+        sound_mode: if local.sound_mode != base.sound_mode { local.sound_mode } else { disk.sound_mode },
+        view_style: if local.view_style != base.view_style { local.view_style } else { disk.view_style },
+        density: if local.density != base.density { local.density } else { disk.density },
+        difficulty: if local.difficulty != base.difficulty { local.difficulty } else { disk.difficulty },
+        reduced_motion: if local.reduced_motion != base.reduced_motion { local.reduced_motion } else { disk.reduced_motion },
+        soundtrack: if local.soundtrack != base.soundtrack { local.soundtrack } else { disk.soundtrack },
+        medals: disk.medals | local.medals,
+    }.bounded()
+}
+
+priv fn lock_path_for(path: str) -> str { "${path}.lock" }
+
+/// Whether a live loop should attempt a save (respecting retry backoff after a failure).
+pub fn Game.save_due(g: Game) -> bool { g.unsaved && g.clock >= g.save_retry_at }
+
+priv fn Game.note_save_failure(mut g: Game, unreadable: bool) {
+    g.unsaved = true
+    g.profile_unreadable = unreadable
+    g.save_warning = if unreadable { "PROFILE UNREADABLE" } else { "SAVE FAILED" }
+    g.save_warn_until = g.clock + 240
+    g.save_backoff = if g.save_backoff == 0 { 60 } else { std.num.min(g.save_backoff * 2, 960) }
+    g.save_retry_at = g.clock + g.save_backoff
+}
+
+/// Writes the records and settings to `path`, merging safely under a sibling lock file.
+/// Unchanged sessions skip writing; failed writes keep pending changes and space out retries.
 pub fn Game.save(mut g: Game, path: str) -> bool needs { std.sys.Fs } {
-    g.unsaved = false
-    let p = g.profile
-    g.sync_profile(mut p)
-    path.is_empty() || save_profile(path, p)
-}
-
-/// The profile at `path`, or a new one when there is none that can be read.
-pub fn load_profile(path: str) -> Profile needs { std.sys.Fs } {
-    try { Profile.decode(std.sys.Fs.read_regular_bounded(path, MAX_FILE)?.to_str()?) } catch { std.sys.IoError | std.Malformed => Profile {} }
-}
-
-/// Saves to a new file that then takes the old one's place, so a crash or a full disk never
-/// leaves half a profile. Makes the folder if it has to. Returns `false`, with the old file as it
-/// was, when it can't.
-pub fn save_profile(path: str, p: Profile) -> bool needs { std.sys.Fs } {
-    try {
+    let local = g.profile
+    g.sync_profile(mut local)
+    let changed = g.unsaved || g.pending_runs > 0 || g.pending_bosses > 0 || local != g.profile_base
+    if path.is_empty() {
+        g.profile = local
+        g.profile_base = local
+        g.pending_runs = 0
+        g.pending_bosses = 0
+        g.unsaved = false
+        return true
+    }
+    if !changed { return true }
+    let base = g.profile_base
+    let runs = g.pending_runs
+    let bosses = g.pending_bosses
+    let result: Option<Profile> = try {
         let folder = std.path.parent(path)?
         if !folder.is_empty() { std.sys.Fs.make_dir_all(folder)? }
-        std.sys.Fs.write_atomic(path, p.encode())?
-        true
-    } catch { std.sys.IoError | std.NotFound => false }
+        std.sys.Fs.with_lock(lock_path_for(path), std.os.FlockMode.Exclusive) {
+            let disk = match read_profile(path) {
+                .Loaded(p) => p
+                .Missing => base
+                .Failed => return .None
+            }
+            let merged = merge_profile(disk, base, local, runs, bosses)
+            std.sys.Fs.write_atomic(path, merged.encode())?
+            .Some(merged)
+        }?
+    } catch {
+        std.sys.IoError | std.NotFound => {
+            g.note_save_failure(false)
+            return false
+        }
+    }
+    let .Some(merged) = result else {
+        g.note_save_failure(true)
+        return false
+    }
+    g.profile = merged
+    // Rebase records/medals to the merged disk state, while anchoring preference baselines to this
+    // session's live settings so another session's pref edits are never clobbered on a later save.
+    let next_base = merged
+    g.sync_profile(mut next_base)
+    g.profile_base = next_base
+    g.pending_runs = 0
+    g.pending_bosses = 0
+    g.unsaved = false
+    g.profile_unreadable = false
+    g.save_backoff = 0
+    g.save_retry_at = 0
+    g.save_warning = ""
+    g.save_warn_until = 0
+    true
+}
+
+/// Reads the profile at `path`, distinguishing a missing file from a read or format error.
+pub fn read_profile(path: str) -> ProfileLoad needs { std.sys.Fs } {
+    if path.is_empty() { return .Missing }
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, MAX_FILE)? } catch {
+        std.sys.IoError { kind, .. } => return if kind == .NotFound { .Missing } else { .Failed }
+    }
+    let text = try { bytes.to_str()? } catch { std.Malformed => return .Failed }
+    if !profile_recognized(text) { return .Failed }
+    .Loaded(Profile.decode(text))
 }

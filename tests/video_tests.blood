@@ -26,24 +26,25 @@ test "mouse steering is in world units, bombs and retries stay single events" {
     let g = Game.new(116, 30, 411)
     let click = NativeInput { key: -2, down: 1, x: 1200, y: 1800 }
     assert g.native(click)
-    assert g.world.bombs == 2 && g.phase == .Playing
+    assert g.world.bombs == 1 && g.phase == .Playing
     assert g.native(NativeInput { key: -2, x: 1200, y: 1800 })
     for _ in 0..40 { g.tick() }
     assert g.world.ship_x + 5 * CELL / 2 == 1200 && g.world.ship_y + 3 * CELL / 2 == 1800
     // One with nothing to hit stays aboard.
-    assert g.world.has_targets() || (g.native(click) && g.world.bombs == 2)
-    g.world.foe_shots.push(Shot { x: CELL, y: CELL, dx: 0, dy: 0 })
-    assert g.native(click) && g.world.bombs == 1
+    assert g.world.has_targets() || (g.native(click) && g.world.bombs == 1)
+    g.world.foe_shots.push(Shot { x: g.world.ship_x + 2 * CELL, y: g.world.ship_y - 3 * CELL, dx: 0, dy: 0 })
+    assert g.native(click) && g.world.bombs == 0 && g.world.bomb_cd == g.world.bomb_cooldown_steps()
+    g.world.sparks.clear()
     g.world.lives = 0
     g.tick()
     assert g.phase == .Over
-    assert g.native(click) && g.phase == .Playing && g.world.lives == 3 && g.world.bombs == 2
+    assert g.native(click) && g.phase == .Playing && g.world.lives == 1 && g.world.bombs == 1
 }
 
 test "render command records match the C and shader inputs" {
     assert std.mem.size_of<Instance>() == 48
     assert std.mem.size_of<Particle>() == 48
-    assert std.mem.size_of<VideoFrame>() == 220
+    assert std.mem.size_of<VideoFrame>() == 276
     assert std.mem.size_of<Marker>() == 16
     assert std.mem.size_of<NativeInput>() == 16
     provide { Video } {
@@ -55,6 +56,9 @@ test "render command records match the C and shader inputs" {
             reduced_motion: 132, motion_notice: 133, toast_seq: 134,
             part0: 135, part1: 136, part2: 137, part3: 138,
             faction: 139, sky_theme: 140, overdrive: 141, overdrive_left: 142, grazes: 143, start_faction: 144,
+            max_lives: 145, max_shield: 146, max_gun: 147, max_bombs: 148, credits: 149, bomb_cd: 150, bomb_radius: 151,
+            upgrades2: 152, upg_afford: 153, change_stat: 154, change_left: 155, sector_event: 156,
+            soundtrack: 157, ost_notice: 158,
             time: 1.5, progress: 2.5, warp: 3.5, flash: 4.5, shake: 5.5, pan: 6.5, damage: 7.5,
             clock: 8.5, panel: 9.5, chain_left: 10.5, dust_offset: 11.5,
         }
@@ -204,7 +208,7 @@ test "boss part packing encodes kind, life, hurt and health percentage, and meda
     assert g.toast_seq == 2
 }
 
-test "boss parts and new enemy archetypes emit distinct GPU meshes" {
+test "boss parts, new enemy archetypes, asteroid stations, and modular ship upgrades emit distinct GPU meshes" {
     let w = World.new(116, 30, 77)
     w.sector = 100
     w.call_boss()
@@ -213,27 +217,43 @@ test "boss parts and new enemy archetypes emit distinct GPU meshes" {
     w.spawn(.Turret, 50, 4)
     w.spawn(.Bulwark, 70, 4)
     w.spawn(.Gunship, 92, 4)
+    w.spawn(.Viper, 12, 12)
+    w.spawn(.Bomber, 28, 12)
+    w.spawn(.Outpost, 48, 12)
+    w.spawn(.Silo, 68, 12)
+    w.spawn(.Missile, 88, 12)
+    w.upg_fire = 2
+    w.upg_shield = 2
+    w.upg_hull = 2
+    w.upg_bombs = 1
+    w.upg_blast = 1
+    w.upg_engine = 2
     let f = Flight {}
     f.battle(w, 0.0, 1.0)
-    let saw_turret_pod = false
-    let saw_shield_pod = false
-    let saw_striker = false
-    let saw_cruiser = false
-    let saw_aa = false
-    let saw_architect = false
-    let saw_bulwark = false
-    let saw_gunship = false
+    let seen: [bool; 41] = [false; 41]
     for o in f.objects {
-        if o.mesh == 17.0 { saw_turret_pod = true }
-        if o.mesh == 18.0 { saw_shield_pod = true }
-        if o.mesh == 13.0 { saw_striker = true }
-        if o.mesh == 14.0 { saw_cruiser = true }
-        if o.mesh == 15.0 { saw_aa = true }
-        if o.mesh == 21.0 { saw_architect = true }
-        if o.mesh == 22.0 { saw_bulwark = true }
-        if o.mesh == 23.0 { saw_gunship = true }
+        let id = o.mesh.floor().to_u64()
+        if id < 41 { seen[id] = true }
     }
-    assert saw_turret_pod && saw_shield_pod && saw_striker && saw_cruiser && saw_aa && saw_architect && saw_bulwark && saw_gunship
+    for id in [0u64, 13, 14, 15, 17, 18, 21, 22, 23, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40] {
+        assert seen[id]
+    }
+
+    // Hangar bay emits holographic blueprint preview (hit < -0.05) + projected 3D hardpoint callout (Marker kind 7) across all 4 tiers.
+    let hw = World.new(76, 46, 80)
+    let hf = Flight {}
+    hf.hangar_bay(hw, 106.0, 0, 1.0, false)
+    let saw_holo = false
+    let saw_callout = false
+    for o in hf.objects { if o.mesh.floor() == 26.0 && o.hit < -0.05 { saw_holo = true } }
+    for m in hf.markers { if m.kind == 7 && (m.value & 15) == 0 && (m.value >> 4) == 0 { saw_callout = true } }
+    assert saw_holo && saw_callout
+    hw.upg_fire = 3
+    let hf3 = Flight {}
+    hf3.hangar_bay(hw, 106.0, 0, 1.0, false)
+    let saw_tier4_preview = false
+    for m in hf3.markers { if m.kind == 7 && (m.value & 15) == 0 && (m.value >> 4) == 3 { saw_tier4_preview = true } }
+    assert saw_tier4_preview
 
     let wt = World.new(116, 30, 78)
     wt.sector = 55
@@ -255,13 +275,13 @@ test "a warning and the curtain gap use the exact combat coordinates" {
     assert f.markers.len() == 2 && f.markers[0].x == 25.5 && f.markers[1].x == 82.5
 }
 
-test "native hangar mouse selects cards without bombing, alarm tucks prow, and hard hull starts clean" {
+test "native hangar mouse selects cards without bombing, alarm tucks prow, and undamaged 1-hull rookie starts clean" {
     let g = Game.new(76, 46, 91)
     g.difficulty = 2
     assert g.native(NativeInput { key: 32, down: 1 })
-    assert g.world.difficulty == 2 && g.world.lives == 2
+    assert g.world.difficulty == 2 && g.world.lives == 1 && g.world.max_lives() == 1
 
-    // Fresh Hard-mode ship (2 lives) must not emit smoke/fire damage particles (kind 6).
+    // Undamaged 1/1 Hull rookie ship must NOT emit smoke/fire damage particles (kind 6).
     let f = Flight {}
     f.battle(g.world, 0.0, 1.0)
     for p in f.particles { assert p.kind != 6.0 }
@@ -275,19 +295,60 @@ test "native hangar mouse selects cards without bombing, alarm tucks prow, and h
     for o in f2.objects { if o.mesh == 16.0 && o.y <= -8.5 { saw_tucked = true } }
     assert saw_tucked
 
-    // In hangar mode, mouse motion highlights the card under the pointer and click installs it without bombing.
+    // In hangar bay mode, hit-tested pointer events (-4) buy upgrades with Credits, launch on slot 6, and obey lock.
+    g.world.credits = 180
     g.world.upgrade_pending = true
     g.tick()
-    assert g.upgrading
-    // The click that dropped the last bomb of the fight must not install anything.
-    assert g.native(NativeInput { key: -2, down: 1, x: (38 * CELL).to_i32(), y: (20 * CELL).to_i32() })
-    assert g.upgrading && g.world.upg_hull == 0
+    assert g.upgrading && g.upgrade_pick == 0
+    // The click that dropped the last bomb of the fight must not install anything during HANGAR_LOCK.
+    assert g.native(NativeInput { key: -4, down: 1, x: 1, y: 0 })
+    assert g.upgrading && g.world.upg_shield == 0
     for _ in 0..HANGAR_LOCK { g.tick() }
     let bombs_before = g.world.bombs
-    assert g.native(NativeInput { key: -2, down: 0, x: (70 * CELL).to_i32(), y: (20 * CELL).to_i32() })
-    assert g.upgrade_pick == 2 && g.mouse is .None
-    assert g.native(NativeInput { key: -2, down: 1, x: (38 * CELL).to_i32(), y: (20 * CELL).to_i32() })
-    assert !g.upgrading && g.world.upg_hull == 1 && g.world.bombs == bombs_before
+    // Empty space (-1) hover and click do nothing (keeping the highlighted slot 1 unchanged).
+    assert g.native(NativeInput { key: -4, down: 0, x: -1, y: 0 }) && g.upgrade_pick == 1
+    assert g.native(NativeInput { key: -4, down: 1, x: -1, y: 0 }) && g.upgrading && g.world.bombs == bombs_before
+    // Hovering slot 4 highlights it; clicking slot 1 installs Shield (75 CR) and stays in the bay!
+    assert g.native(NativeInput { key: -4, down: 0, x: 4, y: 0 })
+    assert g.upgrade_pick == 4 && g.mouse is .None
+    let events_before = g.replay().events.len()
+    assert g.native(NativeInput { key: -4, down: 1, x: 1, y: 0 })
+    assert g.upgrading && g.world.upg_shield == 1 && g.world.credits == 105 && g.world.bombs == bombs_before
+    assert g.replay().events.len() == events_before + 1
+    // Clicking slot 4 installs Nova Blast (75 CR), leaving 30 CR -> focus glides to LAUNCH (6).
+    assert g.native(NativeInput { key: -4, down: 1, x: 4, y: 0 })
+    assert g.upgrading && g.world.upg_blast == 1 && g.world.credits == 30 && g.upgrade_pick == HANGAR_LAUNCH
+    // Clicking slot 6 (LAUNCH) leaves the hangar and records Launch.
+    assert g.native(NativeInput { key: -4, down: 1, x: HANGAR_LAUNCH, y: 0 })
+    assert !g.upgrading && g.replay().events.len() == events_before + 3
+}
+
+test "window hangar hit-testing matches all 6 system modules and Launch button across portrait and landscape" {
+    provide { Video } {
+        for size in [(600i32, 900i32), (480, 800), (1280, 720), (1920, 1080), (2560, 1080)] {
+            let wf = size.0.to_f32()
+            let hf = size.1.to_f32()
+            // Sample a dense grid across the window and verify every single slot 0..=6 is hit, non-overlapping, and disjoint from empty space.
+            let hits: [u64; 7] = [0; 7]
+            let empty_hits: u64 = 0
+            let steps_x: i64 = 48
+            let steps_y: i64 = 48
+            for gy in 0..steps_y {
+                let py = (gy.to_f32() + 0.5) * hf / steps_y.to_f32()
+                for gx in 0..steps_x {
+                    let px = (gx.to_f32() + 0.5) * wf / steps_x.to_f32()
+                    let slot = Video.hangar_slot(size.0, size.1, px, py)
+                    assert slot >= -1 && slot <= 6
+                    if slot >= 0 { hits[slot.to_u64()] += 1 } else { empty_hits += 1 }
+                }
+            }
+            for s in 0..7u64 { assert hits[s] >= 4 }
+            assert empty_hits >= 50
+            // Top-left header area and bottom-left showcase corner always return -1.
+            assert Video.hangar_slot(size.0, size.1, 4.0, 4.0) == -1
+            assert Video.hangar_slot(size.0, size.1, wf - 4.0, 4.0) == -1
+        }
+    }
 }
 
 test "a frame between two steps shows everything where it was in between" {
@@ -546,7 +607,7 @@ test "a demo in the window ends with a click, a key or the pad, and only then a 
     // Another view or moving the mouse doesn't end it, a click starts a run.
     assert g.native(NativeInput { key: -3 }) && g.native(NativeInput { key: -2, x: 100, y: 100 }) && g.attract
     assert g.native(NativeInput { key: -2, down: 1, x: 100, y: 100 })
-    assert g.phase == .Playing && g.world.width == 76 && g.world.sector == 1 && g.world.bombs == 2
+    assert g.phase == .Playing && g.world.width == 76 && g.world.sector == 1 && g.world.bombs == 1
 }
 
 test "window shows training fins and a live fire matte, then a confirmed charge tag" {
@@ -566,4 +627,196 @@ test "window shows training fins and a live fire matte, then a confirmed charge 
     let payout = false
     for m in f.markers { if m.kind == 6 && m.value == 24 { payout = true } }
     assert payout
+}
+
+test "a held Bullet Time shot stays still between frames instead of stepping backward" {
+    let w = World.new(76, 46, 31)
+    w.start_at_faction(3)
+    w.warp = 9999
+    w.safe = 9999
+    w.overdrive_left = 200
+    w.step = 3
+    w.foe_shots.push(Shot { x: 30 * CELL, y: 15 * CELL, dx: 12, dy: 40 })
+    // Step 4 is a Space SI Bullet Time hold tick: the shot stands still.
+    w.advance(Steer {})
+    assert w.foe_shots.len() == 1 && w.foe_shots[0].went_x == 0 && w.foe_shots[0].went_y == 0
+    let f0 = Flight {}
+    let f5 = Flight {}
+    let f1 = Flight {}
+    f0.battle(w, 0.0, 1.0, true)
+    f5.battle(w, 0.5, 1.0, true)
+    f1.battle(w, 1.0, 1.0, true)
+    let (p0, p5, p1) = ((-1.0f32, -1.0f32), (-1.0f32, -1.0f32), (-1.0f32, -1.0f32))
+    for p in f0.particles { if p.kind == 3.0 { p0 = (p.x, p.y) } }
+    for p in f5.particles { if p.kind == 3.0 { p5 = (p.x, p.y) } }
+    for p in f1.particles { if p.kind == 3.0 { p1 = (p.x, p.y) } }
+    assert p0.0 > 0.0 && (p0.0 - p5.0).abs() < 0.001 && (p0.1 - p5.1).abs() < 0.001
+    assert (p0.0 - p1.0).abs() < 0.001 && (p0.1 - p1.1).abs() < 0.001
+
+    // Step 5 moves normally: lag 0.5 sits halfway between lag 1.0 and lag 0.0.
+    w.advance(Steer {})
+    assert w.foe_shots[0].went_x == 12 && w.foe_shots[0].went_y == 40
+    let m0 = Flight {}
+    let m5 = Flight {}
+    let m1 = Flight {}
+    m0.battle(w, 0.0, 1.0, true)
+    m5.battle(w, 0.5, 1.0, true)
+    m1.battle(w, 1.0, 1.0, true)
+    let (q0, q5, q1) = ((-1.0f32, -1.0f32), (-1.0f32, -1.0f32), (-1.0f32, -1.0f32))
+    for p in m0.particles { if p.kind == 3.0 { q0 = (p.x, p.y) } }
+    for p in m5.particles { if p.kind == 3.0 { q5 = (p.x, p.y) } }
+    for p in m1.particles { if p.kind == 3.0 { q1 = (p.x, p.y) } }
+    assert q0.1 > q1.1 && (q5.0 * 2.0 - q0.0 - q1.0).abs() < 0.001 && (q5.1 * 2.0 - q0.1 - q1.1).abs() < 0.001
+}
+
+test "window defeat report names the final hazard while posthumous victory keeps the win news" {
+    let g = Game.new(76, 46, 5)
+    let _ = g.native(NativeInput { key: 32, down: 1 })
+    g.world.safe = 0
+    g.world.shield = 0
+    g.world.lives = 1
+    g.world.bombs = 1
+    g.world.foe_shots.push(Shot { x: g.world.ship_x + 2 * CELL, y: g.world.ship_y, dx: 0, dy: 0, curtain: true })
+    g.tick()
+    assert g.phase == .Over && g.news() == "HIT BY CURTAIN WALL  //  1 BOMB UNUSED"
+    // Posthumous Architect victory suppresses the defeat cause in news.
+    g.world.sector = TOTAL_LEVELS
+    g.world.victory = VICTORY_STEPS
+    g.world.boss_cleared = true
+    assert g.last_shot_win() && g.news() == ""
+}
+
+test "title catalog link and asset catalog hit-testing and 3D showcase work across landscape and portrait" {
+    provide { Video } {
+        // 1. Title screen [K] CATALOG link button hits cleanly across portrait and landscape windows.
+        for size in [(600i32, 900i32), (1280, 720), (1920, 1080)] {
+            let wf = size.0.to_f32()
+            let hf = size.1.to_f32()
+            let hits: u64 = 0
+            for gy in 0..36i64 {
+                for gx in 0..36i64 {
+                    if Video.title_slot(size.0, size.1, (gx.to_f32() + 0.5) * wf / 36.0, (gy.to_f32() + 0.5) * hf / 36.0) == 1 {
+                        hits += 1
+                    }
+                }
+            }
+            assert hits > 0 && Video.title_slot(size.0, size.1, 4.0, 4.0) == 0
+        }
+
+        // 2. Asset Catalog hit-testing covers all 4 tabs, 8 list rows, scroll buttons, action & back cleanly.
+        for size in [(600i32, 900i32), (1280, 720), (1920, 1080)] {
+            let wf = size.0.to_f32()
+            let hf = size.1.to_f32()
+            let tab_hits: [u64; 4] = [0; 4]
+            let row_hits: [u64; 8] = [0; 8]
+            let up_hits: u64 = 0
+            let dn_hits: u64 = 0
+            let act_hits: u64 = 0
+            let back_hits: u64 = 0
+            for gy in 0..64i64 {
+                for gx in 0..64i64 {
+                    let s = Video.catalog_slot(size.0, size.1, (gx.to_f32() + 0.5) * wf / 64.0, (gy.to_f32() + 0.5) * hf / 64.0)
+                    if s >= 0 && s < 4 { tab_hits[s.to_u64()] += 1 }
+                    else if s >= 10 && s < 18 { row_hits[(s - 10).to_u64()] += 1 }
+                    else if s == 20 { up_hits += 1 }
+                    else if s == 21 { dn_hits += 1 }
+                    else if s == 30 { act_hits += 1 }
+                    else if s == 31 { back_hits += 1 }
+                }
+            }
+            for i in 0..4u64 { assert tab_hits[i] > 0 }
+            for i in 0..8u64 { assert row_hits[i] > 0 }
+            assert up_hits > 0 && dn_hits > 0 && act_hits > 0 && back_hits > 0
+            assert Video.catalog_slot(size.0, size.1, 2.0, 2.0) == -1
+        }
+    }
+
+    // 3. Native pointer & wheel events navigate the catalog, play SFX, and exit cleanly.
+    let g = Game.new(106, 30, 99)
+    let key_k: i32 = 'k'
+    assert g.native(NativeInput { key: key_k, down: 1 }) && g.phase == .Catalog
+    assert g.native(NativeInput { key: -5, down: 1, x: 2, y: 0 }) && g.cat_tab == 2
+    g.world.sounds.clear()
+    assert g.native(NativeInput { key: -5, down: 1, x: 13, y: 0 }) && g.cat_index == 3 && g.world.sounds.len() == 1
+    assert g.native(NativeInput { key: -5, down: 2, x: 23, y: 0 }) && g.cat_index == 4
+    assert g.native(NativeInput { key: -5, down: 2, x: 22, y: 0 }) && g.cat_index == 3
+    assert g.native(NativeInput { key: -5, down: 1, x: 31, y: 0 }) && g.phase == .Title
+
+    // 4. 3D catalog showcase emits valid meshes for every single item across all 4 tabs!
+    g.open_catalog()
+    for tab in 0..CATALOG_TABS {
+        g.catalog_select_tab(tab)
+        for idx in 0..catalog_count(tab) {
+            g.cat_index = idx
+            let f = Flight {}
+            f.catalog_bay(g, 106.0, 1.5, false)
+            assert !f.objects.is_empty()
+            for o in f.objects {
+                let id = o.mesh.floor().to_i64()
+                assert id >= 0 && id < 41
+            }
+        }
+    }
+}
+
+test "SFBM binary mesh decoder, base64 codec and live directory override loader work cleanly" {
+    // Build a valid 1-material, 3-vertex, 1-face SFBM v1 triangle facing +Z (out toward player).
+    let b = std.bytes.Bytes.new()
+    b.push_str("SFBM")
+    b.push_u16_le(1)    // version 1
+    b.push_u16_le(1)    // 1 material
+    b.push_u16_le(3)    // 3 vertices
+    b.push_u16_le(1)    // 1 face
+    // Material 0: cyan (0x20, 0xF0, 0xFF), shine = 2.0 (512 in q8).
+    b.push_byte(0x20); b.push_byte(0xF0); b.push_byte(0xFF); b.push_byte(0)
+    b.push_u16_le(512)
+    // Vertices in q9 (512 = 1.0 unit): (0,0,0), (1,0,0), (0,1,0) -> (b-a)x(c-a) = +Z!
+    b.push_u16_le(0); b.push_u16_le(0); b.push_u16_le(0)
+    b.push_u16_le(512); b.push_u16_le(0); b.push_u16_le(0)
+    b.push_u16_le(0); b.push_u16_le(512); b.push_u16_le(0)
+    // Face 0: (0, 1, 2), mat 0.
+    b.push_u16_le(0); b.push_u16_le(1); b.push_u16_le(2); b.push_u16_le(0)
+    let raw = std.bytes.Bytes.into_vec(move b)
+
+    let .Some(model) = decode_sfbm(raw.view_of()) else { assert false; return }
+    assert model.faces.len() == 1
+    let f = model.faces[0]
+    assert (f.normal.z - 1.0).abs() < 0.001 && (f.shine - 2.0).abs() < 0.001
+    assert (f.b.x - 1.0).abs() < 0.001 && (f.c.y - 1.0).abs() < 0.001
+
+    // Reject truncated, wrong magic, wrong version, and out-of-range indices safely.
+    assert decode_sfbm(raw[0..10]) is .None
+    let bad = raw.clone()
+    bad[0] = 'X'
+    assert decode_sfbm(bad.view_of()) is .None
+    let bad_ver = raw.clone()
+    bad_ver[4] = 2
+    assert decode_sfbm(bad_ver.view_of()) is .None
+    let bad_idx = raw.clone()
+    bad_idx[raw.len() - 4] = 9
+    assert decode_sfbm(bad_idx.view_of()) is .None
+
+    // Base64 decoding handles whitespace and rejects invalid characters.
+    let .Some(hi) = decode_base64("U0ZC\nTQ==") else { assert false; return }
+    assert hi.len() == 4 && hi[0] == 'S' && hi[1] == 'F' && hi[2] == 'B' && hi[3] == 'M'
+    assert decode_base64("@@@!") is .None
+
+    // Live directory loader replaces only matching slots via MemFs and keeps others intact.
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mods") catch { std.sys.IoError => assert false }
+        std.sys.Fs.write("/mods/viper.sfbm", raw) catch { std.sys.IoError => assert false }
+        std.sys.Fs.write("/mods/ship.sfbm", bad) catch { std.sys.IoError => assert false }
+        let models = Models.new()
+        let ship_faces_before = models.ship.faces.len()
+        let count = models.load_dir("/mods")
+        assert count == 1 && models.viper.faces.len() == 1 && models.ship.faces.len() == ship_faces_before
+        assert !models.apply_override("nonexistent_slot", move model)
+
+        // Reverse export: encode_sfbm round-trips the real VALKYRIE-IX ship with valid outward normals.
+        let ship_bytes = encode_sfbm(models.ship)
+        let .Some(rt_ship) = decode_sfbm(ship_bytes.view_of()) else { assert false; return }
+        assert rt_ship.faces.len() > 400 && rt_ship.faces.len() <= models.ship.faces.len()
+        for rf in rt_ship.faces { assert (rf.normal.size() - 1.0).abs() < 0.002 }
+        assert models.export_dir("/exported") == 41
+    }
 }

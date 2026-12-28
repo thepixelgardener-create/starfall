@@ -9,7 +9,47 @@
 namespace starfall
 
 @derive(Copy, Eq)
-pub enum Pattern { Lull, Patrol, Vee, Wall, Weave, Shower, Swarm, Dive, Battery, Supply, Pincer, Squadron, Belt, Canyon, Armada, Blockade, Gunships }
+pub enum Pattern {
+    Lull, Patrol, Vee, Wall, Weave, Shower, Swarm, Dive, Battery, Supply, Pincer, Squadron,
+    Belt, Canyon, Armada, Blockade, Gunships, Crossfire, Gauntlet, Ambush, Vortex, Convoy,
+    Outposts, MissileRun, ViperWing,
+}
+
+/// Per-sector combat twist adding pacing and tactical variety across the 100-level campaign.
+@derive(Copy, Eq)
+pub enum SectorEvent { Standard, MeteorStorm, BountyHunt, IonSurge, Siege, SwarmRush }
+
+pub fn SectorEvent.id(e: SectorEvent) -> i32 {
+    match e { .Standard => 0, .MeteorStorm => 1, .BountyHunt => 2, .IonSurge => 3, .Siege => 4, .SwarmRush => 5 }
+}
+
+pub fn SectorEvent.name(e: SectorEvent) -> str {
+    match e {
+        .Standard => ""
+        .MeteorStorm => "METEOR DRIFT"
+        .BountyHunt => "BOUNTY HUNT"
+        .IonSurge => "ION SURGE"
+        .Siege => "HEAVY SIEGE"
+        .SwarmRush => "SWARM RUSH"
+    }
+}
+
+/// Deterministic sector twist for `level` so consecutive levels vary rhythm and risk/reward.
+pub fn sector_event_for(level: u64) -> SectorEvent {
+    let n = level_number(level)
+    if n == 1 || is_boss_level(n) { return .Standard }
+    if n == 2 { return .BountyHunt }
+    if n == 3 { return .MeteorStorm }
+    if n == 4 { return .IonSurge }
+    match (n * 7 + level_zone(n) * 3) % 6 {
+        1 => .MeteorStorm
+        2 => .BountyHunt
+        3 => .IonSurge
+        4 => .Siege
+        5 => .SwarmRush
+        _ => .Standard
+    }
+}
 
 /// The four enemy factions spanning levels 1–100 (25 levels each).
 @derive(Copy, Eq)
@@ -27,7 +67,7 @@ pub struct Tally { sent: u64 = 0, lost: u64 = 0, settled: bool = false }
 /// `at`, a `sector_step`. `dx` replaces its sideways speed when `steer` is set.
 @derive(Copy)
 pub struct Pending {
-    kind: FoeKind, x: i64, y: i64 = 0, at: u64, wave: u64 = 0, loot: bool = false,
+    kind: FoeKind, x: i64, y: i64 = 0, at: u64, wave: u64 = 0, loot: bool = false, bounty: bool = false,
     hold: i64 = 0, stay: u64 = 0, dx: i64 = 0, steer: bool = false, crystal: bool = false,
 }
 
@@ -220,6 +260,14 @@ pub fn Pattern.name(p: Pattern) -> str {
         .Armada => "HEAVY ARMADA"
         .Blockade => "SHIELD WALL"
         .Gunships => "ROCKET WING"
+        .Crossfire => "CROSSFIRE"
+        .Gauntlet => "GAUNTLET"
+        .Ambush => "FLANK RAID"
+        .Vortex => "RING VORTEX"
+        .Convoy => "HEAVY CONVOY"
+        .Outposts => "ROCK STATIONS"
+        .MissileRun => "MISSILE SALVO"
+        .ViperWing => "VIPER WING"
     }
 }
 
@@ -233,27 +281,39 @@ pub fn wave_name(w: World) -> str {
         return "BOSS"
     }
     if w.warp > 0 { return "WARP" }
-    if w.sector_step >= level_steps(w.sector) { return if is_boss_level(w.sector) { "INBOUND" } else { "CLEAR" } }
+    if w.sector_step >= level_steps(w.sector) {
+        return if is_boss_level(w.sector) && w.foes.is_empty() && w.queue.is_empty() { "INBOUND" } else { "LAST ENEMIES" }
+    }
     if w.wave_at < w.plan.len() { return w.plan[w.wave_at].pattern.name() }
     ""
 }
 
 priv fn wave(pattern: Pattern, steps: u64, flip: bool) -> Wave { Wave { pattern, steps, flip } }
 
-/// Faction-specific wave pool so each 25-level act has an unmistakable combat identity.
-priv fn faction_pool(f: Faction, surface: bool) -> [Pattern; 8] {
+/// Faction-specific 15-pattern wave pool so each 25-level act has a distinct combat identity
+/// while preserving `.Dive`, `.Belt`, `.Wall`, asteroid stations, missile corvettes and vipers in every faction.
+priv fn faction_pool(f: Faction, surface: bool) -> [Pattern; 15] {
     match f {
-        .Machines => if surface { [.Canyon, .Battery, .Wall, .Dive, .Armada, .Blockade, .Gunships, .Squadron] }
-            else { [.Battery, .Wall, .Armada, .Vee, .Squadron, .Blockade, .Gunships, .Dive] }
-        .SpaceAliens => if surface { [.Dive, .Canyon, .Weave, .Swarm, .Blockade, .Gunships, .Pincer, .Belt] }
-            else { [.Dive, .Weave, .Swarm, .Blockade, .Pincer, .Gunships, .Belt, .Shower] }
-        .Tau => if surface { [.Canyon, .Squadron, .Battery, .Pincer, .Armada, .Blockade, .Gunships, .Dive] }
-            else { [.Squadron, .Armada, .Pincer, .Battery, .Dive, .Blockade, .Gunships, .Wall] }
-        .SpaceSI => [.Armada, .Squadron, .Pincer, .Belt, .Dive, .Blockade, .Gunships, .Wall]
+        .Machines => if surface {
+            [.Canyon, .Outposts, .Crossfire, .Wall, .Dive, .MissileRun, .Convoy, .Blockade, .Gunships, .ViperWing, .Squadron, .Gauntlet, .Ambush, .Belt, .Battery]
+        } else {
+            [.Battery, .Outposts, .Crossfire, .Wall, .MissileRun, .Convoy, .Squadron, .Blockade, .Gunships, .ViperWing, .Dive, .Gauntlet, .Ambush, .Armada, .Belt]
+        }
+        .SpaceAliens => if surface {
+            [.Dive, .Canyon, .Vortex, .Outposts, .Swarm, .ViperWing, .Ambush, .Blockade, .MissileRun, .Gunships, .Pincer, .Belt, .Gauntlet, .Wall, .Weave]
+        } else {
+            [.Dive, .Vortex, .Outposts, .Weave, .ViperWing, .Swarm, .Ambush, .Blockade, .MissileRun, .Pincer, .Gunships, .Belt, .Gauntlet, .Wall, .Shower]
+        }
+        .Tau => if surface {
+            [.Canyon, .Squadron, .ViperWing, .Crossfire, .Outposts, .Pincer, .Convoy, .MissileRun, .Blockade, .Gunships, .Dive, .Ambush, .Vortex, .Wall, .Belt]
+        } else {
+            [.Squadron, .Crossfire, .ViperWing, .Armada, .Outposts, .Pincer, .Convoy, .MissileRun, .Dive, .Blockade, .Gunships, .Ambush, .Vortex, .Wall, .Belt]
+        }
+        .SpaceSI => [.Vortex, .Crossfire, .ViperWing, .Armada, .Outposts, .Squadron, .MissileRun, .Pincer, .Belt, .Dive, .Blockade, .Gunships, .Ambush, .Convoy, .Wall]
     }
 }
 
-/// Builds a deterministic wave script for any level 1..=100+ matching its faction and zone.
+/// Builds a deterministic, non-repeating wave script for levels 1..=100+ matching faction and zone.
 /// Non-boss levels run `SECTOR_STEPS` (1,200 ticks = 20 s); boss levels run `BOSS_LEVEL_STEPS` (1,500 ticks = 25 s).
 pub fn level_script(level: u64) -> Vec<Wave> {
     let s = std.num.max(level, 1)
@@ -261,17 +321,30 @@ pub fn level_script(level: u64) -> Vec<Wave> {
     let surface = is_surface(s)
     let pool = faction_pool(f, surface)
     let idx = (s - 1) % TOTAL_LEVELS
-    let flip = (idx % 2) == 1
-    // Level 1 opens with a crisp, readable onboarding rhythm into The Machines.
+    let flip = ((idx + idx / 5) % 2) == 1
+    // Hand-crafted Act I opening (Levels 1-4) showcases varied ships, asteroid turret/rocket stations & missiles early!
     if s == 1 {
-        return [wave(.Patrol, 210, false), wave(.Vee, 210, false), wave(.Supply, 210, true),
-                wave(.Wall, 420, false), wave(.Lull, 150, false)]
+        return [wave(.Patrol, 210, false), wave(.Vee, 210, false), wave(.Ambush, 240, true),
+                wave(.Wall, 420, false), wave(.Lull, 120, false)]
     }
-    let p0 = pool[(idx * 5 + 0) % 8]
-    let p1 = pool[(idx * 5 + 1) % 8]
-    let p2 = pool[(idx * 5 + 2) % 8]
-    let p3 = pool[(idx * 5 + 3) % 8]
-    // Ensure any Squadron wave always gets at least 300 ticks (>= SQUAD_EVERY + SQUAD_LEAVES).
+    if s == 2 {
+        return [wave(.Outposts, 300, false), wave(.ViperWing, 270, true), wave(.MissileRun, 270, false),
+                wave(.Gauntlet, 240, true), wave(.Lull, 120, false)]
+    }
+    if s == 3 {
+        return [wave(.Dive, 270, true), wave(.Outposts, 270, false), wave(.Blockade, 270, true),
+                wave(.Gunships, 270, false), wave(.Lull, 120, false)]
+    }
+    if s == 4 {
+        return [wave(.Squadron, 300, false), wave(.MissileRun, 240, true), wave(.Armada, 270, false),
+                wave(.Crossfire, 270, true), wave(.Lull, 120, false)]
+    }
+    // Non-repeating mixed hash across the 15-entry faction pool so all 80 regular levels stay distinct.
+    let stride = 1 + (idx / 15) % 4 * 2
+    let p0 = pool[(idx * 5 + idx / 3) % 15]
+    let p1 = pool[(idx * 5 + idx / 3 + stride) % 15]
+    let p2 = pool[(idx * 5 + idx / 3 + stride * 2 + 1) % 15]
+    let p3 = pool[(idx * 5 + idx / 3 + stride * 3 + 2) % 15]
     if is_boss_level(s) {
         let s0: u64 = 300
         let s1: u64 = if p1 == .Squadron { 300 } else { 240 }
@@ -287,16 +360,26 @@ pub fn level_script(level: u64) -> Vec<Wave> {
             wave(.Lull, sl, false),
         ]
     }
-    let third = if s % 2 == 0 { Pattern.Supply } else { p2 }
-    let s1: u64 = if p1 == .Squadron { 300 } else { 240 }
-    let s2: u64 = if third == .Squadron { 300 } else if p1 == .Squadron { 210 } else { 240 }
-    let s3: u64 = if third == .Squadron { 240 } else if p1 == .Squadron { 270 } else { 300 }
-    let sl: u64 = 1200 - (300 + s1 + s2 + s3)
+    // Scarce supply runs (every 4th regular level) plus varied slot tempos with >= 120-tick lull.
+    let third = if s % 4 == 0 { Pattern.Supply } else { p2 }
+    let cadence = idx % 3
+    let base0: u64 = if p0 == .Squadron { 300 } else if cadence == 0 { 300 } else { 270 }
+    let base1: u64 = if p1 == .Squadron { 300 } else if cadence == 2 && base0 < 300 { 270 } else { 240 }
+    let base2: u64 = if third == .Squadron { 300 } else if cadence == 1 && base0 + base1 <= 540 { 270 } else { 240 }
+    let base3: u64 = if p3 == .Squadron { 300 } else if base0 + base1 + base2 > 810 { 240 } else { 270 }
+    if base0 + base1 + base2 + base3 > 1080 {
+        let over = base0 + base1 + base2 + base3 - 1080
+        if p3 != .Squadron && base3 >= 210 + over { base3 -= over }
+        else if third != .Squadron && base2 >= 210 + over { base2 -= over }
+        else if p1 != .Squadron && base1 >= 210 + over { base1 -= over }
+        else if p0 != .Squadron && base0 >= 210 + over { base0 -= over }
+    }
+    let sl: u64 = 1200 - (base0 + base1 + base2 + base3)
     [
-        wave(p0, 300, flip),
-        wave(p1, s1, !flip),
-        wave(third, s2, flip),
-        wave(p3, s3, !flip),
+        wave(p0, base0, flip),
+        wave(p1, base1, !flip),
+        wave(third, base2, flip),
+        wave(p3, base3, !flip),
         wave(.Lull, sl, false),
     ]
 }
@@ -318,13 +401,15 @@ pub fn World.lay_out(mut w: World) {
         let surface = is_surface(w.sector)
         for wv in mut plan {
             if w.roll(2) == 0 {
-                let pattern = remix(f, surface, wv.pattern, w.roll(8))
+                let pattern = remix(f, surface, wv.pattern, w.roll(15))
                 // A short slot cannot fit both squadron arrivals and their coordinated volley.
                 if pattern != .Squadron || wv.steps >= 300 { wv.pattern = pattern }
             }
             wv.flip = w.roll(2) == 0
         }
     }
+    w.sector_event = sector_event_for(w.sector)
+    w.bounty_sent = false
     w.drill_lane = 0
     w.tallies.clear()
     for _ in 0..plan.len() { w.tallies.push(Tally {}) }
@@ -369,6 +454,23 @@ priv fn World.lead(mut w: World) {
     if w.warp > 0 { return }
     w.sector_step += 1
     if w.sector == 1 { w.wing_drill() }
+    if w.sector_step == 1 && w.sector_event != .Standard {
+        w.announce(w.sector_event.name(), 85)
+    }
+    // Sector-wide tactical twist events (deterministic, zero unfair spawns).
+    if w.sector_event == .MeteorStorm && w.sector_step > 90 && w.sector_step + 150 < level_steps(w.sector)
+        && w.sector_step % 150 == 0 && w.foes.len() + 2 <= FOE_LIMIT {
+        let from_right = (w.sector_step / 150) % 2 == 1
+        let x = if from_right { w.width - 8 } else { 1 }
+        let dx: i64 = if from_right { -11 } else { 11 }
+        w.herald(Pending { kind: .Rock, x, at: 0, dx, steer: true, crystal: (w.sector_step / 150) % 2 == 0 })
+    }
+    if w.sector_event == .BountyHunt && !w.bounty_sent && w.sector_step == 480 && w.foes.len() < FOE_LIMIT {
+        w.bounty_sent = true
+        let bx = w.across(1, 2, w.sector % 2 == 1, 9)
+        w.herald(Pending { kind: .Cruiser, x: bx, at: 0, hold: (w.height / 5) * CELL, stay: 240, bounty: true })
+        w.announce("BOUNTY TARGET INBOUND", 75)
+    }
     w.release()
     w.settle()
     if w.boss_called {
@@ -493,6 +595,7 @@ priv fn World.release(mut w: World) {
     for p in due {
         let at = w.send(p.kind, p.x, p.y, p.wave)
         w.foes[at].loot = p.loot
+        w.foes[at].bounty = p.bounty
         if p.crystal { w.foes[at].crystallize() }
         // Without a place of its own, a kind that holds one takes its usual one.
         if p.stay > 0 {
@@ -521,6 +624,7 @@ priv fn World.settle(mut w: World) {
         if t.sent < 4 || t.lost > 0 || p == .Lull || p == .Patrol { continue }
         let points = t.sent * 20 * level_tier(w.sector)
         w.prizes.push(Prize { x: (w.width / 2 - 2) * CELL, y: (w.height / 3) * CELL, points: w.worth(points) })
+        w.credits += 55
         w.earn(points)
         w.sweeps += 1
         w.charge_overdrive(12)
@@ -533,9 +637,12 @@ priv fn World.settle(mut w: World) {
     }
 }
 
-/// The pickup the ship is shortest of.
+/// The pickup the ship is shortest of (respecting earned capacity limits).
 pub fn World.needed(w: World) -> DropKind {
-    if w.gun < MAX_GUN { .Gun } else if w.shield < MAX_SHIELD { .Shield } else { .Bomb }
+    if w.gun < w.max_gun() { .Gun }
+    else if w.shield < w.max_shield() { .Shield }
+    else if w.bombs < w.max_bombs() { .Bomb }
+    else { .Gun }
 }
 
 /// A column across the sky, `num / den` of the way over, mirrored when `flip`.
@@ -549,7 +656,8 @@ priv fn World.across(w: World, num: i64, den: i64, flip: bool, width: i64) -> i6
 priv fn World.pace(w: World, base: u64) -> u64 {
     let tier = level_tier(w.sector)
     let shorter = std.num.min(tier * 3, base / 2)
-    std.num.max((base - shorter) * 80 / std.num.max(w.width.to_u64(), 40), 14)
+    let raw = std.num.max((base - shorter) * 80 / std.num.max(w.width.to_u64(), 40), 14)
+    if w.sector_event == .SwarmRush { std.num.max(raw * 4 / 5, 12) } else { raw }
 }
 
 /// Sends ship `i` of squadron `n` in from a top corner. It dips across the sky and climbs into
@@ -604,10 +712,10 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
             let x = w.roll(w.width - 6)
             let pick = w.roll(100)
             let foe: FoeKind = match level_faction(w.sector) {
-                .Machines => if pick < 55 { .Scout } else if pick < 85 { .Gunner } else { .Rock }
-                .SpaceAliens => if pick < 45 { .Weaver } else if pick < 75 { .Dart } else { .Scout }
-                .Tau => if pick < 45 { .Striker } else if pick < 80 { .Scout } else { .Gunner }
-                .SpaceSI => if pick < 40 { .Striker } else if pick < 70 { .Weaver } else { .Dart }
+                .Machines => if pick < 40 { .Scout } else if pick < 65 { .Viper } else if pick < 85 { .Gunner } else { .Rock }
+                .SpaceAliens => if pick < 38 { .Weaver } else if pick < 66 { .Viper } else if pick < 85 { .Dart } else { .Scout }
+                .Tau => if pick < 38 { .Striker } else if pick < 66 { .Viper } else if pick < 86 { .Scout } else { .Gunner }
+                .SpaceSI => if pick < 35 { .Striker } else if pick < 62 { .Viper } else if pick < 82 { .Weaver } else { .Dart }
             }
             let _ = w.send(foe, if foe == .Weaver { std.num.clamp(x, 8, w.width - 13) } else { x }, 0, tag)
         }
@@ -685,7 +793,7 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
             for i in 0..guns {
                 let x = w.across(i * 2 + 1, guns * 2, flip != second, 7)
                 let hold = (w.height / 5 + (if i % 2 == 1 { 2 } else { 0 })) * CELL
-                w.herald(Pending { kind: .Gunner, x, at: 0, wave: tag, hold, stay: std.num.max(wave.steps / 2, 90) - 50, loot: second && i == 1 })
+                w.herald(Pending { kind: .Gunner, x, at: 0, wave: tag, hold, stay: std.num.max(wave.steps / 2, 90) - 50 })
             }
             if second || act_intensity >= 1 { let _ = w.send(.Scout, w.across(1, 2, false, 5), 0, tag) }
         }
@@ -771,7 +879,7 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
                 let hold = std.num.min((w.height * 2 / 5 + (i - (if second { 1 } else { 0 })) * 2) * CELL, (w.height - 10) * CELL)
                 let num = if walls == 2 { if second { 2 + i * 2 } else { 1 + i * 2 } } else { 2 }
                 let x = w.across(num, 5, flip, 11)
-                w.herald(Pending { kind: .Bulwark, x, at: 0, wave: tag, hold, stay, loot: second && i == 0 })
+                w.herald(Pending { kind: .Bulwark, x, at: 0, wave: tag, hold, stay })
             }
             for i in -1..=1i64 {
                 let _ = w.send(if second { .Weaver } else { .Scout }, std.num.clamp(w.across(1, 2, !flip, 5) + i * 9, 8, w.width - 13), -2 * i.abs(), tag)
@@ -786,13 +894,145 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
             for i in 0..count {
                 let hold = (2 + w.height / 7 + i * 2) * CELL
                 let x = w.across(i * 2 + 1, count * 2, flip != second, 9)
-                w.herald(Pending { kind: .Gunship, x, at: 0, wave: tag, hold, stay, loot: second && i == 0 })
+                w.herald(Pending { kind: .Gunship, x, at: 0, wave: tag, hold, stay })
             }
             if second {
                 w.herald(Pending { kind: .Dart, x: w.across(1, 4, flip, 3), at: 0, wave: tag })
                 w.herald(Pending { kind: .Dart, x: w.across(3, 4, flip, 3), at: 0, wave: tag })
             } else {
                 let _ = w.send(.Striker, if flip { 0 } else { w.width - 6 }, 0, tag)
+            }
+        }
+        // Synchronized outer-edge crossfire anchors with center lane pressure.
+        .Crossfire => {
+            if (t == 0 || t == wave.steps / 2) && w.foes.len() + 4 <= FOE_LIMIT {
+                let hold = (w.height / 4 + (if t > 0 { 3 } else { 0 })) * CELL
+                let stay = std.num.max(wave.steps / 2, 110) - 35
+                let left_kind: FoeKind = if act_intensity >= 1 { .Striker } else { .Gunner }
+                w.herald(Pending { kind: left_kind, x: 2, at: 0, wave: tag, hold, stay })
+                w.herald(Pending { kind: left_kind, x: w.width - 9, at: 0, wave: tag, hold, stay })
+            }
+            let every: u64 = if act_intensity >= 2 { 52 } else { 66 }
+            if t > 20 && t % every == 0 && room && !ends_soon {
+                let lane = ((t / every) % 3).to_i64()
+                let x = w.across(lane + 2, 6, flip, 5)
+                let _ = w.send(if (t / every) % 2 == 0 { .Scout } else { .Dart }, x, 0, tag)
+            }
+        }
+        // Winding destructible debris corridor with high-value crystal ore pockets.
+        .Gauntlet => {
+            let every: u64 = if act_intensity >= 2 { 54 } else { 66 }
+            if t % every != 0 || ends_soon || w.foes.len() + 8 > FOE_LIMIT { return }
+            let n = t / every
+            let bend_lanes: [i64; 6] = [1, 2, 3, 4, 3, 2]
+            let gap = w.across(bend_lanes[n % 6] * 2 + 1, 12, flip, 0)
+            let x: i64 = 1
+            let idx: u64 = 0
+            while x + 7 <= w.width {
+                if (x + 3 - gap).abs() >= 10 {
+                    if n % 2 == 1 && idx == 0 {
+                        let st_kind: FoeKind = if (n / 2) % 2 == 0 { .Outpost } else { .Silo }
+                        w.herald(Pending { kind: st_kind, x: std.num.min(x, w.width - 8), at: 0, wave: tag })
+                    } else {
+                        let crystal = n % 2 == 1 && idx == 1
+                        w.herald(Pending { kind: .Rock, x, at: 0, wave: tag, dx: 0, steer: true, crystal })
+                    }
+                    idx += 1
+                }
+                x += 9
+            }
+        }
+        // Curved edge-sweeping flank raiders with clear arrival heralds.
+        .Ambush => {
+            let every: u64 = if act_intensity >= 2 { 56 } else { 70 }
+            if t % every != 0 || !room || ends_soon { return }
+            let n = t / every
+            let from_right = (n % 2 == 1) != flip
+            let start_x = if from_right { w.width - 6 } else { 0 }
+            let goal_x = w.across(if n % 3 == 0 { 1 } else if n % 3 == 1 { 3 } else { 2 }, 4, from_right, 6)
+            let kind: FoeKind = if act_intensity >= 1 && n % 2 == 1 { .Striker } else { .Scout }
+            let idx = w.send(kind, start_x, 0, tag)
+            w.foes[idx].sweep(goal_x * CELL, (w.height / 5 + (n % 2).to_i64() * 3) * CELL, w.height * CELL / 4, 52, 85)
+            w.foes[idx].squad = .Leader
+            if n % 2 == 1 {
+                w.herald(Pending { kind: .Dart, x: w.across(1, 2, from_right, 3), at: 0, wave: tag })
+            }
+        }
+        // Counter-weaving spiral formations rich in grazes and Overdrive fuel.
+        .Vortex => {
+            let every: u64 = if act_intensity >= 2 { 48 } else { 60 }
+            if t % every != 0 || !room || ends_soon { return }
+            let n = t / every
+            let lx = std.num.clamp(w.across(1 + (n % 3).to_i64(), 6, flip, 5), 8, w.width - 13)
+            let rx = std.num.clamp(w.width - 5 - lx, 8, w.width - 13)
+            let _ = w.send(.Weaver, lx, 0, tag)
+            if (rx - lx).abs() >= 8 && w.foes.len() < FOE_LIMIT { let _ = w.send(.Weaver, rx, 0, tag) }
+            if n == 2 && w.foes.len() < FOE_LIMIT {
+                w.herald(Pending { kind: .Cruiser, x: w.across(1, 2, flip, 9), at: 0, wave: tag, hold: (w.height / 6) * CELL, stay: 160 })
+            }
+        }
+        // Armored Bulwark escorting a high-credit Bounty Cruiser down the center lane.
+        .Convoy => {
+            if t == 12 && w.foes.len() + 5 <= FOE_LIMIT {
+                let mid = w.across(1, 2, flip, 11)
+                let stay = std.num.max(wave.steps * 2 / 3, 140)
+                w.herald(Pending { kind: .Bulwark, x: mid, at: 0, wave: tag, hold: (w.height * 2 / 5) * CELL, stay })
+                w.herald(Pending { kind: .Cruiser, x: std.num.clamp(mid + 1, 0, w.width - 9), at: 0, wave: tag, hold: (w.height / 5) * CELL, stay, bounty: true })
+                let _ = w.send(.Viper, std.num.max(mid - 7, 1), -2, tag)
+                let _ = w.send(.Viper, std.num.min(mid + 13, w.width - 6), -2, tag)
+            } else if t == wave.steps / 2 && w.foes.len() + 3 <= FOE_LIMIT {
+                w.herald(Pending { kind: .Dart, x: w.across(1, 4, flip, 3), at: 0, wave: tag })
+                w.herald(Pending { kind: .Dart, x: w.across(3, 4, flip, 3), at: 0, wave: tag })
+            }
+        }
+        // Small Asteroid Gun & Rocket Turret Stations drifting through a rocky skirmish corridor!
+        .Outposts => {
+            let every: u64 = if act_intensity >= 2 { 86 } else { 102 }
+            if t % every != 0 || ends_soon || w.foes.len() + 4 > FOE_LIMIT { return }
+            let n = t / every
+            let left_kind: FoeKind = if n % 2 == 0 { .Outpost } else { .Silo }
+            let right_kind: FoeKind = if n % 2 == 0 { .Silo } else { .Outpost }
+            let lx = w.across(1, 4, flip, 8)
+            let rx = w.across(3, 4, flip, 8)
+            w.herald(Pending { kind: left_kind, x: lx, at: 0, wave: tag })
+            if w.width >= 66 {
+                w.herald(Pending { kind: right_kind, x: rx, at: 0, wave: tag })
+            }
+            if n % 2 == 1 {
+                let _ = w.send(.Viper, w.across(1, 2, flip, 6), 0, tag)
+            } else {
+                let _ = w.send(.Rock, w.across(1, 2, !flip, 7), -2, tag)
+            }
+        }
+        // Missile Corvettes & Asteroid Rocket Silos unleashing destructible homing missile salvos!
+        .MissileRun => {
+            if (t == 0 || t == wave.steps / 2) && w.foes.len() + 5 <= FOE_LIMIT {
+                let second = t > 0
+                let stay = std.num.max(wave.steps / 2, 110)
+                let hold = (2 + w.height / 7) * CELL
+                let count: i64 = if w.width >= 74 { 2 } else { 1 }
+                for i in 0..count {
+                    let bx = w.across(i * 2 + 1, count * 2, flip != second, 8)
+                    w.herald(Pending { kind: .Bomber, x: bx, at: 0, wave: tag, hold, stay })
+                }
+                w.herald(Pending { kind: .Silo, x: w.across(1, 2, flip != second, 8), at: 0, wave: tag })
+            } else if t == wave.steps / 4 && w.foes.len() + 2 <= FOE_LIMIT {
+                let _ = w.send(.Viper, if flip { 2 } else { w.width - 8 }, 0, tag)
+                let _ = w.send(.Viper, if flip { w.width - 8 } else { 2 }, 0, tag)
+            }
+        }
+        // Fast sweeping Viper fighter formations backed by an Asteroid Gun Outpost!
+        .ViperWing => {
+            let every: u64 = if act_intensity >= 2 { 58 } else { 72 }
+            if t % every != 0 || !room || ends_soon { return }
+            let n = t / every
+            let from_right = (n % 2 == 1) != flip
+            let start_x = if from_right { w.width - 6 } else { 0 }
+            let goal_x = w.across(if n % 3 == 0 { 1 } else if n % 3 == 1 { 3 } else { 2 }, 4, from_right, 6)
+            let idx = w.send(.Viper, start_x, 0, tag)
+            w.foes[idx].sweep(goal_x * CELL, (w.height / 5 + (n % 2).to_i64() * 2) * CELL, w.height * CELL / 5, 48, 95)
+            if n == 1 && w.foes.len() + 2 <= FOE_LIMIT {
+                w.herald(Pending { kind: .Outpost, x: w.across(1, 2, flip, 8), at: 0, wave: tag })
             }
         }
     }
@@ -910,7 +1150,7 @@ priv fn World.aim_kind(mut w: World, x: i64, y: i64, lean: i64, kind: u8) {
     let drop = std.num.max(w.ship_y - y, 4 * CELL)
     let dx = std.num.clamp((w.ship_x + 2 * CELL - x) * speed / drop, -40, 40)
     let dy = if kind == 1 { speed * 5 / 4 } else { speed }
-    w.foe_shots.push(Shot { x, y, dx: dx + lean, dy, kind })
+    w.emit_foe_shot(Shot { x, y, dx: dx + lean, dy, kind })
 }
 
 /// Fire from a boss. Six hulls supply the regular volleys between signature attacks.
@@ -970,9 +1210,9 @@ pub fn World.boss_fire(mut w: World, f: Foe) {
         if f.age % rate == 0 && f.age % 160 < 120 {
             let t = (f.age / rate % 24).to_i64()
             let dx = ((if t < 12 { t } else { 24 - t }) - 6) * 7
-            w.foe_shots.push(Shot { x, y, dx, dy: w.foe_shot_speed(), kind: 2 })
+            w.emit_foe_shot(Shot { x, y, dx, dy: w.foe_shot_speed(), kind: 2 })
             if phase >= 2 && f.age % (rate * 2) == 0 {
-                w.foe_shots.push(Shot { x, y, dx: -dx, dy: w.foe_shot_speed(), kind: 2 })
+                w.emit_foe_shot(Shot { x, y, dx: -dx, dy: w.foe_shot_speed(), kind: 2 })
             }
         }
     } else if f.design == 3 {
@@ -981,8 +1221,8 @@ pub fn World.boss_fire(mut w: World, f: Foe) {
         if beat % 12 == 0 && beat < 72 {
             let n = (beat / 12).to_i64()
             let col = if f.age / 150 % 2 == 0 { 2 + n * 4 } else { 22 - n * 4 }
-            w.foe_shots.push(Shot { x: f.x + col * CELL, y, dx: 0, dy: w.foe_shot_speed(), kind: 2 })
-            if phase >= 2 { w.foe_shots.push(Shot { x: f.x + (24 - col) * CELL, y, dx: 0, dy: w.foe_shot_speed(), kind: 2 }) }
+            w.emit_foe_shot(Shot { x: f.x + col * CELL, y, dx: 0, dy: w.foe_shot_speed(), kind: 2 })
+            if phase >= 2 { w.emit_foe_shot(Shot { x: f.x + (24 - col) * CELL, y, dx: 0, dy: w.foe_shot_speed(), kind: 2 }) }
         }
         if beat == 104 { for lean in [-22i64, 0, 22] { w.aim_kind(x, y, lean, 1) } }
     } else if f.design == 4 {
@@ -990,7 +1230,7 @@ pub fn World.boss_fire(mut w: World, f: Foe) {
         let rate: u64 = if phase >= 3 { 20 } else { 26 }
         if f.age % rate == 0 {
             let turn = (f.age / rate % 7).to_i64() * 6 - 18
-            for lean in [-34i64, 0, 34] { w.foe_shots.push(Shot { x, y, dx: turn + lean, dy: w.foe_shot_speed(), kind: 2 }) }
+            for lean in [-34i64, 0, 34] { w.emit_foe_shot(Shot { x, y, dx: turn + lean, dy: w.foe_shot_speed(), kind: 2 }) }
         }
         let sp = special_every(w)
         if phase >= 2 && f.age % (every * 2) == every / 2 && f.age % sp + 60 < sp {
@@ -1001,17 +1241,17 @@ pub fn World.boss_fire(mut w: World, f: Foe) {
         // The Space SI Singularity Engine: geometric 5-way harmonic star fans, 4-pillar lattices & phase-3 sweep.
         if f.age % (every * 2) == 0 { for lean in [-44i64, -22, 0, 22, 44] { w.aim_kind(x, y, lean, 2) } }
         if f.age % (every * 2) == every {
-            for side in [3i64, 9, 15, 21] { w.foe_shots.push(Shot { x: f.x + side * CELL, y: y + CELL, dx: 0, dy: w.foe_shot_speed() * 6 / 5, kind: 1 }) }
+            for side in [3i64, 9, 15, 21] { w.emit_foe_shot(Shot { x: f.x + side * CELL, y: y + CELL, dx: 0, dy: w.foe_shot_speed() * 6 / 5, kind: 1 }) }
         }
         if phase >= 2 && f.age % 15 == 0 {
             let t = (f.age / 15 % 16).to_i64()
-            w.foe_shots.push(Shot { x, y, dx: ((if t < 8 { t } else { 16 - t }) - 4) * 10, dy: w.foe_shot_speed(), kind: 2 })
+            w.emit_foe_shot(Shot { x, y, dx: ((if t < 8 { t } else { 16 - t }) - 4) * 10, dy: w.foe_shot_speed(), kind: 2 })
         }
     } else {
         // Siege Bastion (design 2): twin heavy rail cannons + staggered aimed mortar bursts.
         let cannons: u64 = if phase >= 2 { 34 } else { 44 }
         if f.age % cannons == 0 {
-            for side in [6i64, 18] { w.foe_shots.push(Shot { x: f.x + side * CELL, y: y + CELL, dx: 0, dy: w.foe_shot_speed() * 6 / 5, kind: 1 }) }
+            for side in [6i64, 18] { w.emit_foe_shot(Shot { x: f.x + side * CELL, y: y + CELL, dx: 0, dy: w.foe_shot_speed() * 6 / 5, kind: 1 }) }
         }
         if f.age % (every * 2) < 24 && f.age % 8 == 0 { w.aim_kind(x, y, 0, 2) }
     }
@@ -1029,7 +1269,7 @@ priv fn World.fire_parts(mut w: World, f: Foe, every: u64) {
                 let period: u64 = if w.boss_phase >= 3 { 80 } else if w.boss_phase == 2 { 96 } else { 120 }
                 let off: u64 = if p.kind == .LeftTurret { period / 4 } else { period * 3 / 4 }
                 if f.age % period == off {
-                    for lean in [-14i64, 14] { w.foe_shots.push(Shot { x, y, dx: lean, dy: w.foe_shot_speed() }) }
+                    for lean in [-14i64, 14] { w.emit_foe_shot(Shot { x, y, dx: lean, dy: w.foe_shot_speed() }) }
                 }
             }
             .ShieldPod => {}
@@ -1128,7 +1368,7 @@ priv fn World.fire_curtain_row(mut w: World, y: i64, offset: i64) {
     let speed = w.foe_shot_speed()
     while col < w.width {
         if (col - w.lane).abs() > 4 {
-            w.foe_shots.push(Shot { x: col * CELL, y: y + CELL, dx: 0, dy: speed, kind: 2, curtain: true })
+            w.emit_foe_shot(Shot { x: col * CELL, y: y + CELL, dx: 0, dy: speed, kind: 2, curtain: true })
         }
         col += 3
     }
@@ -1203,12 +1443,12 @@ priv fn World.rails(mut w: World, attack: Barrage, y: i64, speed: i64, rem: u64)
             (both, both)
         }
     }
-    if left { w.foe_shots.push(Shot { x: w.beam_x1, y, dx: 0, dy: fast, kind: 1 }) }
-    if right { w.foe_shots.push(Shot { x: w.beam_x2, y, dx: 0, dy: fast, kind: 1 }) }
+    if left { w.emit_foe_shot(Shot { x: w.beam_x1, y, dx: 0, dy: fast, kind: 1 }) }
+    if right { w.emit_foe_shot(Shot { x: w.beam_x2, y, dx: 0, dy: fast, kind: 1 }) }
 }
 
 priv fn World.pulse(mut w: World, x: i64, y: i64, dx: i64, dy: i64) {
-    w.foe_shots.push(Shot { x, y, dx, dy, kind: 2 })
+    w.emit_foe_shot(Shot { x, y, dx, dy, kind: 2 })
 }
 
 /// A central pulse with an equal number of spokes to either side. Sixteen units of
@@ -1255,7 +1495,7 @@ priv fn World.barrage(mut w: World, attack: Barrage, x: i64, y: i64, speed: i64,
             // Dodge the accelerating rockets, then thread two slow showers of slag.
             if rem == 48 {
                 for side in [-1i64, 1] {
-                    w.foe_shots.push(Shot { x: x + side * 9 * CELL, y, dx: side * 12, dy: speed * 2 / 3, kind: 3 })
+                    w.emit_foe_shot(Shot { x: x + side * 9 * CELL, y, dx: side * 12, dy: speed * 2 / 3, kind: 3 })
                 }
             }
             if rem == 30 || rem == 12 {

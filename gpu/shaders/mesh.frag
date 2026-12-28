@@ -20,7 +20,7 @@ const vec3 FILL_DIR = vec3(0.88, 0.18, 0.28);
 
 void main(){
     if(n.z<-.08) discard;
-    int mesh_id=int(v_angles.w+.5);
+    int mesh_id=int(floor(v_angles.w));
     // Razor-sharp faceted retro-3D shading (Star Fox / Outrun / Virtua aesthetic):
     // blend true triangle face normal with vertex normal for crisp chiseled polygon planes.
     vec3 fn=cross(dFdx(world),dFdy(world));
@@ -33,29 +33,38 @@ void main(){
     float ndl=max(0.,dot(N,KEY_LIGHT));
     // Subtle retro stepped/hardened metallic shading curve for crisp plane separation.
     float shade=mix(ndl,smoothstep(.08,.92,ndl),.45);
+    bool is_ship=mesh_id==0 || (mesh_id>=26 && mesh_id<=35);
     bool is_rock=(mesh_id>=5 && mesh_id<=8) || mesh_id==19;
     bool is_boss=(mesh_id>=9 && mesh_id<=11) || mesh_id==16 || mesh_id==20 || mesh_id==21;
     bool is_part=(mesh_id==17 || mesh_id==18);
     bool is_pickup=(mesh_id==12 || mesh_id==24 || mesh_id==25);
-    float spec_pow=is_rock ? 12. : (mesh_id==0 ? 74. : (is_pickup ? 88. : 56.));
-    float spec_gain=is_rock ? .22 : (mesh_id==0 ? 1.65 : (is_pickup ? 1.85 : 1.25));
+    float spec_pow=is_rock ? 12. : (is_ship ? 74. : (is_pickup ? 88. : 56.));
+    float spec_gain=is_rock ? .22 : (is_ship ? 1.65 : (is_pickup ? 1.85 : 1.25));
     float ndh=max(0.,dot(N,KEY_HALF));
     float spec=ndh>.001 ? pow(ndh,spec_pow)*spec_gain : 0.;
     float rim=pow(1.-clamp(N.z,0.,1.),2.6);
+    // Negative hit value renders a holographic blueprint preview for unpurchased Hangar upgrades!
+    if(v_angles.z<-.05){
+        float holo=-v_angles.z;
+        float scan=.60+.40*sin(world.y*4.5+local.z*7.0);
+        vec3 bp=surface.rgb*(.48+1.85*rim+shade*.42)*scan*holo;
+        color=vec4(bp,1.);
+        return;
+    }
     // High-contrast retro space lighting: deeper cool shadow, punchy warm-white key light.
     vec3 fill=vec3(.07,.09,.20)+vec3(1.48,1.26,1.18)*shade+max(0.,dot(N,FILL_DIR))*vec3(.36,.44,1.02);
     vec3 metal=surface.rgb;
     float emissive=surface.a;
 
-    if(mesh_id==0 && surface.a<.1) {
-        // Player starfighter: crisp aerospace micro-panel seams & glowing port/starboard wingtip nav strobes.
+    if(is_ship && surface.a<.1) {
+        // Player starfighter & modular upgrade hardware: aerospace micro-panel seams & wingtip strobes.
         vec2 q=vec2(abs(local.x),local.y);
         float seam=abs(fract(q.y*1.65-q.x*.75)-.5);
         float cut=abs(fract(q.x*2.6+.125)-.5);
         metal*=.74+.26*smoothstep(.003,.026,min(seam,cut));
-        if(q.x>2.68 && q.y>1.35 && q.y<2.10 && local.z>.25){
+        if(mesh_id==0 && q.x>2.32 && q.y>1.30 && q.y<1.98 && local.z>.05){
             metal=local.x<0. ? vec3(1.,.20,.14) : vec3(.12,1.,1.);
-            emissive+=1.45;
+            emissive+=1.35;
         }
     } else if(is_rock) {
         float stria=sin(local.x*3.7+sin(local.y*2.9)*1.4)*cos(local.z*4.1-local.x*1.8);
@@ -87,7 +96,7 @@ void main(){
     vec3 lit=metal*(fill*clamp(.80+local.z*.24,.40,1.26)+emissive)+spec*vec3(.82,1.0,1.42);
     // Electrifying retro synthwave Fresnel rim (electric cyan on left, hot magenta/orange on right).
     vec3 rim_tint=is_part ? vec3(1.,.58,.14)
-        : (mesh_id==0 ? vec3(.14,.92,1.)
+        : (is_ship ? vec3(.14,.92,1.)
         : (mesh_id==20 ? mix(vec3(.18,.94,1.15),vec3(1.,.80,.28),smoothstep(-.2,.8,N.x))
         : (mesh_id==21 ? mix(vec3(.55,.22,1.25),vec3(1.,.16,.58),smoothstep(-.2,.8,N.x))
         : mix(vec3(.12,.68,1.25),vec3(1.,.18,.52),smoothstep(-.2,.8,N.x)))));

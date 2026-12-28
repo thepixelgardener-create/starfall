@@ -163,266 +163,266 @@ pub fn patch_pad_boss() -> audio.AnalogPatch {
     }
 }
 
-/// Iconic singing Prophet-5 / Outrun synthwave lead with glide and delayed vibrato.
+/// Warm, mellow mid-register analog synth lead for Chillwave (no shrill glides or pitch whine).
 pub fn patch_lead_outrun() -> audio.AnalogPatch {
     audio.AnalogPatch {
         osc1_shape: audio.OscShape.Saw
-        osc1_level: 0.70
+        osc1_level: 0.66
         osc2_shape: audio.OscShape.Pulse
         osc2_level: 0.54
-        osc2_pw: 0.36
-        osc2_detune: 7.5
+        osc2_pw: 0.42
+        osc2_detune: 6.0
         sub_oct: 1u8
-        sub_shape: audio.OscShape.Pulse
-        sub_level: 0.22
-        noise_level: 0.014
-        noise_pink: 0.45
+        sub_shape: audio.OscShape.Sine
+        sub_level: 0.28
+        noise_level: 0.010
+        noise_pink: 0.60
         unison: 1u8
         unison_detune: 0.0
-        unison_spread: 0.28
-        hpf_cutoff_hz: 210.0
+        unison_spread: 0.24
+        hpf_cutoff_hz: 185.0
         hpf_res: 0.12
-        lpf_cutoff_hz: 1650.0
-        lpf_res: 0.30
-        lpf_drive: 1.62
-        lpf_keytrack: 0.68
-        lpf_vel_oct: 1.00
-        lpf_env_oct: 2.50
-        amp_attack_ms: 7.0
-        amp_decay_ms: 280.0
-        amp_sustain: 0.72
+        lpf_cutoff_hz: 960.0
+        lpf_res: 0.22
+        lpf_drive: 1.38
+        lpf_keytrack: 0.55
+        lpf_vel_oct: 0.85
+        lpf_env_oct: 1.65
+        amp_attack_ms: 8.0
+        amp_decay_ms: 300.0
+        amp_sustain: 0.68
         amp_release_ms: 210.0
-        mod_attack_ms: 6.0
-        mod_decay_ms: 290.0
-        mod_sustain: 0.32
+        mod_attack_ms: 8.0
+        mod_decay_ms: 260.0
+        mod_sustain: 0.26
         mod_release_ms: 190.0
         lfo1_shape: audio.LfoShape.Sine
-        lfo1_rate_hz: 5.4
+        lfo1_rate_hz: 4.8
         lfo1_sync: true
-        lfo1_delay_ms: 260.0
-        lfo1_pitch_cents: 11.5
+        lfo1_delay_ms: 360.0
+        lfo1_pitch_cents: 4.5
         lfo2_shape: audio.LfoShape.Tri
-        lfo2_rate_hz: 0.85
-        lfo2_pwm: 0.14
-        mod_wheel_pitch_cents: 14.0
-        mod_wheel_cutoff_oct: 1.15
-        glide_ms: 26.0
-        drift: 0.30
-        drift_cents: 3.5
+        lfo2_rate_hz: 0.75
+        lfo2_pwm: 0.12
+        mod_wheel_pitch_cents: 6.0
+        mod_wheel_cutoff_oct: 0.90
+        glide_ms: 7.0
+        drift: 0.26
+        drift_cents: 2.8
         pan_spread: 0.24
         vel_amp: 0.65
         gain: 0.44
     }
 }
 
-/// Snappy, resonant pulse+saw cyber-funk lead for Sector 2 ("Cobalt Nebula").
+/// Snappy, warm pulse+saw funk keys lead for Sector 2 ("Cobalt Nebula").
 pub fn patch_lead_funk() -> audio.AnalogPatch {
     audio.AnalogPatch {
         osc1_shape: audio.OscShape.Pulse
-        osc1_level: 0.70
-        osc1_pw: 0.28
+        osc1_level: 0.68
+        osc1_pw: 0.34
         osc2_shape: audio.OscShape.Saw
-        osc2_level: 0.56
-        osc2_detune: -6.5
+        osc2_level: 0.52
+        osc2_detune: -5.5
         sub_oct: 1u8
         sub_shape: audio.OscShape.Sine
-        sub_level: 0.24
-        noise_level: 0.015
-        noise_pink: 0.40
+        sub_level: 0.28
+        noise_level: 0.010
+        noise_pink: 0.50
         unison: 1u8
         unison_detune: 0.0
-        unison_spread: 0.26
-        hpf_cutoff_hz: 220.0
+        unison_spread: 0.24
+        hpf_cutoff_hz: 195.0
         hpf_res: 0.14
-        lpf_cutoff_hz: 1220.0
-        lpf_res: 0.44
-        lpf_drive: 1.82
-        lpf_keytrack: 0.70
-        lpf_vel_oct: 1.25
-        lpf_env_oct: 3.10
-        amp_attack_ms: 3.5
-        amp_decay_ms: 185.0
-        amp_sustain: 0.52
+        lpf_cutoff_hz: 860.0
+        lpf_res: 0.30
+        lpf_drive: 1.55
+        lpf_keytrack: 0.58
+        lpf_vel_oct: 1.05
+        lpf_env_oct: 2.05
+        amp_attack_ms: 4.0
+        amp_decay_ms: 195.0
+        amp_sustain: 0.48
         amp_release_ms: 145.0
-        mod_attack_ms: 2.5
-        mod_decay_ms: 195.0
-        mod_sustain: 0.18
+        mod_attack_ms: 3.0
+        mod_decay_ms: 185.0
+        mod_sustain: 0.16
         mod_release_ms: 140.0
         lfo1_shape: audio.LfoShape.Sine
-        lfo1_rate_hz: 5.8
+        lfo1_rate_hz: 5.0
         lfo1_sync: true
-        lfo1_delay_ms: 220.0
-        lfo1_pitch_cents: 9.0
+        lfo1_delay_ms: 300.0
+        lfo1_pitch_cents: 4.0
         lfo2_shape: audio.LfoShape.Tri
-        lfo2_rate_hz: 1.4
-        lfo2_pwm: 0.20
-        mod_wheel_pitch_cents: 12.0
-        mod_wheel_cutoff_oct: 1.25
-        glide_ms: 18.0
-        drift: 0.25
-        drift_cents: 3.0
+        lfo2_rate_hz: 1.2
+        lfo2_pwm: 0.14
+        mod_wheel_pitch_cents: 5.5
+        mod_wheel_cutoff_oct: 0.95
+        glide_ms: 6.0
+        drift: 0.22
+        drift_cents: 2.5
         pan_spread: 0.26
         vel_amp: 0.72
         gain: 0.44
     }
 }
 
-/// Soaring space-opera brass/saw anthem lead for Sector 3 ("Solar Citadel").
+/// Warm poly-brass melody patch for Sector 3 ("Solar Citadel", no octave-up shrillness).
 pub fn patch_lead_solar() -> audio.AnalogPatch {
     audio.AnalogPatch {
         osc1_shape: audio.OscShape.Saw
-        osc1_level: 0.72
+        osc1_level: 0.70
         osc2_shape: audio.OscShape.Saw
-        osc2_level: 0.62
-        osc2_semi: 12.0
-        osc2_detune: 9.0
+        osc2_level: 0.56
+        osc2_semi: 0.0
+        osc2_detune: 8.0
         sub_oct: 1u8
         sub_shape: audio.OscShape.Pulse
-        sub_level: 0.20
-        noise_level: 0.016
-        noise_pink: 0.50
+        sub_level: 0.24
+        noise_level: 0.012
+        noise_pink: 0.58
         unison: 1u8
         unison_detune: 0.0
-        unison_spread: 0.35
-        hpf_cutoff_hz: 220.0
+        unison_spread: 0.32
+        hpf_cutoff_hz: 190.0
         hpf_res: 0.14
-        lpf_cutoff_hz: 1750.0
-        lpf_res: 0.28
-        lpf_drive: 1.70
-        lpf_keytrack: 0.68
-        lpf_vel_oct: 1.10
-        lpf_env_oct: 2.55
-        amp_attack_ms: 11.0
+        lpf_cutoff_hz: 1020.0
+        lpf_res: 0.24
+        lpf_drive: 1.48
+        lpf_keytrack: 0.56
+        lpf_vel_oct: 0.95
+        lpf_env_oct: 1.80
+        amp_attack_ms: 12.0
         amp_decay_ms: 320.0
-        amp_sustain: 0.76
-        amp_release_ms: 250.0
-        mod_attack_ms: 14.0
-        mod_decay_ms: 340.0
-        mod_sustain: 0.38
-        mod_release_ms: 220.0
+        amp_sustain: 0.72
+        amp_release_ms: 240.0
+        mod_attack_ms: 16.0
+        mod_decay_ms: 310.0
+        mod_sustain: 0.30
+        mod_release_ms: 210.0
         lfo1_shape: audio.LfoShape.Sine
-        lfo1_rate_hz: 5.2
+        lfo1_rate_hz: 4.8
         lfo1_sync: true
-        lfo1_delay_ms: 280.0
-        lfo1_pitch_cents: 12.0
+        lfo1_delay_ms: 360.0
+        lfo1_pitch_cents: 4.5
         lfo2_shape: audio.LfoShape.Sine
-        lfo2_rate_hz: 0.6
-        lfo2_cutoff_oct: 0.14
-        mod_wheel_pitch_cents: 16.0
-        mod_wheel_cutoff_oct: 1.25
-        glide_ms: 28.0
-        drift: 0.35
-        drift_cents: 4.0
+        lfo2_rate_hz: 0.55
+        lfo2_cutoff_oct: 0.12
+        mod_wheel_pitch_cents: 6.0
+        mod_wheel_cutoff_oct: 0.95
+        glide_ms: 8.0
+        drift: 0.30
+        drift_cents: 3.2
         pan_spread: 0.30
         vel_amp: 0.65
-        gain: 0.41
+        gain: 0.43
     }
 }
 
-/// Cutting darksynth boss lead with aggressive ladder drive, octave power, and fierce bite.
+/// Cutting darksynth boss brass/lead with aggressive ladder drive and zero wobbly glide.
 pub fn patch_lead_boss() -> audio.AnalogPatch {
     audio.AnalogPatch {
         osc1_shape: audio.OscShape.Saw
         osc1_level: 0.76
         osc2_shape: audio.OscShape.Saw
         osc2_level: 0.64
-        osc2_detune: 15.0
+        osc2_detune: 14.0
         sub_oct: 1u8
         sub_shape: audio.OscShape.Pulse
-        sub_level: 0.24
-        noise_level: 0.020
-        noise_pink: 0.35
+        sub_level: 0.26
+        noise_level: 0.018
+        noise_pink: 0.40
         unison: 1u8
         unison_detune: 0.0
         unison_spread: 0.32
-        hpf_cutoff_hz: 235.0
+        hpf_cutoff_hz: 215.0
         hpf_res: 0.18
-        lpf_cutoff_hz: 1260.0
-        lpf_res: 0.40
-        lpf_drive: 2.40
-        lpf_keytrack: 0.66
-        lpf_vel_oct: 1.15
-        lpf_env_oct: 2.75
+        lpf_cutoff_hz: 1120.0
+        lpf_res: 0.34
+        lpf_drive: 2.25
+        lpf_keytrack: 0.60
+        lpf_vel_oct: 1.05
+        lpf_env_oct: 2.30
         amp_attack_ms: 3.5
         amp_decay_ms: 220.0
-        amp_sustain: 0.72
-        amp_release_ms: 170.0
+        amp_sustain: 0.70
+        amp_release_ms: 165.0
         mod_attack_ms: 2.5
-        mod_decay_ms: 240.0
-        mod_sustain: 0.36
-        mod_release_ms: 150.0
+        mod_decay_ms: 230.0
+        mod_sustain: 0.32
+        mod_release_ms: 145.0
         lfo1_shape: audio.LfoShape.Sine
-        lfo1_rate_hz: 6.2
+        lfo1_rate_hz: 5.6
         lfo1_sync: true
-        lfo1_delay_ms: 190.0
-        lfo1_pitch_cents: 13.5
+        lfo1_delay_ms: 260.0
+        lfo1_pitch_cents: 5.5
         lfo2_shape: audio.LfoShape.Tri
-        lfo2_rate_hz: 2.1
-        lfo2_cutoff_oct: 0.16
-        mod_wheel_pitch_cents: 10.0
-        mod_wheel_cutoff_oct: 2.10
-        glide_ms: 9.0
-        drift: 0.38
-        drift_cents: 4.5
+        lfo2_rate_hz: 2.0
+        lfo2_cutoff_oct: 0.14
+        mod_wheel_pitch_cents: 6.0
+        mod_wheel_cutoff_oct: 1.80
+        glide_ms: 4.0
+        drift: 0.34
+        drift_cents: 3.8
         pan_spread: 0.28
-        vel_amp: 0.62
+        vel_amp: 0.64
         gain: 0.42
     }
 }
 
-/// Dreamy slow-bloom Title lead (nostalgic CS-80/Prophet melody).
+/// Velvet slow-bloom Title keys/lead (warm nostalgic synthwave, zero pitch-whine).
 pub fn patch_lead_title() -> audio.AnalogPatch {
     audio.AnalogPatch {
         osc1_shape: audio.OscShape.Saw
-        osc1_level: 0.64
+        osc1_level: 0.62
         osc2_shape: audio.OscShape.Pulse
-        osc2_level: 0.52
-        osc2_pw: 0.44
-        osc2_detune: -8.0
+        osc2_level: 0.50
+        osc2_pw: 0.46
+        osc2_detune: -7.0
         sub_oct: 1u8
         sub_shape: audio.OscShape.Sine
-        sub_level: 0.20
-        noise_level: 0.016
-        noise_pink: 0.65
+        sub_level: 0.24
+        noise_level: 0.012
+        noise_pink: 0.68
         unison: 1u8
         unison_detune: 0.0
-        unison_spread: 0.30
-        hpf_cutoff_hz: 195.0
+        unison_spread: 0.28
+        hpf_cutoff_hz: 180.0
         hpf_res: 0.12
-        lpf_cutoff_hz: 1220.0
-        lpf_res: 0.24
-        lpf_drive: 1.38
-        lpf_keytrack: 0.64
-        lpf_vel_oct: 0.95
-        lpf_env_oct: 2.20
-        amp_attack_ms: 28.0
+        lpf_cutoff_hz: 860.0
+        lpf_res: 0.20
+        lpf_drive: 1.26
+        lpf_keytrack: 0.52
+        lpf_vel_oct: 0.80
+        lpf_env_oct: 1.50
+        amp_attack_ms: 20.0
         amp_decay_ms: 420.0
-        amp_sustain: 0.74
-        amp_release_ms: 360.0
-        mod_attack_ms: 42.0
-        mod_decay_ms: 480.0
-        mod_sustain: 0.35
-        mod_release_ms: 320.0
+        amp_sustain: 0.68
+        amp_release_ms: 340.0
+        mod_attack_ms: 30.0
+        mod_decay_ms: 420.0
+        mod_sustain: 0.28
+        mod_release_ms: 300.0
         lfo1_shape: audio.LfoShape.Sine
-        lfo1_rate_hz: 4.9
+        lfo1_rate_hz: 4.5
         lfo1_sync: true
-        lfo1_delay_ms: 340.0
-        lfo1_pitch_cents: 13.0
+        lfo1_delay_ms: 400.0
+        lfo1_pitch_cents: 4.5
         lfo2_shape: audio.LfoShape.Sine
-        lfo2_rate_hz: 0.55
-        lfo2_pwm: 0.16
-        mod_wheel_pitch_cents: 16.0
-        mod_wheel_cutoff_oct: 1.25
-        glide_ms: 42.0
-        drift: 0.45
-        drift_cents: 4.5
+        lfo2_rate_hz: 0.50
+        lfo2_pwm: 0.12
+        mod_wheel_pitch_cents: 6.0
+        mod_wheel_cutoff_oct: 0.90
+        glide_ms: 10.0
+        drift: 0.38
+        drift_cents: 3.5
         pan_spread: 0.28
         vel_amp: 0.62
-        gain: 0.42
+        gain: 0.43
     }
 }
 
-/// Kestrel Canyon – warm strings behind a driven, sustained lead with a late bend.
+/// Kestrel Canyon – warm strings behind a rich, mellow sustained lead.
 pub fn patch_pad_canyon() -> audio.AnalogPatch {
     let p = patch_pad_cs80()
     p.osc2_pw = 0.32
@@ -436,21 +436,21 @@ pub fn patch_pad_canyon() -> audio.AnalogPatch {
 
 pub fn patch_lead_canyon() -> audio.AnalogPatch {
     let p = patch_lead_outrun()
-    p.osc2_pw = 0.24
-    p.osc2_detune = -10.0
+    p.osc2_pw = 0.30
+    p.osc2_detune = -8.0
     p.sub_shape = .Sine
-    p.lpf_drive = 2.10
-    p.lpf_cutoff_hz = 1420.0
-    p.lpf_res = 0.24
-    p.amp_sustain = 0.84
-    p.lfo1_delay_ms = 320.0
-    p.lfo1_pitch_cents = 19.0
-    p.glide_ms = 36.0
-    p.gain = 0.40
+    p.lpf_drive = 1.72
+    p.lpf_cutoff_hz = 980.0
+    p.lpf_res = 0.22
+    p.amp_sustain = 0.78
+    p.lfo1_delay_ms = 360.0
+    p.lfo1_pitch_cents = 5.5
+    p.glide_ms = 9.0
+    p.gain = 0.41
     p
 }
 
-/// Cryo Drift – a slow string swell and a pure octave above the pulse wave.
+/// Cryo Drift – a slow string swell and a pure warm bell-like lead.
 pub fn patch_pad_aurora() -> audio.AnalogPatch {
     let p = patch_pad_juno()
     p.osc2_shape = .Sine
@@ -458,7 +458,7 @@ pub fn patch_pad_aurora() -> audio.AnalogPatch {
     p.osc2_detune = 4.0
     p.amp_attack_ms = 260.0
     p.mod_attack_ms = 680.0
-    p.lpf_cutoff_hz = 1760.0
+    p.lpf_cutoff_hz = 1520.0
     p.lfo1_rate_hz = 0.31
     p.pan_spread = 0.80
     p.gain = 0.38
@@ -469,49 +469,138 @@ pub fn patch_lead_aurora() -> audio.AnalogPatch {
     let p = patch_lead_title()
     p.osc1_shape = .Sine
     p.osc1_level = 0.84
-    p.osc2_shape = .Saw
-    p.osc2_level = 0.34
-    p.osc2_semi = 12.0
-    p.noise_level = 0.006
-    p.lpf_drive = 1.12
-    p.amp_attack_ms = 12.0
-    p.amp_decay_ms = 540.0
+    p.osc2_shape = .Tri
+    p.osc2_level = 0.40
+    p.osc2_semi = 0.0
+    p.noise_level = 0.005
+    p.lpf_drive = 1.10
+    p.amp_attack_ms = 10.0
+    p.amp_decay_ms = 520.0
     p.amp_sustain = 0.48
-    p.amp_release_ms = 560.0
-    p.lfo1_pitch_cents = 5.0
-    p.glide_ms = 12.0
+    p.amp_release_ms = 520.0
+    p.lfo1_pitch_cents = 3.5
+    p.glide_ms = 6.0
     p
 }
 
-/// Abyssal Core – a sweeping saw choir and short, downward-pitched pulse strikes.
+/// Abyssal Core – a sweeping saw choir and tight, dark pulse strikes.
 pub fn patch_pad_singularity() -> audio.AnalogPatch {
     let p = patch_pad_boss()
-    p.osc2_semi = 12.0
-    p.osc2_detune = -15.0
+    p.osc2_semi = 0.0
+    p.osc2_detune = -14.0
     p.lpf_cutoff_hz = 640.0
     p.mod_attack_ms = 940.0
-    p.lpf_env_oct = 3.20
+    p.lpf_env_oct = 2.60
     p.amp_attack_ms = 105.0
     p.lfo1_rate_hz = 2.08
-    p.lfo1_cutoff_oct = 0.58
+    p.lfo1_cutoff_oct = 0.52
     p
 }
 
 pub fn patch_lead_singularity() -> audio.AnalogPatch {
     let p = patch_lead_boss()
     p.osc1_shape = .Pulse
-    p.osc1_pw = 0.28
-    p.osc2_detune = -12.0
-    p.lpf_cutoff_hz = 1120.0
-    p.lpf_res = 0.47
-    p.mod_pitch_st = 0.36
-    p.mod_decay_ms = 85.0
+    p.osc1_pw = 0.32
+    p.osc2_detune = -10.0
+    p.lpf_cutoff_hz = 960.0
+    p.lpf_res = 0.36
+    p.mod_pitch_st = 0.0
+    p.mod_decay_ms = 105.0
     p.mod_sustain = 0.0
-    p.amp_release_ms = 105.0
-    p.lfo2_pwm = 0.15
-    p.glide_ms = 9.0
-    p.gain = 0.39
+    p.amp_release_ms = 110.0
+    p.lfo2_pwm = 0.14
+    p.glide_ms = 4.0
+    p.gain = 0.40
     p
+}
+
+// =============================================================================
+// Classic Amiga 4-Op FM Patches (Zero-Alloc, Warm Mid-Register & Boss Alarm Brass)
+// =============================================================================
+
+/// Warm glassy Amiga / DX7 Rhodes Electric Piano for laid-back chords & sunset grooves.
+pub fn patch_amiga_epiano() -> audio.FmPatch {
+    audio.FmPatch {
+        algo: audio.FmAlgo.TwoTwo
+        ratios: [1.0, 2.0, 1.002, 7.0]
+        levels: [0.66, 0.24, 0.54, 0.14]
+        mod_index: 0.72
+        feedback: 0.04
+        envs: [
+            audio.FmOpEnv { attack_ms: 4.0, decay_ms: 720.0, sustain: 0.38, release_ms: 280.0 },
+            audio.FmOpEnv { attack_ms: 3.0, decay_ms: 240.0, sustain: 0.08, release_ms: 140.0 },
+            audio.FmOpEnv { attack_ms: 4.0, decay_ms: 560.0, sustain: 0.24, release_ms: 240.0 },
+            audio.FmOpEnv { attack_ms: 1.5, decay_ms: 72.0, sustain: 0.0, release_ms: 60.0 },
+        ]
+    }
+}
+
+/// Cool, rounded mid-register Amiga synth-keys lead (Lotus / Turrican cruise vibe, zero pitch-whine).
+pub fn patch_amiga_lead() -> audio.FmPatch {
+    audio.FmPatch {
+        algo: audio.FmAlgo.TwoTwo
+        ratios: [1.0, 1.0, 2.003, 3.0]
+        levels: [0.76, 0.38, 0.36, 0.16]
+        mod_index: 0.68
+        feedback: 0.10
+        envs: [
+            audio.FmOpEnv { attack_ms: 5.5, decay_ms: 440.0, sustain: 0.56, release_ms: 185.0 },
+            audio.FmOpEnv { attack_ms: 4.5, decay_ms: 205.0, sustain: 0.16, release_ms: 120.0 },
+            audio.FmOpEnv { attack_ms: 7.5, decay_ms: 320.0, sustain: 0.28, release_ms: 165.0 },
+            audio.FmOpEnv { attack_ms: 2.0, decay_ms: 95.0, sustain: 0.04, release_ms: 80.0 },
+        ]
+    }
+}
+
+/// Warm woody Amiga FM marimba / vibraphone for relaxed rhythmic hooks.
+pub fn patch_amiga_marimba() -> audio.FmPatch {
+    audio.FmPatch {
+        algo: audio.FmAlgo.TwoTwo
+        ratios: [1.0, 4.0, 1.001, 2.0]
+        levels: [0.78, 0.25, 0.44, 0.18]
+        mod_index: 0.60
+        feedback: 0.02
+        envs: [
+            audio.FmOpEnv { attack_ms: 2.0, decay_ms: 280.0, sustain: 0.08, release_ms: 140.0 },
+            audio.FmOpEnv { attack_ms: 1.2, decay_ms: 55.0, sustain: 0.0, release_ms: 45.0 },
+            audio.FmOpEnv { attack_ms: 2.5, decay_ms: 230.0, sustain: 0.05, release_ms: 120.0 },
+            audio.FmOpEnv { attack_ms: 1.5, decay_ms: 110.0, sustain: 0.0, release_ms: 60.0 },
+        ]
+    }
+}
+
+/// Groovy Amiga drawbar organ for cool offbeat stabs and rich low-mid comping.
+pub fn patch_amiga_organ() -> audio.FmPatch {
+    audio.FmPatch {
+        algo: audio.FmAlgo.Additive4
+        ratios: [1.0, 2.0, 3.0, 0.5]
+        levels: [0.68, 0.40, 0.16, 0.36]
+        mod_index: 1.0
+        feedback: 0.04
+        envs: [
+            audio.FmOpEnv { attack_ms: 4.5, decay_ms: 210.0, sustain: 0.52, release_ms: 115.0 },
+            audio.FmOpEnv { attack_ms: 4.5, decay_ms: 195.0, sustain: 0.44, release_ms: 110.0 },
+            audio.FmOpEnv { attack_ms: 4.0, decay_ms: 140.0, sustain: 0.25, release_ms: 95.0 },
+            audio.FmOpEnv { attack_ms: 5.0, decay_ms: 240.0, sustain: 0.55, release_ms: 120.0 },
+        ]
+    }
+}
+
+/// Urgent, punchy Amiga Boss Red-Alert Brass / Orchestral Alarm Stab!
+pub fn patch_amiga_alarm_brass() -> audio.FmPatch {
+    audio.FmPatch {
+        algo: audio.FmAlgo.TwoTwo
+        ratios: [1.0, 1.0, 1.006, 2.0]
+        levels: [0.80, 0.72, 0.76, 0.52]
+        mod_index: 1.48
+        feedback: 0.34
+        envs: [
+            audio.FmOpEnv { attack_ms: 5.0, decay_ms: 330.0, sustain: 0.60, release_ms: 125.0 },
+            audio.FmOpEnv { attack_ms: 11.0, decay_ms: 215.0, sustain: 0.34, release_ms: 90.0 },
+            audio.FmOpEnv { attack_ms: 5.5, decay_ms: 315.0, sustain: 0.56, release_ms: 125.0 },
+            audio.FmOpEnv { attack_ms: 9.5, decay_ms: 180.0, sustain: 0.26, release_ms: 85.0 },
+        ]
+    }
 }
 
 // =============================================================================

@@ -1,6 +1,8 @@
-/// "Periapsis II" — procedural synthwave OST at 125 BPM (one 16th = 5,760 stereo frames).
-/// Title ("Neon Horizon"), six flight themes and Boss ("Event Horizon").
-/// Changes land cleanly on the next 8th while echoes ring out.
+/// Dual procedural OST engine at 125 BPM (one 16th = 5,760 stereo frames):
+/// - OST 0 ("AMIGA CRUISE", default): classic Amiga 500 relaxed-yet-cool groove (FM Rhodes/organ,
+///   Karplus-Strong picked bass & rhythm guitar, Paula-filtered tracker chords) + urgent Red-Alert Boss.
+/// - OST 1 ("CHILLWAVE"): warm, mellow mid-register analog synthwave + Red-Alert Boss stabs.
+/// Changes (theme, sector, or soundtrack switch) land cleanly on the next 8th while echoes ring out.
 namespace starfall
 
 pub const PULSE: u64 = 2880
@@ -11,12 +13,21 @@ pub enum Theme { Title, Flight, Boss, End }
 
 @derive(Copy)
 pub struct ScoreState {
-    theme: Theme = .Title, sector: u64 = 1, build: u64 = 0,
+    theme: Theme = .Title, sector: u64 = 1, build: u64 = 0, ost: u64 = 0,
     mode: SoundMode = .All, paused: bool = false,
     music_volume: i32 = 10, effects_volume: i32 = 10,
 }
 
 pub fn score_state(g: Game) -> ScoreState {
+    if g.phase == .Catalog {
+        if g.cat_tab == 3 {
+            let (ost, theme, sector, build) = catalog_track_spec(g.cat_index)
+            return ScoreState { theme, sector, build, ost, music_volume: g.music_volume, effects_volume: g.effects_volume, mode: g.sound, paused: false }
+        }
+        let theme: Theme = if g.cat_tab == 2 { .End } else { .Title }
+        return ScoreState { theme, sector: 1, build: 0, ost: std.num.clamp(g.soundtrack, 0, 1).to_u64(),
+            music_volume: g.music_volume, effects_volume: g.effects_volume, mode: g.sound, paused: false }
+    }
     let theme: Theme = match g.phase {
         .Title => .Title
         .Over => .End
@@ -28,7 +39,7 @@ pub fn score_state(g: Game) -> ScoreState {
     } else {
         std.num.min(2, g.world.sector_step / (SECTOR_STEPS / 3))
     }
-    ScoreState { theme, sector: g.world.sector, build,
+    ScoreState { theme, sector: g.world.sector, build, ost: std.num.clamp(g.soundtrack, 0, 1).to_u64(),
         music_volume: g.music_volume, effects_volume: g.effects_volume, mode: g.sound, paused: g.phase == .Paused }
 }
 
@@ -38,9 +49,57 @@ priv fn Mixer.score_route(m: Mixer) -> u64 {
     if m.theme == .Flight { (std.num.max(1u64, m.sector) - 1) % 6 } else { 0 }
 }
 
-/// Selects the analog pad & lead patches and stereo delay timing for the active theme/sector.
+/// Selects patches, Paula analog filter cutoff, chorus, delay, and room for the active soundtrack/theme/sector.
 priv fn Mixer.apply_palette(mut m: Mixer) {
     let route = m.score_route()
+    let paula_hz: f32 = if m.theme == .Boss { 5200.0 }
+        else if m.theme == .Title { 2850.0 }
+        else if route == 0 { 3400.0 }
+        else if route == 1 { 3850.0 }
+        else if route == 2 { 3250.0 }
+        else if route == 3 { 3000.0 }
+        else if route == 4 { 2650.0 }
+        else { 4100.0 }
+    let paula_q: f32 = if m.theme == .Boss { 0.86 } else { 0.72 }
+    m.paula_l.set_params(paula_hz, paula_q)
+    m.paula_r.set_params(paula_hz, paula_q)
+
+    if m.ost == 0 {
+        match m.theme {
+            .Title => {
+                m.pad.set_patch(patch_pad_cs80())
+                m.chorus.set_mode(audio.EnsembleMode.JunoI)
+                m.chorus.set_params(0.46, 0.95, 0.52)
+                m.delay.set_params(360.0, 0.36)
+                m.room.set_params(1.75, 26.0, 0.36)
+            }
+            .Boss => {
+                m.pad.set_patch(patch_pad_boss())
+                m.chorus.set_mode(audio.EnsembleMode.JunoII)
+                m.chorus.set_params(0.76, 0.85, 0.46)
+                m.delay.set_params(240.0, 0.34)
+                m.room.set_params(1.38, 20.0, 0.40)
+            }
+            .Flight => {
+                m.pad.set_patch(if route == 4 { patch_pad_aurora() } else if route == 5 { patch_pad_singularity() } else { patch_pad_juno() })
+                m.chorus.set_mode(if route == 4 { audio.EnsembleMode.Solina } else { audio.EnsembleMode.JunoI })
+                m.chorus.set_params(0.54, 0.92, 0.50)
+                let dly_ms: f32 = if route == 4 { 480.0 } else if route == 5 || route == 3 { 240.0 } else { 360.0 }
+                let dly_fb: f32 = if route == 4 { 0.48 } else if route == 5 { 0.28 } else { 0.36 }
+                m.delay.set_params(dly_ms, dly_fb)
+                let rm_t: f32 = if route == 4 { 2.35 } else if route == 5 { 1.32 } else { 1.62 }
+                m.room.set_params(rm_t, 24.0, 0.38)
+            }
+            .End => {
+                m.pad.all_notes_off()
+                m.lead.all_notes_off()
+                m.bass.release()
+                for k in 0..4u64 { m.amiga_keys[k].release() }
+            }
+        }
+        return
+    }
+
     match m.theme {
         .Title => {
             m.pad.set_patch(patch_pad_cs80())
@@ -67,7 +126,6 @@ priv fn Mixer.apply_palette(mut m: Mixer) {
                 m.delay.set_params(360.0, 0.42)
                 m.room.set_params(1.75, 26.0, 0.36)
             } else if route == 1 {
-                // A clipped, bright comping patch in the spaces between the bass pops.
                 let keys = patch_pad_juno()
                 keys.amp_attack_ms = 14.0
                 keys.amp_release_ms = 165.0
@@ -115,6 +173,7 @@ priv fn Mixer.apply_palette(mut m: Mixer) {
             m.pad.all_notes_off()
             m.lead.all_notes_off()
             m.bass.release()
+            for k in 0..4u64 { m.amiga_keys[k].release() }
         }
     }
 }
@@ -585,19 +644,18 @@ priv fn Mixer.arpeggio(mut m: Mixer, chord: [i64; 4], bar: u64, i: u64, route: u
     let space: f32 = if lead_attack { 0.53 } else if m.lead_hold > 0 { 0.89 } else { 1.16 }
 
     if route == 4 {
-        // Interlocking FM bells from the opening downbeat. The echo fills the gaps.
+        // Interlocking soft FM chimes from the opening downbeat (warm mid-register).
         if i % 4 == 1 && lift < 2 { return }
         if i % 4 == 3 && lift == 0 && !b { return }
         let bells: [u64; 8] = [3, 0, 1, 2, 0, 2, 3, 1]
-        let note = chord[bells[(i + 3 * (bar % 2)) % 8]] + 12
+        let note = chord[bells[(i + 3 * (bar % 2)) % 8]]
         let pan: f32 = if i % 4 < 2 { -0.62 } else { 0.62 }
-        let gain: f32 = if i % 4 == 0 { 0.129 } else { 0.094 }
-        m.arp.trigger(hz(note), gain * space, pan, 262.0, 1380.0, 5600.0, 1.10, false, 0.42)
+        let gain: f32 = if i % 4 == 0 { 0.125 } else { 0.090 }
+        m.arp.trigger(hz(note), gain * space, pan, 262.0, 980.0, 2600.0, 1.05, false, 0.36)
         return
     }
 
-    // Let each pluck answer its own rhythm section. The funk line falls
-    // between the chord stabs, the canyon echo follows the twin kicks.
+    // Let each pluck answer its own rhythm section in warm mid-register (no shrill high-octave buzz).
     let play = if title { i % 4 == 2 || i % 8 == 7 || (b && i % 4 != 1) }
         else if boss {
             if lift == 0 { i == 2 || i == 7 || i == 12 || (b && i == 15) }
@@ -619,10 +677,9 @@ priv fn Mixer.arpeggio(mut m: Mixer, chord: [i64; 4], bar: u64, i: u64, route: u
 
     let idx = pat[(i + (bar % 2) * 2) % 8]
     let oct_up: i64 = if boss && lift == 0 { -12 }
-        else if i % 4 == 3 && (b || lift >= 1) && chord[idx] <= 67 { 12 }
-        else if (route == 2 || route == 3) && i % 4 == 2 { 12 }
+        else if chord[idx] <= 57 && (b || lift >= 1) && i % 4 == 3 { 12 }
         else { 0 }
-    let midi = chord[idx] + 12 + oct_up
+    let midi = chord[idx] + oct_up
     let pan: f32 = if i % 4 == 0 { -0.68 }
         else if i % 4 == 1 { 0.34 }
         else if i % 4 == 2 { 0.70 }
@@ -630,18 +687,18 @@ priv fn Mixer.arpeggio(mut m: Mixer, chord: [i64; 4], bar: u64, i: u64, route: u
 
     let accent: f32 = if i % 4 == 2 || (route == 1 && i % 4 == 1) { 1.0 } else if i % 4 == 0 { 0.85 }
         else if i % 4 == 3 { 0.79 } else { 0.56 }
-    let gain: f32 = (if title { 0.12 } else if boss { 0.096 + 0.038 * lift.to_f32() } else { 0.105 + 0.025 * lift.to_f32() }) * accent * space
-    let fc_base: f32 = if boss { 580.0 + 490.0 * lift.to_f32() + 140.0 * std.num.min(2u64, m.cycle).to_f32() }
-        else if title { 720.0 + (if b { 280.0 } else { 0.0 }) }
-        else { 820.0 + 330.0 * lift.to_f32() }
-    let fc_span: f32 = if boss { 2550.0 + 1920.0 * lift.to_f32() } else if route == 1 { 3800.0 } else { 4600.0 }
-    let decay_ms: f32 = if title { 192.0 } else if boss { 132.0 - 27.0 * lift.to_f32() } else if route == 5 { 76.0 }
-        else if route == 1 { 84.0 } else if route == 3 { 188.0 } else { 157.0 - 14.0 * lift.to_f32() }
+    let gain: f32 = (if title { 0.115 } else if boss { 0.102 + 0.036 * lift.to_f32() } else { 0.102 + 0.024 * lift.to_f32() }) * accent * space
+    let fc_base: f32 = if boss { 600.0 + 460.0 * lift.to_f32() + 130.0 * std.num.min(2u64, m.cycle).to_f32() }
+        else if title { 560.0 + (if b { 200.0 } else { 0.0 }) }
+        else { 620.0 + 250.0 * lift.to_f32() }
+    let fc_span: f32 = if boss { 2200.0 + 1650.0 * lift.to_f32() } else if route == 1 { 2100.0 } else { 2400.0 }
+    let decay_ms: f32 = if title { 192.0 } else if boss { 132.0 - 27.0 * lift.to_f32() } else if route == 5 { 82.0 }
+        else if route == 1 { 88.0 } else if route == 3 { 188.0 } else { 160.0 - 14.0 * lift.to_f32() }
     let pulse = route == 1 || route == 5 || title || (boss && lift >= 1)
-    let fm_bell: f32 = if boss { 0.10 + 0.11 * lift.to_f32() } else if title { 0.32 } else if route == 0 { 0.22 }
-        else if route == 2 { 0.24 } else if route == 3 { 0.09 } else { 0.14 }
+    let fm_bell: f32 = if boss { 0.10 + 0.10 * lift.to_f32() } else if title { 0.24 } else if route == 0 { 0.18 }
+        else if route == 2 { 0.20 } else if route == 3 { 0.09 } else { 0.12 }
 
-    m.arp.trigger(hz(midi), gain, pan, decay_ms, fc_base, fc_span, 1.35, pulse, fm_bell)
+    m.arp.trigger(hz(midi), gain, pan, decay_ms, fc_base, fc_span, 1.18, pulse, fm_bell)
 }
 
 /// Returns `(midi_note, hold_pulses)` for the current `(theme, route, bar, step)`.
@@ -866,43 +923,347 @@ priv fn Mixer.melody(mut m: Mixer, bar: u64, i: u64, route: u64, lift: u64) -> b
     // Let the first phrase give way to the counterline and fill.
     if !title && !boss && lift == 0 && bar == 3 && i >= 6 { return false }
 
-    let (midi, hold) = lead_event(m.theme, route, bar, i, lift)
-    if midi <= 0 { return false }
+    let (raw_midi, hold) = lead_event(m.theme, route, bar, i, lift)
+    if raw_midi <= 0 { return false }
+    // Sit smoothly in warm mid-register (no shrill high-octave "wee-wee-wee" whine!).
+    let midi = if boss { if raw_midi >= 77 { raw_midi - 12 } else { raw_midi } } else { raw_midi - 12 }
 
     let oct_double = (boss && lift == 2) || (m.theme == .Flight && lift == 2 && bar >= 8)
-    let strength: f32 = if boss { 0.70 + 0.085 * lift.to_f32() } else if title { 0.75 } else { 0.78 + 0.06 * lift.to_f32() }
+    let strength: f32 = if boss { 0.72 + 0.08 * lift.to_f32() } else if title { 0.72 } else { 0.75 + 0.055 * lift.to_f32() }
     let vel = strength * (if hold == 1 { 0.68 } else if i == 0 || hold >= 5 { 1.04 } else { 0.92 })
 
     m.lead.all_notes_off()
     m.lead.note_on(hz(midi), vel)
-    if oct_double && midi >= 72 {
-        // The synth glides from its last note. Start the supporting voice
-        // directly at its own octave, then restore the melody's glide origin.
+    if oct_double && midi >= 64 {
         let upper = m.lead.last_note_oct
         m.lead.last_note_oct = upper - 1.0
-        m.lead.note_on(hz(midi - 12), vel * (if boss { 0.51 } else { 0.38 }))
+        m.lead.note_on(hz(midi - 12), vel * (if boss { 0.48 } else { 0.36 }))
         m.lead.last_note_oct = upper
     }
     m.lead_hold = hold
     true
 }
 
+// =============================================================================
+// OST 0 ("AMIGA CRUISE"): Classic Amiga 500 Groove + Urgent Red-Alert Boss
+// =============================================================================
+
+@budget(max_heap_allocs: 0)
+priv fn Mixer.amiga_key(mut m: Mixer, patch: audio.FmPatch, midi: i64, vel: f32, pan: f32) {
+    let slot = m.amiga_key_rr % 4
+    m.amiga_key_rr += 1
+    m.amiga_keys[slot].trigger_custom(patch, hz(midi), vel, pan)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn Mixer.amiga_str(mut m: Mixer, midi: i64, vel: f32, pan: f32, damping: f32, pick_pos: f32, bright: f32, room: f32) {
+    let slot = m.amiga_pluck_rr % 4
+    m.amiga_pluck_rr += 1
+    m.amiga_seed = audio.hash_event_seed(m.amiga_seed, m.amiga_pluck_rr.to_u32(), midi.to_u32())
+    m.amiga_pluck[slot].trigger(hz(midi), vel, pan, damping, pick_pos, bright, room, m.amiga_seed)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn Mixer.amiga_arp_chip(mut m: Mixer, wave: audio.ChipWave, duty: audio.ChipDuty, midi: i64, dur: u64,
+    vel: f32, pan: f32, arp_hz: f32, st1: f32, st2: f32, att: f32, dec: f32, sus: f32, rel: f32) {
+    let slot = m.amiga_chip_rr % 3
+    m.amiga_chip_rr += 1
+    m.amiga_seed = audio.hash_event_seed(m.amiga_seed, m.amiga_chip_rr.to_u32(), midi.to_u32())
+    m.amiga_chip[slot].trigger(wave, duty, hz(midi), dur, vel, pan, arp_hz, st1, st2,
+        att, dec, sus, rel, 0.0, 0.0, 0.24, m.amiga_seed)
+}
+
+/// Shared Red-Alert Boss Alarm Stabs (urgent minor-2nd E-F & tritone E-Bb FM brass + rhythmic klaxon pulse).
+@budget(max_heap_allocs: 0)
+priv fn Mixer.boss_alarm_stabs(mut m: Mixer, bar: u64, i: u64, lift: u64, scale: f32) {
+    let brass = patch_amiga_alarm_brass()
+    let even = bar % 2 == 0
+    // Rhythmic military/arcade alarm brass hits (never gliding/whining).
+    let stab = if lift == 0 {
+        (even && (i == 0 || i == 6)) || (!even && (i == 0 || i == 10))
+    } else if lift == 1 {
+        (even && (i == 0 || i == 3 || i == 8 || i == 11)) || (!even && (i == 0 || i == 6 || i == 12))
+    } else {
+        i == 0 || i == 2 || i == 6 || i == 8 || i == 10 || (bar % 4 != 3 && i == 14)
+    }
+    if stab {
+        let base_note: i64 = if bar % 4 == 3 { 59 } else if bar % 4 == 1 { 53 } else { 52 }
+        // Dissonant minor-2nd (+1) on downbeats, ominous tritone (+6) on offbeats!
+        let tension: i64 = if i == 0 || i == 8 { base_note + 1 } else { base_note + 6 }
+        let vel = (0.28 + 0.055 * lift.to_f32()) * scale * (if i == 0 || i == 8 { 1.10 } else { 0.92 })
+        m.amiga_key(brass, base_note, vel, -0.34)
+        m.amiga_key(brass, tension, vel * 0.90, 0.34)
+    }
+    // Tight urgent rhythmic tracker klaxon pulse (alternating semitone warning pips, zero glide!).
+    let klaxon = if lift == 0 { even && (i == 12 || i == 14) }
+        else if lift == 1 { i == 0 || i == 4 || i == 8 || i == 12 }
+        else { i % 2 == 0 && !(bar % 4 == 3 && i >= 12) }
+    if klaxon {
+        let hi_alt = (i / 2) % 2 == 0
+        let k_note: i64 = if lift == 2 { if hi_alt { 65 } else { 64 } } else { if hi_alt { 59 } else { 58 } }
+        let k_vel = (0.14 + 0.045 * lift.to_f32()) * scale
+        let k_pan: f32 = if hi_alt { -0.44 } else { 0.44 }
+        m.amiga_arp_chip(.Pulse, .Duty50, k_note, PULSE + 900, k_vel, k_pan,
+            if lift == 2 { 25.0 } else { 0.0 }, 1.0, 6.0, 2.0, 65.0, 0.25, 40.0)
+    }
+}
+
+/// Relaxed-yet-cool Amiga bassline: funky Karplus-Strong picked electric bass over warm smooth sub foundation.
+priv fn Mixer.amiga_bass(mut m: Mixer, root: i64, bar: u64, i: u64, route: u64, lift: u64) {
+    let title = m.theme == .Title
+    let boss = m.theme == .Boss
+    let b = bar >= 8
+    if i == 0 {
+        let lift_f = lift.to_f32()
+        let tone = audio.ReeseTone {
+            cutoff_hz: if boss { 360.0 + 200.0 * lift_f + (if b { 100.0 } else { 0.0 }) }
+                else if title { 235.0 + (if b { 45.0 } else { 0.0 }) }
+                else if route == 4 { 220.0 + 45.0 * lift_f }
+                else if route == 5 { 340.0 + 115.0 * lift_f }
+                else { 265.0 + 75.0 * lift_f }
+            resonance: if boss { 0.42 } else { 0.20 }
+            grit: if boss { 0.48 + 0.14 * lift_f } else if route == 5 { 0.36 } else { 0.14 }
+            warm: if boss { 0.58 } else { 0.86 }
+            detune_cents: if boss { 15.0 } else { 5.5 }
+            interval_st: 12.0
+            pair_b_mix: if boss { 0.46 + 0.12 * lift_f } else { 0.16 }
+            reese_mix: if boss { 0.90 } else if title { 0.52 } else { 0.62 }
+            sub_mix: if boss { 0.84 } else if title { 0.70 } else { 0.78 }
+            env_amt: if boss { 1.90 } else { 0.95 }
+        }
+        m.bass.set_tone(tone)
+    }
+
+    if bar % 8 == 7 && i >= 14 {
+        if i == 14 { m.bass.release() }
+        return
+    }
+
+    if boss {
+        let hit = if lift == 0 { i == 0 || i == 6 || i == 10 || i == 13 }
+            else if lift == 1 { i % 2 == 0 || i == 3 || i == 11 }
+            else { i % 2 == 0 || i == 3 || i == 7 || i == 11 || i == 15 }
+        if !hit { return }
+        let off: i64 = if root == 28 && (i == 6 || i == 14) { 1 }
+            else if i == 3 || i == 11 { 12 }
+            else if i == 7 || i == 15 { 6 }
+            else { 0 }
+        let vel: f32 = if i % 4 == 0 { 0.30 } else { 0.23 }
+        m.bass.trigger(hz(root + off), vel, if i % 4 == 0 { 5600 } else { 3600 }, 4.5, 1.8, 34.0, if i == 0 && bar % 4 == 0 { 0.45 } else { 0.0 })
+        if i % 2 == 0 || i == 3 || i == 11 {
+            m.amiga_str(root + 12 + off, 0.30, if i % 4 == 0 { -0.10 } else { 0.10 }, 0.62, 0.18, 0.55, 0.12)
+        }
+        return
+    }
+
+    // Cool picked Amiga bass patterns — distinct bouncy pocket per theme/route!
+    let hit = if title {
+        i == 0 || i == 6 || i == 10 || (b && (i == 4 || i == 14))
+    } else if route == 0 {
+        i == 0 || i == 3 || i == 6 || i == 8 || i == 10 || i == 14 || (lift >= 1 && i == 12)
+    } else if route == 1 {
+        i == 0 || i == 3 || i == 6 || i == 9 || i == 10 || i == 13 || i == 14
+    } else if route == 2 {
+        i % 2 == 0 || i == 3 || i == 11 || (lift == 2 && i == 15)
+    } else if route == 3 {
+        i == 0 || i == 2 || i == 6 || i == 8 || i == 10 || i == 14 || (lift >= 1 && i == 13)
+    } else if route == 4 {
+        i == 0 || i == 6 || i == 10 || (b && i == 14)
+    } else {
+        i == 0 || i == 3 || i == 6 || i == 8 || i == 11 || i == 14 || (lift >= 1 && i == 12)
+    }
+    if !hit { return }
+
+    let oct: i64 = if i == 3 || i == 10 || i == 14 { 12 }
+        else if i == 6 || i == 13 { 7 }
+        else if route == 5 && root == 37 && i == 11 { 1 }
+        else { 0 }
+    let sub_vel: f32 = if title { 0.22 } else if i == 0 || i == 8 { 0.27 } else { 0.21 }
+    let dur: u64 = if title || route == 4 { 15000 } else if i == 0 || i == 8 { 8800 } else { 5200 }
+    m.bass.trigger(hz(root + (if oct == 12 { 0 } else { oct })), sub_vel, dur, 7.0, 2.5, 62.0, 0.0)
+
+    // Picked Amiga electric bass octave above sub gives crisp, warm, funky definition!
+    let p_vel: f32 = if title { 0.24 } else if oct == 12 { 0.34 } else { 0.29 }
+    let damp: f32 = if title || route == 4 { 0.42 } else if route == 1 { 0.68 } else { 0.54 }
+    let bright: f32 = if route == 1 { 0.56 } else if route == 5 { 0.52 } else if title || route == 4 { 0.34 } else { 0.44 }
+    m.amiga_str(root + 12 + oct, p_vel, if oct == 12 { 0.14 } else { -0.08 }, damp, 0.22, bright, 0.14)
+}
+
+/// Warm Amiga Rhodes/Organ comping, muted groove guitar plucks, and Paula-filtered 3-note tracker arps.
+priv fn Mixer.amiga_harmony(mut m: Mixer, chord: [i64; 4], bar: u64, i: u64, route: u64, lift: u64) {
+    let title = m.theme == .Title
+    let boss = m.theme == .Boss
+    let b = bar >= 8
+
+    if boss {
+        // Dark ominous E-Phrygian analog bed + urgent Red-Alert alarm brass & klaxon!
+        m.pad.set_mod_wheel(audio.clamp_f32(0.14 + 0.30 * lift.to_f32(), 0.0, 1.0))
+        if i == 0 {
+            m.pad.all_notes_off()
+            m.pad.note_on(hz(chord[0]), 0.34 + 0.04 * lift.to_f32())
+            m.pad.note_on(hz(chord[1]), 0.32 + 0.04 * lift.to_f32())
+        } else if bar % 8 == 7 && i == 12 {
+            m.pad.all_notes_off()
+        }
+        m.boss_alarm_stabs(bar, i, lift, 1.05)
+        return
+    }
+
+    // Subtle warm analog backing pad on sustained sections (very low-passed & cozy).
+    m.pad.set_mod_wheel(audio.clamp_f32(0.10 + 0.16 * lift.to_f32() + (if b { 0.12 } else { 0.0 }), 0.0, 1.0))
+    if i == 0 {
+        let pad_v: f32 = if title { 0.38 } else if route == 4 { 0.44 } else { 0.30 }
+        m.pad.all_notes_off()
+        m.pad.note_on(hz(chord[0]), pad_v)
+        m.pad.note_on(hz(chord[2]), pad_v * 0.92)
+    } else if bar % 8 == 7 && i == 12 {
+        m.pad.all_notes_off()
+    }
+
+    // 1. Warm Amiga FM Electric Piano / Funk Organ chord stabs (laid-back comping).
+    let comp = if title { i == 0 || (b && i == 10) }
+        else if route == 1 { i == 2 || i == 6 || i == 11 || i == 14 }
+        else if route == 4 { i == 0 || i == 8 }
+        else { i == 0 || i == 6 || i == 12 }
+    if comp && !(bar % 8 == 7 && i >= 12) {
+        let patch = if route == 1 || route == 5 { patch_amiga_organ() } else { patch_amiga_epiano() }
+        let vel: f32 = if title { 0.24 } else if i == 0 { 0.26 } else { 0.20 }
+        m.amiga_key(patch, chord[0], vel, -0.42)
+        m.amiga_key(patch, chord[2], vel * 0.88, 0.42)
+    }
+
+    // 2. Classic Amiga Paula 3-note chord arpeggio (warm mid-register Duty50/Triangle, filtered through Paula LPF!).
+    let arp_hit = if title { b && (i == 0 || i == 8) }
+        else if route == 4 { i == 0 || i == 8 }
+        else if route == 5 { i % 4 == 0 || (lift >= 1 && i % 4 == 2) }
+        else { i == 0 || i == 6 || (lift >= 1 && i == 10) || (lift == 2 && i == 14) }
+    if arp_hit && !(bar % 4 == 3 && i >= 12) {
+        let root_c = chord[0]
+        let st1 = (chord[1] - root_c).to_f32()
+        let st2 = (chord[2] - root_c).to_f32()
+        let wave = if title || route == 4 { audio.ChipWave.Triangle } else { audio.ChipWave.Pulse }
+        let duty = if route == 5 { audio.ChipDuty.Duty25 } else { audio.ChipDuty.Duty50 }
+        let a_vel: f32 = if title { 0.16 } else { 0.18 + 0.045 * lift.to_f32() }
+        let a_hz: f32 = if route == 4 { 12.5 } else if route == 5 || lift == 2 { 25.0 } else { 16.67 }
+        let pan: f32 = if i % 4 == 0 { -0.52 } else { 0.52 }
+        m.amiga_arp_chip(wave, duty, root_c, PULSE * 3, a_vel, pan, a_hz, st1, st2, 4.0, 145.0, 0.28, 95.0)
+    }
+
+    // 3. Cool muted Amiga rhythm guitar / harp counter-plucks in stereo pockets!
+    let strum = if title { i == 4 || i == 12 }
+        else if route == 1 { i == 4 || i == 7 || i == 12 || i == 15 }
+        else if route == 3 { i == 4 || i == 10 || i == 14 }
+        else if route == 4 { i == 2 || i == 6 || i == 10 || i == 14 }
+        else { (i == 4 || i == 12) && (lift >= 1 || b) }
+    if strum && !(bar % 4 == 3 && i >= 12) {
+        let note = chord[(i / 2 + bar) % 4]
+        let g_damp: f32 = if route == 4 { 0.28 } else { 0.72 }
+        let g_bright: f32 = if route == 4 { 0.62 } else if route == 1 { 0.58 } else { 0.46 }
+        let g_pan: f32 = if i % 8 < 4 { 0.56 } else { -0.56 }
+        m.amiga_str(note, if title { 0.18 } else { 0.22 + 0.03 * lift.to_f32() }, g_pan, g_damp, 0.30, g_bright, 0.26)
+    }
+}
+
+/// Returns `(midi_note, accent)` for Amiga Cruise melodies — all warm mid-register (MIDI 55..70), cool & relaxed!
+priv fn amiga_lead_note(theme: Theme, route: u64, bar: u64, i: u64, lift: u64) -> (i64, f32) {
+    if theme == .Title {
+        // "Amiga Sunset" (A Minor): unhurried, cool Rhodes melody with generous breathing space
+        return match bar {
+            0 => match i { 0 => (64, 1.0), 6 => (67, 0.9), 10 => (69, 1.0), _ => (0, 0.0) }
+            1 => match i { 0 => (67, 0.95), 6 => (64, 0.9), 12 => (60, 0.85), _ => (0, 0.0) }
+            2 => match i { 0 => (60, 0.95), 6 => (64, 0.9), 10 => (67, 1.0), _ => (0, 0.0) }
+            3 => match i { 0 => (62, 1.0), 10 => (59, 0.8), _ => (0, 0.0) }
+            4 => match i { 0 => (64, 1.0), 6 => (67, 0.9), 10 => (69, 1.0), 14 => (72, 0.9), _ => (0, 0.0) }
+            5 => match i { 0 => (69, 0.95), 6 => (67, 0.88), 10 => (64, 0.9), _ => (0, 0.0) }
+            6 => match i { 0 => (65, 0.95), 6 => (64, 0.85), 10 => (60, 0.9), _ => (0, 0.0) }
+            7 => match i { 0 => (59, 0.95), 10 => (64, 0.85), _ => (0, 0.0) }
+            8 => match i { 0 => (69, 1.0), 6 => (71, 0.9), 10 => (72, 1.0), _ => (0, 0.0) }
+            9 => match i { 0 => (67, 0.95), 6 => (69, 0.9), 10 => (71, 0.95), _ => (0, 0.0) }
+            10 => match i { 0 => (72, 1.0), 6 => (71, 0.9), 10 => (69, 0.95), _ => (0, 0.0) }
+            11 => match i { 0 => (67, 0.95), 10 => (64, 0.88), _ => (0, 0.0) }
+            12 => match i { 0 => (69, 0.95), 6 => (65, 0.9), 10 => (62, 0.9), _ => (0, 0.0) }
+            13 => match i { 0 => (64, 0.95), 6 => (67, 0.9), 10 => (69, 0.95), _ => (0, 0.0) }
+            14 => match i { 0 => (67, 0.95), 6 => (64, 0.88), 10 => (62, 0.88), _ => (0, 0.0) }
+            _ => match i { 0 => (59, 0.95), 6 => (64, 0.92), _ => (0, 0.0) }
+        }
+    }
+
+    if theme == .Boss {
+        // Urgent E-Phrygian Red-Alert Boss lead riff (taut semitones & tritone leaps, zero whine)
+        if lift == 0 {
+            let notes: [i64; 16] = [64, 65, 64, 67, 64, 67, 65, 63, 64, 65, 70, 69, 67, 65, 66, 63]
+            return match i { 0 => (notes[bar], 1.0), 6 => (notes[bar] + (if bar % 2 == 0 { 1 } else { -1 }), 0.85), 10 => (64, 0.9), _ => (0, 0.0) }
+        }
+        return match bar % 8 {
+            0 => match i { 0 => (64, 1.0), 3 => (65, 0.95), 6 => (64, 0.95), 10 => (70, 1.0), 13 => (69, 0.9), _ => (0, 0.0) }
+            1 => match i { 0 => (65, 1.0), 4 => (64, 0.9), 6 => (60, 0.9), 10 => (65, 0.95), 14 => (64, 0.85), _ => (0, 0.0) }
+            2 => match i { 0 => (64, 1.0), 3 => (67, 0.95), 6 => (65, 0.95), 10 => (64, 0.9), 12 => (62, 0.9), _ => (0, 0.0) }
+            3 => match i { 0 => (70, 1.0), 4 => (69, 0.9), 6 => (67, 0.95), 10 => (65, 0.9), 14 => (64, 0.85), _ => (0, 0.0) }
+            4 => match i { 0 => (64, 1.0), 3 => (65, 0.95), 6 => (67, 0.95), 10 => (70, 1.0), 14 => (71, 0.95), _ => (0, 0.0) }
+            5 => match i { 0 => (72, 1.0), 6 => (71, 0.95), 10 => (67, 0.95), 14 => (64, 0.9), _ => (0, 0.0) }
+            6 => match i { 0 => (69, 1.0), 4 => (65, 0.9), 6 => (62, 0.95), 10 => (65, 0.9), _ => (0, 0.0) }
+            _ => match i { 0 => (63, 1.0), 4 => (66, 0.95), 8 => (71, 1.0), 12 => (63, 0.9), _ => (0, 0.0) }
+        }
+    }
+
+    // Six distinct cool, relaxed Amiga flight melodies (warm mid-register MIDI 55..70)
+    let (raw, hold) = lead_event(.Flight, route, bar, i, lift)
+    if raw <= 0 { return (0, 0.0) }
+    // Drop into cozy mid-register (never above D5 = 74, mostly A3..B4 = 57..71).
+    let midi = if raw >= 76 { raw - 12 } else if raw >= 67 { raw - 12 } else { raw }
+    let acc: f32 = if i == 0 || hold >= 5 { 1.0 } else if hold <= 2 { 0.78 } else { 0.90 }
+    (midi, acc)
+}
+
+priv fn Mixer.amiga_melody(mut m: Mixer, bar: u64, i: u64, route: u64, lift: u64) {
+    let title = m.theme == .Title
+    let boss = m.theme == .Boss
+    if !title && !boss && lift == 0 && bar == 3 && i >= 6 { return }
+    let (midi, acc) = amiga_lead_note(m.theme, route, bar, i, lift)
+    if midi <= 0 { return }
+    let patch = if boss { patch_amiga_alarm_brass() }
+        else if title || route == 4 { patch_amiga_epiano() }
+        else if route == 1 || route == 3 { patch_amiga_marimba() }
+        else { patch_amiga_lead() }
+    let base_v: f32 = if boss { 0.34 + 0.045 * lift.to_f32() } else if title { 0.30 } else { 0.32 + 0.035 * lift.to_f32() }
+    let pan: f32 = if bar % 2 == 0 { -0.16 } else { 0.16 }
+    m.amiga_key(patch, midi, base_v * acc, pan)
+}
+
+/// Triggers one 16th step of OST 0 ("AMIGA CRUISE"): relaxed cool groove or Red-Alert Boss.
+priv fn Mixer.beat_amiga(mut m: Mixer, bar: u64, i: u64, route: u64, lift: u64) {
+    // Update harmony on bar downbeat first so bass, chords, melody, and SFX cues lock together.
+    if i == 0 {
+        let (root, chord) = harmony_for(m.theme, route, bar)
+        m.bass_root = root
+        m.chord = chord
+    }
+    m.rhythm(i, bar, route, lift)
+    m.amiga_bass(m.bass_root, bar, i, route, lift)
+    m.amiga_harmony(m.chord, bar, i, route, lift)
+    m.amiga_melody(bar, i, route, lift)
+}
+
 pub fn Mixer.beat(mut m: Mixer, state: ScoreState) {
+    let want_ost = std.num.min(state.ost, 1)
     if !m.palette_ready {
         m.theme = state.theme
         m.sector = state.sector
+        m.ost = want_ost
         m.palette_ready = true
         m.apply_palette()
     }
-    if m.pulse % 2 == 0 && (state.theme != m.theme || state.sector != m.sector) {
+    if m.pulse % 2 == 0 && (state.theme != m.theme || state.sector != m.sector || want_ost != m.ost) {
         m.theme = state.theme
         m.sector = state.sector
+        m.ost = want_ost
         m.pulse = 0
         m.cycle = 0
         m.lead_hold = 0
         m.pad.all_notes_off()
         m.lead.all_notes_off()
         m.bass.release()
+        for k in 0..4u64 { m.amiga_keys[k].release() }
         m.apply_palette()
     }
     if m.theme == .End { return }
@@ -911,11 +1272,17 @@ pub fn Mixer.beat(mut m: Mixer, state: ScoreState) {
     let bar = m.pulse / 16
     let i = m.pulse % 16
     let lift = if m.theme == .Title { 0 } else { std.num.min(2, state.build) }
-    m.rhythm(i, bar, route, lift)
-    m.pad_chords(bar, i, route, lift)
-    m.bassline(m.bass_root, bar, i, route, lift)
-    let lead_attack = m.melody(bar, i, route, lift)
-    m.arpeggio(m.chord, bar, i, route, lift, lead_attack)
+
+    if m.ost == 0 {
+        m.beat_amiga(bar, i, route, lift)
+    } else {
+        m.rhythm(i, bar, route, lift)
+        m.pad_chords(bar, i, route, lift)
+        m.bassline(m.bass_root, bar, i, route, lift)
+        let lead_attack = m.melody(bar, i, route, lift)
+        m.arpeggio(m.chord, bar, i, route, lift, lead_attack)
+        if m.theme == .Boss { m.boss_alarm_stabs(bar, i, lift, 0.70) }
+    }
 
     if m.pulse == 255 {
         m.cycle = std.num.min(3u64, m.cycle + 1)

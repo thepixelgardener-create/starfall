@@ -3,7 +3,7 @@
 namespace starfall
 
 @derive(Copy, Eq)
-pub enum FoeKind { Scout, Weaver, Dart, Gunner, Rock, Pebble, Boss, Striker, Cruiser, Turret, Bulwark, Gunship }
+pub enum FoeKind { Scout, Weaver, Dart, Gunner, Rock, Pebble, Boss, Striker, Cruiser, Turret, Bulwark, Gunship, Viper, Bomber, Outpost, Silo, Missile }
 
 /// What can be shot off a boss.
 @derive(Copy, Eq)
@@ -19,14 +19,15 @@ pub fn boss_hull(design: u64) -> u64 { design % BOSS_DESIGNS }
 pub fn FoeKind.size(kind: FoeKind) -> (i64, i64) {
     match kind {
         .Scout | .Weaver => (5, 2)
-        .Dart | .Pebble => (3, 2)
+        .Dart | .Pebble | .Missile => (3, 2)
         .Gunner => (7, 3)
         .Rock => (7, 4)
         .Boss => (25, 7)
-        .Striker | .Turret => (6, 3)
+        .Striker | .Turret | .Viper => (6, 3)
         .Cruiser => (9, 4)
         .Bulwark => (11, 4)
         .Gunship => (9, 5)
+        .Bomber | .Outpost | .Silo => (8, 4)
     }
 }
 
@@ -55,6 +56,11 @@ pub fn FoeKind.sprite(kind: FoeKind, frame: u64, design: u64) -> Vec<str> {
         .Turret => ["/-==-\\", "[(OO)]", "'-VV-'"]
         .Bulwark => ["  _/===\\_  ", "[###(@)###]", "<===###===>", "[=========]"]
         .Gunship => ["  /|#|\\  ", "(o)|#|(o)", "\\V/|@|\\V/", "  [###]  ", "   \\V/   "]
+        .Viper => ["/|^^|\\", "<=@@=>", "v /\\ v"]
+        .Bomber => [" _/==\\_ ", "[##@@##]", "|(O##O)|", " V == V "]
+        .Outpost => [" .-##-. ", "/%(OO)%\\", "\\#V==V#/", " '-VV-' "]
+        .Silo => [" .-^^-. ", "/#[@@]#\\", "\\:V##V:/", " '-VV-' "]
+        .Missile => ["/^\\", "|V|"]
     }
 }
 
@@ -191,15 +197,17 @@ pub fn FoeKind.solid_at(kind: FoeKind, frame: u64, design: u64, col: i64, row: i
     let mask: u32 = match kind {
         .Scout => if row == 0 { 0x1Fu32 } else { 0x0Eu32 }
         .Weaver => if row == 0 { 0x1Fu32 } else if frame == 0 { 0x11u32 } else { 0x0Au32 }
-        .Dart | .Pebble => 0x07u32
+        .Dart | .Pebble | .Missile => 0x07u32
         .Gunner => if row == 0 { 0x3Eu32 } else if row == 1 { 0x7Fu32 } else { 0x36u32 }
         .Rock => if row == 0 || row == 3 { 0x3Eu32 } else { 0x7Fu32 }
         .Boss => BOSS_MASKS[boss_hull(design)][row.to_u64()]
-        .Striker => if row < 2 { 0x3Fu32 } else { 0x2Du32 }
+        .Striker | .Viper => if row < 2 { 0x3Fu32 } else { 0x2Du32 }
         .Cruiser => if row < 3 { 0x1FFu32 } else { 0x092u32 }
         .Turret => 0x3Fu32
         .Bulwark => if row == 0 { 0x1FCu32 } else { 0x7FFu32 }
         .Gunship => if row == 0 || row == 3 { 0x07Cu32 } else if row == 4 { 0x038u32 } else { 0x1FFu32 }
+        .Bomber => if row == 0 { 0x7Eu32 } else if row < 3 { 0xFFu32 } else { 0x5Au32 }
+        .Outpost | .Silo => if row == 0 || row == 3 { 0x7Eu32 } else { 0xFFu32 }
     }
     ((mask >> col.to_u32()) & 1u32) != 0u32
 }
@@ -255,6 +263,11 @@ pub fn FoeKind.paint(kind: FoeKind, design: u64) -> Paint {
         .Turret => Paint { edge: 0x8F98A8, hull: 0x5E6676, light: 0xE68832, core: 0xFFE066, gun: 0xFF4252 }
         .Bulwark => Paint { edge: 0x58B4E8, hull: 0x3A5478, light: 0x4CF4FF, core: 0xC8FFFF, gun: 0xFFD452 }
         .Gunship => Paint { edge: 0xD84848, hull: 0xB8C4D8, light: 0xFF9438, core: 0xFFE670, gun: 0xFF5238 }
+        .Viper => Paint { edge: 0xE04678, hull: 0x423058, light: 0xFF7EA8, core: 0x56F8FF, gun: 0xFFB840 }
+        .Bomber => Paint { edge: 0x7C96B8, hull: 0x46546E, light: 0xFFA638, core: 0xFFE870, gun: 0xFF5A36 }
+        .Outpost => Paint { edge: 0x9E866E, hull: 0x6E5D50, light: 0xC8B098, core: 0xFF5840, gun: 0xFFD048 }
+        .Silo => Paint { edge: 0x8A7868, hull: 0x5A4C44, light: 0xD88238, core: 0xFFE258, gun: 0xFF4238 }
+        .Missile => Paint { edge: 0xFFD848, hull: 0xE64038, light: 0xFFF2A8, core: 0xFFFFFF, gun: 0xFF8C28 }
     }
 }
 

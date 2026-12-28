@@ -2,16 +2,17 @@
 namespace starfall
 
 /// The same as in `package.blood`.
-pub const GAME_VERSION: str = "0.2.0"
+pub const GAME_VERSION: str = "0.22"
 priv const FRAME_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND
 priv const USAGE: str = "Usage: starfall [option]
 
   (none)        play in a full screen window, or in the terminal where there is no display
   --windowed    play in a window
   --terminal    play in the terminal
-  --benchmark   render a fixed scene off the clock and print how long a frame takes
-  --version     print the version
-  --help        print this"
+  --benchmark         render a fixed scene off the clock and print how long a frame takes
+  --export-models DIR export all built-in 3D models to DIR as .sfbm files for Blender
+  --version           print the version
+  --help              print this"
 
 pub fn profile_path() -> str needs { std.sys.Env } {
     if std.sys.Env.var("XDG_STATE_HOME") is .Some(dir) && !dir.is_empty() {
@@ -32,6 +33,16 @@ pub fn main() -> u8 {
         let arg = std.sys.Env.arg(0) ?? ""
         if arg == "--help" || arg == "-h" { return print_line(USAGE) }
         if arg == "--version" { return print_line("starfall $GAME_VERSION") }
+        if arg == "--export-models" {
+            let dir = std.sys.Env.arg(1) ?? "assets/models/builtin"
+            let models = Models.new()
+            let count = models.export_dir(dir)
+            if count == 0 {
+                std.sys.Stdio.eprintln("starfall: failed to export models to '$dir'")
+                return 1
+            }
+            return print_line("exported $count models to $dir")
+        }
         if arg != "" && arg != "--terminal" && arg != "--windowed" && arg != "--benchmark" {
             std.sys.Stdio.eprintln("starfall: there is no option '$arg'\n\n$USAGE")
             return 2
@@ -53,7 +64,7 @@ pub fn main() -> u8 {
         let wake = terminal.WakeChannel.open()
         let game = Game.new(MIN_WIDTH, MIN_HEIGHT, std.sys.Clock.now())
         let path = profile_path()
-        if !path.is_empty() { game.apply_profile(load_profile(path)) }
+        if !path.is_empty() { let _ = game.load(path) }
         play(mut rt, mut host, wake, mut game, path, mut player)
         // A run that is left halfway counts too.
         game.finish_run()
@@ -75,8 +86,9 @@ priv fn print_line(text: str) -> u8 needs { std.sys.Stdio } {
 /// Moves the game on by exactly one step, draws it, and reads keys until the frame is due. Frames go
 /// out at fixed times, however long each took to draw, so the motion is even.
 priv fn play(mut rt: tui.Runtime<()>, mut host: terminal.Host, wake: terminal.WakeChannel, mut game: Game, path: str, mut player: Player)
-    needs { AudioSys, std.sys.Fs, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
+    needs { AudioSys, std.sys.Env, std.sys.Fs, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
     let stage = Stage.new()
+    let _ = stage.scene.models.load_env()
     let scratch: [u8; 4096] = [0; 4096]
     let events: Vec<terminal.Event> = []
     let due = host.now()
@@ -111,7 +123,7 @@ priv fn play(mut rt: tui.Runtime<()>, mut host: terminal.Host, wake: terminal.Wa
                 due += FRAME_NS
             }
         }
-        if game.unsaved { let _ = game.save(path) }
+        if game.save_due() { let _ = game.save(path) }
     }
 }
 

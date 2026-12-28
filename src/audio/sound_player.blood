@@ -116,7 +116,8 @@ pub fn encode_tick(mut b: std.bytes.Bytes, state: ScoreState, sounds: [SoundEven
     for i in 0..3u64 { if MODES[i] == state.mode { b.push_byte(i.to_u8()) } }
     let sec = std.num.max(state.sector, 1)
     b.push_byte(((sec - 1) % 6 + 1).to_u8())
-    b.push_byte(std.num.min(state.build, 2).to_u8())
+    let meta = std.num.min(state.build, 2) | (std.num.min(state.ost, 1) << 4)
+    b.push_byte(meta.to_u8())
     b.push_byte(if state.paused { 1 } else { 0 })
     b.push_byte(std.num.clamp(state.music_volume, 0, 10).to_u8())
     b.push_byte(std.num.clamp(state.effects_volume, 0, 10).to_u8())
@@ -142,11 +143,12 @@ pub fn decode_tick(packet: [u8], mut events: Vec<SoundEvent>) -> ScoreState {
     let theme_id = std.num.min(packet[0].to_u64(), 3)
     let mode_id = std.num.min(packet[1].to_u64(), 2)
     let sector = std.num.clamp(packet[2].to_u64(), 1, 6)
-    let build = std.num.min(packet[3].to_u64(), 2)
+    let build = std.num.min((packet[3] & 0x0Fu8).to_u64(), 2)
+    let ost = std.num.min(((packet[3] >> 4) & 0x0Fu8).to_u64(), 1)
     let music_volume = std.num.clamp(packet[5].to_i32(), 0, 10)
     let effects_volume = std.num.clamp(packet[6].to_i32(), 0, 10)
     ScoreState { theme: THEMES[theme_id], mode: MODES[mode_id],
-        music_volume, effects_volume, sector, build, paused: packet[4] != 0 }
+        music_volume, effects_volume, sector, build, ost, paused: packet[4] != 0 }
 }
 
 priv fn send_all(fd: i32, data: [u8]) -> bool needs { AudioSys } {

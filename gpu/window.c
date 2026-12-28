@@ -5,7 +5,7 @@ static SDL_GLContext context;
 static bool vsync;
 static Uint64 deadline, interval, sample;
 static unsigned frames;
-Display screen;
+Display screen = {.cat_hover = -1};
 bool diagnostic;
 
 // Hot-plugged SDL3 gamepads + multi-source steering (Rakt / Bones patterns, MIT).
@@ -106,7 +106,10 @@ int sf_test_abi(const FrameData *f, const Instance *o, const Particle *p, const 
         f->chain != 130 || f->best_chain != 131 || f->reduced_motion != 132 || f->motion_notice != 133 ||
         f->toast_seq != 134 || f->part0 != 135 || f->part1 != 136 || f->part2 != 137 || f->part3 != 138 ||
         f->faction != 139 || f->sky_theme != 140 || f->overdrive != 141 || f->overdrive_left != 142 ||
-        f->grazes != 143 || f->start_faction != 144)
+        f->grazes != 143 || f->start_faction != 144 || f->max_lives != 145 || f->max_shield != 146 ||
+        f->max_gun != 147 || f->max_bombs != 148 || f->credits != 149 || f->bomb_cd != 150 ||
+        f->bomb_radius != 151 || f->upgrades2 != 152 || f->upg_afford != 153 || f->change_stat != 154 ||
+        f->change_left != 155 || f->sector_event != 156 || f->soundtrack != 157 || f->ost_notice != 158)
         return 2;
     if (f->time != 1.5f || f->progress != 2.5f || f->warp != 3.5f || f->flash != 4.5f || f->shake != 5.5f ||
         f->pan != 6.5f || f->damage != 7.5f || f->clock != 8.5f || f->panel != 9.5f || f->chain_left != 10.5f ||
@@ -320,7 +323,7 @@ int sf_open(int mode, const uint8_t *name, size_t n) {
     char version[16] = "";
     memcpy(version, name, SDL_min(n, sizeof version - 1));
     diagnostic = mode == 2;
-    screen = (Display){0};
+    screen = (Display){.cat_hover = -1};
     vsync = false;
     deadline = interval = sample = 0;
     frames = 0;
@@ -387,10 +390,16 @@ fail:
     return 0;
 }
 
-static void pointer(Input *i, float x, float y) {
+static void pointer_pixels(float x, float y, float *px, float *py) {
     int w, h;
     SDL_GetWindowSize(window, &w, &h);
-    float px = x * screen.w / SDL_max(1, w), py = y * screen.h / SDL_max(1, h);
+    *px = x * screen.w / SDL_max(1, w);
+    *py = y * screen.h / SDL_max(1, h);
+}
+
+static void pointer(Input *i, float x, float y) {
+    float px, py;
+    pointer_pixels(x, y, &px, &py);
     i->x = (int)lroundf((px - screen.left) * 120.f / screen.unit);
     i->y = (int)lroundf((py - screen.top) * 60.f / screen.unit);
 }
@@ -511,9 +520,9 @@ int sf_poll(Input *i, int paused) {
                 break;
             case SDL_GAMEPAD_BUTTON_BACK:
                 if (down) {
-                    if (screen.phase == 0 || screen.phase == 3 || screen.phase == 2 || screen.phase == 5) {
-                        // Difficulty, or from pause or victory back to the title.
-                        i->key = screen.phase == 2 || screen.phase == 5 ? 't' : 9;
+                    if (screen.phase == 0 || screen.phase == 3 || screen.phase == 2 || screen.phase == 5 || screen.phase == 6) {
+                        // Difficulty, or from pause/victory/catalog back to the title.
+                        i->key = (screen.phase == 2 || screen.phase == 5 || screen.phase == 6) ? 't' : 9;
                         i->down = 1;
                         return 1;
                     }
@@ -527,12 +536,70 @@ int sf_poll(Input *i, int paused) {
         case SDL_EVENT_MOUSE_MOTION:
             if (e.motion.xrel == 0 && e.motion.yrel == 0)
                 break;
+            if (screen.phase == 0) {
+                float px, py;
+                pointer_pixels(e.motion.x, e.motion.y, &px, &py);
+                screen.title_hover = sf_title_slot(screen.w, screen.h, px, py);
+            }
+            if (screen.phase == 4) {
+                float px, py;
+                pointer_pixels(e.motion.x, e.motion.y, &px, &py);
+                i->key = -4;
+                i->down = 0;
+                i->x = sf_hangar_slot(screen.w, screen.h, px, py);
+                return 1;
+            }
+            if (screen.phase == 6) {
+                float px, py;
+                pointer_pixels(e.motion.x, e.motion.y, &px, &py);
+                int slot = sf_catalog_slot(screen.w, screen.h, px, py);
+                screen.cat_hover = slot;
+                i->key = -5;
+                i->down = 0;
+                i->x = slot;
+                return 1;
+            }
             pointer(i, e.motion.x, e.motion.y);
             i->key = -2;
             return 1;
+        case SDL_EVENT_MOUSE_WHEEL:
+            if (screen.phase == 6 && e.wheel.y != 0.f) {
+                i->key = -5;
+                i->down = 2;
+                i->x = e.wheel.y > 0.f ? 22 : 23;
+                return 1;
+            }
+            break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
             if (e.button.button != SDL_BUTTON_LEFT)
                 break;
+            if (screen.phase == 0) {
+                float px, py;
+                pointer_pixels(e.button.x, e.button.y, &px, &py);
+                if (sf_title_slot(screen.w, screen.h, px, py) == 1) {
+                    i->key = 'k';
+                    i->down = 1;
+                    return 1;
+                }
+            }
+            if (screen.phase == 4) {
+                float px, py;
+                pointer_pixels(e.button.x, e.button.y, &px, &py);
+                i->key = -4;
+                i->down = 1;
+                i->x = sf_hangar_slot(screen.w, screen.h, px, py);
+                return 1;
+            }
+            if (screen.phase == 6) {
+                float px, py;
+                pointer_pixels(e.button.x, e.button.y, &px, &py);
+                int slot = sf_catalog_slot(screen.w, screen.h, px, py);
+                screen.cat_hover = slot;
+                i->key = -5;
+                i->down = 1;
+                i->x = slot;
+                return 1;
+            }
             pointer(i, e.button.x, e.button.y);
             i->key = -2;
             i->down = 1;
@@ -574,6 +641,9 @@ int sf_poll(Input *i, int paused) {
             case SDLK_ESCAPE:
                 i->key = 27;
                 break;
+            case SDLK_BACKSPACE:
+                i->key = 8;
+                break;
             case SDLK_TAB:
                 i->key = 9;
                 break;
@@ -588,6 +658,12 @@ int sf_poll(Input *i, int paused) {
                 break;
             case SDLK_KP_4:
                 i->key = '4';
+                break;
+            case SDLK_KP_5:
+                i->key = '5';
+                break;
+            case SDLK_KP_6:
+                i->key = '6';
                 break;
             case SDLK_F11:
             case SDLK_F:

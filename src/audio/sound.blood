@@ -24,12 +24,17 @@ pub fn World.cue(mut w: World, cue: Cue, x: i64) {
 pub fn World.ship_cue(mut w: World, cue: Cue) { w.cue(cue, w.ship_x + 2 * CELL) }
 
 pub struct Mixer {
-    // Music synth engines
+    // Music synth engines (Chillwave analog + Amiga FM / Karplus-Strong Pluck / Paula Chip)
     bass: audio.ReeseBass
     pad: audio.AnalogPolySynth
     lead: audio.AnalogPolySynth
     arp: ArpSynth
     drums: SynthDrums
+    amiga_keys: [audio.FmVoice; 4]
+    amiga_pluck: Vec<audio.PluckVoice>
+    amiga_chip: [audio.ChipVoice; 3]
+    paula_l: audio.CytomicSvf
+    paula_r: audio.CytomicSvf
     // Spatial & dynamics bus (separate routing keeps drums crisp and pads lush)
     chorus: audio.EnsembleChorus
     delay: audio.PingPongDelay
@@ -47,8 +52,9 @@ pub struct Mixer {
     e_dc_xl: f32 = 0.0, e_dc_yl: f32 = 0.0, e_dc_xr: f32 = 0.0, e_dc_yr: f32 = 0.0
     // Sequencer & mixer state
     pulse: u64 = 0, remaining: u64 = 0, cycle: u64 = 0, lead_hold: u64 = 0
-    theme: Theme = .Title, sector: u64 = 1, palette_ready: bool = false
+    theme: Theme = .Title, sector: u64 = 1, ost: u64 = 0, palette_ready: bool = false
     boss_build: u64 = 0
+    amiga_key_rr: u64 = 0, amiga_pluck_rr: u64 = 0, amiga_chip_rr: u64 = 0, amiga_seed: u64 = 0xA500_1991u64
     // Sounding harmony, with a neutral A minor fallback for effects-only play.
     bass_root: i64 = 33, chord: [i64; 4] = [55, 60, 64, 71], cue_sector: u64 = 1
     graze_left: u64 = 0, graze_step: u64 = 0
@@ -65,12 +71,20 @@ pub fn Mixer.new() -> Mixer {
     room.set_size(1.12)
     room.set_lf_damp(0.74, 280.0)
 
+    let plucks: Vec<audio.PluckVoice> = Vec.with_capacity<audio.PluckVoice>(4)
+    for _ in 0..4u64 { plucks.push(audio.PluckVoice.new()) }
+
     Mixer {
         bass: audio.ReeseBass.new()
         pad: audio.AnalogPolySynth.with_config(patch_pad_cs80(), 4, audio.SR_F32, 0x57AF_1001u64)
         lead: audio.AnalogPolySynth.with_config(patch_lead_title(), 3, audio.SR_F32, 0x57AF_2002u64)
         arp: ArpSynth.new()
         drums: SynthDrums.new()
+        amiga_keys: [audio.FmVoice.new(); 4]
+        amiga_pluck: move plucks
+        amiga_chip: [audio.ChipVoice.new(); 3]
+        paula_l: audio.CytomicSvf.new(3600.0, 0.72)
+        paula_r: audio.CytomicSvf.new(3600.0, 0.72)
         chorus: audio.EnsembleChorus.new(audio.EnsembleMode.JunoII, 0.60)
         delay: audio.PingPongDelay.new(360.0, 0.42)
         room: move room
@@ -535,7 +549,11 @@ pub fn Mixer.render(mut m: Mixer, state: ScoreState, events: [SoundEvent], mut b
         }
         if frames == 0 { return }
         let count = if playing { std.num.min(m.remaining, frames - done) } else { frames - done }
-        let mus_trim: f32 = if m.theme == .Boss { 0.82 } else if m.theme == .Title { 0.72 } else { 0.76 }
+        let mus_trim: f32 = if m.ost == 0 {
+            if m.theme == .Boss { 0.84 } else if m.theme == .Title { 0.74 } else { 0.78 }
+        } else {
+            if m.theme == .Boss { 0.82 } else if m.theme == .Title { 0.72 } else { 0.76 }
+        }
         let played: u64 = 0
         for i in 0..count {
             m.heartbeat += (if suspended { -m.heartbeat } else { 1.0 - m.heartbeat }) * 0.00046
@@ -561,17 +579,44 @@ pub fn Mixer.render(mut m: Mixer, state: ScoreState, events: [SoundEvent], mut b
                 let (al, ar) = m.arp.step()
                 let (dl, dr, dr_l, dr_r) = m.drums.step()
 
-                // 2. Clean separated sends: Delay gets Arp + Lead only; Reverb gets Pad + Lead + Arp + Drum room
-                let (xl, xr) = m.delay.step(al * 0.72 + ll * 0.56, ar * 0.72 + lr * 0.56)
-                let rev_in_l = pl * 0.58 + ll * 0.44 + al * 0.32 + xl * 0.26 + dr_l
-                let rev_in_r = pr * 0.58 + lr * 0.44 + ar * 0.32 + xr * 0.26 + dr_r
+                // 1b. Classic Amiga FM keys/brass, Karplus-Strong plucks, and Paula-filtered tracker chip
+                let akl: f32 = 0.0
+                let akr: f32 = 0.0
+                for k in 0..4u64 {
+                    if m.amiga_keys[k].is_active() {
+                        let (fl, fr) = m.amiga_keys[k].step()
+                        akl += fl; akr += fr
+                    }
+                }
+                let apl: f32 = 0.0
+                let apr: f32 = 0.0
+                for k in 0..4u64 {
+                    let (ql, qr) = m.amiga_pluck[k].step()
+                    apl += ql; apr += qr
+                }
+                let acl_raw: f32 = 0.0
+                let acr_raw: f32 = 0.0
+                for k in 0..3u64 {
+                    let (cl, cr) = m.amiga_chip[k].step()
+                    acl_raw += cl; acr_raw += cr
+                }
+                let acl = m.paula_l.step(audio.SvfMode.LowPass, acl_raw)
+                let acr = m.paula_r.step(audio.SvfMode.LowPass, acr_raw)
+
+                // 2. Clean separated sends: Delay gets Arp + Lead + Amiga Keys/Chip; Reverb gets Pad + Leads + Plucks + Drum room
+                let (xl, xr) = m.delay.step(
+                    al * 0.65 + ll * 0.50 + akl * 0.42 + acl * 0.32,
+                    ar * 0.65 + lr * 0.50 + akr * 0.42 + acr * 0.32,
+                )
+                let rev_in_l = pl * 0.56 + ll * 0.42 + al * 0.28 + akl * 0.38 + apl * 0.24 + acl * 0.26 + xl * 0.24 + dr_l
+                let rev_in_r = pr * 0.56 + lr * 0.42 + ar * 0.28 + akr * 0.38 + apr * 0.24 + acr * 0.26 + xr * 0.24 + dr_r
                 let (wl, wr) = m.room.step(rev_in_l, rev_in_r, false)
 
-                // 3. Smooth kick-triggered sidechain ducking (deep on Bass+Pad, gentle on Arp+Lead+Wet)
-                let (low_l, low_r) = m.sc_low.step(bl * 0.76 + pl * 0.94, br * 0.76 + pr * 0.94)
+                // 3. Smooth kick-triggered sidechain ducking (deep on Bass+Pad, gentle on Leads/Plucks/Amiga+Wet)
+                let (low_l, low_r) = m.sc_low.step(bl * 0.76 + pl * 0.92, br * 0.76 + pr * 0.92)
                 let (hi_l, hi_r) = m.sc_high.step(
-                    ll * 1.22 + al * 1.24 + xl * 0.44 + wl * 0.36,
-                    lr * 1.22 + ar * 1.24 + xr * 0.44 + wr * 0.36,
+                    ll * 1.18 + al * 1.14 + akl * 0.92 + apl * 0.88 + acl * 0.84 + xl * 0.40 + wl * 0.36,
+                    lr * 1.18 + ar * 1.14 + akr * 0.92 + apr * 0.88 + acr * 0.84 + xr * 0.40 + wr * 0.36,
                 )
 
                 // 4. Studio music bus: subtle M/S width -> Mono-bass <115 Hz -> SSL Glue -> 2x Tape -> DC block

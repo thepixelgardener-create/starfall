@@ -1,7 +1,7 @@
 /// The profile and its medals, replays, and the pilot that flies the demo.
 namespace starfall
 
-/// A run full of turns, mouse moves, bombs and a resize, recorded as it is played.
+/// A run full of turns, mouse moves and bombs, recorded as it is played.
 priv fn recorded(seed: u64, steps: u64) -> (World, Replay) {
     let w = World.new(76, 34, seed)
     let r = Recorder.new(w)
@@ -13,12 +13,18 @@ priv fn recorded(seed: u64, steps: u64) -> (World, Replay) {
                 else { Steer { target: .Some((hand.below(9000).to_i64() - 100, hand.below(4000).to_i64())) } }
         }
         if i % 700 == 699 { r.bomb(); let _ = w.bomb() }
-        if i == 1500 { r.resize(96, 30); w.resize(96, 30) }
         r.step(steer)
         w.advance(steer)
         w.sounds.clear()
     }
     (w, r.replay.clone())
+}
+
+priv fn write_seed_profile(path: str, p: Profile) -> bool needs { std.sys.Fs } {
+    let g = Game.new(76, 46, 1)
+    g.apply_profile(p)
+    g.unsaved = true
+    g.save(path)
 }
 
 /// Everything that matters about two worlds is the same, down to where each thing is.
@@ -144,20 +150,19 @@ test "settings go from the profile to the game and back" {
 test "a profile is saved in a new folder, replaced, and read back" {
     provide { std.sys.MemFs } {
         let path = "/home/me/starfall/profile.txt"
-        assert load_profile(path) == Profile {}
+        assert read_profile(path) == .Missing
         let p = Profile { best_score: 4200, medals: 5 }
-        assert save_profile(path, p) && load_profile(path) == p
+        assert write_seed_profile(path, p) && read_profile(path) == .Loaded(p)
         p.best_score = 9000
-        assert save_profile(path, p) && load_profile(path) == p
-        // No temporary files stay behind.
-        assert std.sys.Fs.list("/home/me/starfall")?.len() == 1
+        assert write_seed_profile(path, p) && read_profile(path) == .Loaded(p)
+        // Only the profile and its stable sibling lock file stay behind (no temp files).
+        assert std.sys.Fs.list("/home/me/starfall")?.len() == 2
         // Not text at all.
         std.sys.Fs.write(path, [0xFFu8, 0xFE, 0, 1])?
-        assert load_profile(path) == Profile {}
-        assert load_profile("/home/me/starfall") == Profile {}
-        assert !save_profile("", p)
+        assert read_profile(path) == .Failed
+        assert read_profile("/home/me/starfall") == .Failed
         // A file where the folder should be.
-        assert !save_profile("/home/me/starfall/profile.txt/deeper", p)
+        assert !write_seed_profile("/home/me/starfall/profile.txt/deeper", p)
     }
 }
 
@@ -166,11 +171,11 @@ test "a profile survives a real disk" {
         let folder = std.r#test.TempDir.with_prefix("starfall")?
         let path = std.path.join(folder.path(), "a/b/profile.txt")
         let p = Profile { best_score: 77, music_volume: 2 }
-        let saved = save_profile(path, p) && save_profile(path, p)
-        let back = load_profile(path)
+        let saved = write_seed_profile(path, p) && write_seed_profile(path, p)
+        let back = read_profile(path)
         let files = try { std.sys.Fs.list(std.path.join(folder.path(), "a/b"))?.len() } catch { std.sys.IoError => 99 }
         folder.close()?
-        assert saved && back == p && files == 1
+        assert saved && back == .Loaded(p) && files == 2
     }
 }
 
@@ -191,22 +196,22 @@ test "a replay costs little: nothing for steps where nothing changes" {
     let w = World.new(60, 24, 9)
     let r = Recorder.new(w)
     for _ in 0..5000 { r.step(Steer {}) }
-    assert r.replay.events.is_empty() && r.replay.encode() == "SFR5 9 60 24 5000\n\n"
+    assert r.replay.events.is_empty() && r.replay.encode() == "SFR8 9 60 24 5000\n\n"
     r.step(Steer { x: -1 })
     r.bomb()
     r.step(Steer { x: 1, target: .Some((1200, 600)) })
     r.step(Steer { target: .Some((1260, 540)) })
     r.step(Steer { target: .Some((1260, 540)) })
-    assert r.replay.encode() == "SFR5 9 60 24 5004\n5000k-1,0 1b m1200,600 1m60,-60\n"
+    assert r.replay.encode() == "SFR8 9 60 24 5004\n5000k-1,0 1b m1200,600 1m60,-60\n"
     assert Replay.decode(r.replay.encode()) == .Some(r.replay.clone())
 }
 
 test "text that isn't a safe replay is refused" {
-    for text in ["", "\n", "SFR5", "SFR1 1 60 24 10\n", "SFR2 1 60 24 10\n", "SFR3 1 60 24 10\n", "SFR4 1 60 24 10\n", "SFR9 1 60 24 10\n", "SFR5 1 60 24\n", "SFR5 x 60 24 10\n", "SFR5 1 10 24 10\n", "SFR5 1 60 5 10\n",
-        "SFR5 1 999999 24 10\n", "SFR5 1 60 24 99999999999\n", "SFR5 18446744073709551615 60 24 10\n", "SFR5 1 60 24 10\n5",
-        "SFR5 1 60 24 10\nz", "SFR5 1 60 24 10\n5é", "SFR5 1 60 24 10\nk5,0", "SFR5 1 60 24 10\nk1", "SFR5 1 60 24 10\nk1,1,1",
-        "SFR5 1 60 24 10\nb7", "SFR5 1 60 24 10\nr1,1", "SFR5 1 60 24 10\n8b 8b", "SFR5 1 60 24 10\nm9223372036854775807,0",
-        "SFR5 1 60 24 10\nm-9223372036854775808,0", "SFR5 1 60 24 10\n99999999999999999999b"] {
+    for text in ["", "\n", "SFR8", "SFR1 1 60 24 10\n", "SFR2 1 60 24 10\n", "SFR3 1 60 24 10\n", "SFR4 1 60 24 10\n", "SFR5 1 60 24 10\n", "SFR6 1 60 24 10\n", "SFR7 1 60 24 10\n", "SFR9 1 60 24 10\n", "SFR8 1 60 24\n", "SFR8 x 60 24 10\n", "SFR8 1 10 24 10\n", "SFR8 1 60 5 10\n",
+        "SFR8 1 999999 24 10\n", "SFR8 1 60 24 99999999999\n", "SFR8 18446744073709551615 60 24 10\n", "SFR8 1 60 24 10\n5",
+        "SFR8 1 60 24 10\nz", "SFR8 1 60 24 10\n5é", "SFR8 1 60 24 10\nk5,0", "SFR8 1 60 24 10\nk1", "SFR8 1 60 24 10\nk1,1,1",
+        "SFR8 1 60 24 10\nb7", "SFR8 1 60 24 10\nl1", "SFR8 1 60 24 10\nr1,1", "SFR8 1 60 24 10\nr70,30", "SFR8 1 60 24 10\n8b 8b", "SFR8 1 60 24 10\nm9223372036854775807,0",
+        "SFR8 1 60 24 10\nm-9223372036854775808,0", "SFR8 1 60 24 10\n99999999999999999999b"] {
         assert Replay.decode(text) is .None
     }
     // Every cut of a real one is either refused or safe to play.
@@ -276,7 +281,7 @@ test "the pilot steps out of the way of a shot, a foe and a wall of shots with o
             for lean in [-10i64, 0, 10] { w.foe_shots.push(Shot { x: w.ship_x + 2 * CELL, y: 6 * CELL, dx: lean, dy: CELL / 4 }) }
             for _ in 0..90 { w.advance(autopilot(w)) }
         }
-        assert w.lives == 3 && w.hits == 0
+        assert w.lives == 1 && w.hits == 0
     }
     let w = empty
     let col: i64 = 0
@@ -290,6 +295,7 @@ test "the pilot steps out of the way of a shot, a foe and a wall of shots with o
 
 test "the pilot goes for a pickup and lines up with a foe" {
     let w = World.new(60, 24, 1)
+    w.upg_shield = 1
     w.warp = 9999
     w.drops.push(Drop { kind: .Shield, x: 10 * CELL, y: 10 * CELL })
     for _ in 0..110 { w.advance(autopilot(w)) }
@@ -320,7 +326,14 @@ test "the pilot survives: it beats bosses, and outlives a ship that sits still" 
     let idle: u64 = 0
     for seed in 1..=8u64 {
         let w = World.new(96, 30, seed)
-        while w.step < 15_000 && !w.is_over() { w.advance(autopilot(w)); w.sounds.clear() }
+        while w.step < 15_000 && !w.is_over() {
+            if w.upgrade_pending {
+                for slot in [2u64, 0, 1, 5] { let _ = w.buy_upgrade(slot) }
+                w.leave_hangar()
+            }
+            w.advance(autopilot(w))
+            w.sounds.clear()
+        }
         let still = World.new(96, 30, seed)
         while still.step < 15_000 && !still.is_over() { still.advance(Steer {}); still.sounds.clear() }
         bosses += w.bosses_beaten
@@ -365,41 +378,186 @@ test "replays preserve difficulty and between-stage hangar upgrades deterministi
         assert decoded == r_check && decoded.difficulty == diff
     }
 
-    // Direct recorded run on Hard starting at Act III (The Tau, level 51) with upgrades round-trips bit-exact.
+    // Direct recorded run on Hard starting at Act III (The Tau, level 51) with earned upgrades & launch round-trips bit-exact.
     let w = World.new(76, 34, 88)
     w.set_difficulty(2)
     w.start_at_faction(2)
     let r = Recorder.new(w)
-    for _ in 0..200 {
-        r.step(Steer { x: 1 })
-        w.advance(Steer { x: 1 })
+    for _ in 0..600 {
+        let s = autopilot(w)
+        r.step(s)
+        w.advance(s)
         w.sounds.clear()
     }
-    r.upgrade(0)
-    w.apply_upgrade(0)
+    let bought0 = w.buy_upgrade(0)
+    if bought0 { r.upgrade(0) }
+    r.launch()
+    w.leave_hangar()
     for _ in 0..300 {
         r.step(Steer { x: -1 })
         w.advance(Steer { x: -1 })
-        w.sounds.clear()
-    }
-    r.upgrade(2)
-    w.apply_upgrade(2)
-    for _ in 0..200 {
-        r.step(Steer {})
-        w.advance(Steer {})
         w.sounds.clear()
     }
     let text = r.replay.encode()
     let .Some(back) = Replay.decode(text) else { assert false; return }
     assert back == r.replay && back.start_faction == 2
     let played = back.play()
-    assert same(w, played) && played.difficulty == 2 && played.sector == 51 && played.upg_fire == 3 && played.upg_engine == 3
+    assert same(w, played) && played.difficulty == 2 && played.sector == 51 && played.credits == w.credits
 
     // Invalid difficulty, faction and upgrade tokens are rejected.
-    for bad in ["SFR5 1 60 24 10 d3\n", "SFR5 1 60 24 10 d-1\n", "SFR5 1 60 24 10 f4\n", "SFR5 1 60 24 10 x\n",
-        "SFR5 1 60 24 10 d1 d2\n", "SFR5 1 60 24 10 f0 f3\n",
-        "SFR5 1 60 24 10\nu\n", "SFR5 1 60 24 10\nu3\n", "SFR5 1 60 24 10\nu12\n"] {
+    for bad in ["SFR8 1 60 24 10 d3\n", "SFR8 1 60 24 10 d-1\n", "SFR8 1 60 24 10 f4\n", "SFR8 1 60 24 10 x\n",
+        "SFR8 1 60 24 10 d1 d2\n", "SFR8 1 60 24 10 f0 f3\n",
+        "SFR8 1 60 24 10\nu\n", "SFR8 1 60 24 10\nu6\n", "SFR8 1 60 24 10\nu12\n"] {
         assert Replay.decode(bad) is .None
+    }
+}
+
+/// First differing observable field between two worlds, checked before draining sound cues.
+priv fn first_diff(a: World, b: World) -> Option<str> {
+    if a.step != b.step { return .Some("step") }
+    if a.ship_x != b.ship_x || a.ship_y != b.ship_y { return .Some("core_pos") }
+    if a.hits != b.hits { return .Some("hits") }
+    if a.lives != b.lives { return .Some("lives") }
+    if a.shield != b.shield { return .Some("shield") }
+    if a.bombs != b.bombs || a.bomb_cd != b.bomb_cd { return .Some("bombs") }
+    if a.gun != b.gun { return .Some("gun") }
+    if a.credits != b.credits { return .Some("credits") }
+    if a.upg_fire != b.upg_fire || a.upg_shield != b.upg_shield || a.upg_hull != b.upg_hull || a.upg_bombs != b.upg_bombs || a.upg_blast != b.upg_blast || a.upg_engine != b.upg_engine { return .Some("upgrades") }
+    if a.overdrive != b.overdrive || a.overdrive_left != b.overdrive_left || a.grazes != b.grazes { return .Some("graze_charge") }
+    if a.score != b.score { return .Some("score") }
+    if a.lane != b.lane || a.lane_left != b.lane_left { return .Some("lane") }
+    if a.victory != b.victory || a.boss_cleared != b.boss_cleared || a.campaign_won != b.campaign_won || a.clean_sectors != b.clean_sectors { return .Some("victory") }
+    if a.sector != b.sector || a.sector_step != b.sector_step || a.boss_phase != b.boss_phase || a.boss_expose != b.boss_expose { return .Some("sector") }
+    if a.last_hazard != b.last_hazard { return .Some("last_hazard") }
+    if a.sounds.len() != b.sounds.len() { return .Some("sounds.len") }
+    for i in 0..a.sounds.len() {
+        if a.sounds[i].cue != b.sounds[i].cue { return .Some("sounds.cue") }
+        if (a.sounds[i].pan - b.sounds[i].pan).abs() > 0.0001 { return .Some("sounds.pan") }
+    }
+    .None
+}
+
+/// Runs a scripted input sequence live on one world (while building display frames on that side only)
+/// and compares every step plus the trailing post-loop call against decoded playback.
+priv fn verify_parallel_replay(seed: u64, width: i64, height: i64, diff: i32, act: i32, steps: u64,
+    bomb_at: u64, trail_bomb: bool, trail_upgrade: Option<u64>) -> (World, u64, u64, u64) needs { std.tasks.Tasks } {
+    // 1. Record a normal seeded flight.
+    let rec_w = World.new(width, height, seed)
+    rec_w.set_difficulty(diff)
+    rec_w.start_at_faction(act)
+    let rec = Recorder.new(rec_w)
+    let hand = std.rand.seeded(seed * 131 + 17)
+    let steer = Steer {}
+    for t in 0..steps {
+        if t % 19 == 0 {
+            steer = if t < 180 { Steer { x: hand.below(3).to_i64() - 1, y: hand.below(3).to_i64() - 1 } }
+                else if t % 95 < 48 { autopilot(rec_w) }
+                else { Steer { x: hand.below(3).to_i64() - 1, y: 0 } }
+        }
+        if t == bomb_at { rec.bomb(); let _ = rec_w.bomb() }
+        rec.step(steer)
+        rec_w.advance(steer)
+        rec_w.sounds.clear()
+    }
+    if trail_bomb { rec.bomb(); let _ = rec_w.bomb() }
+    if trail_upgrade is .Some(choice) { rec.upgrade(choice); let _ = rec_w.buy_upgrade(choice); rec.launch(); rec_w.leave_hangar() }
+
+    // 2. Round-trip through SFR7 text.
+    let text = rec.replay.encode()
+    let .Some(decoded) = Replay.decode(text) else {
+        assert false
+        return (rec_w, 0, 0, 0)
+    }
+    assert decoded == rec.replay
+
+    // 3. Step live (with GPU + terminal rendering on live only) alongside decoded Playback.
+    let live_g = Game.new(width, height, seed)
+    live_g.arena = .Some((width, height))
+    live_g.classic = true
+    live_g.picked = true
+    live_g.world = World.new(width, height, seed)
+    live_g.world.set_difficulty(diff)
+    live_g.world.start_at_faction(act)
+    live_g.phase = .Playing
+    let play_w = decoded.start()
+    let pb = Playback {}
+    let flight = Flight {}
+    let stage = Stage.new()
+    let hand2 = std.rand.seeded(seed * 131 + 17)
+    let steer2 = Steer {}
+    let first_hit_step: u64 = 0
+    let bombed_ok: u64 = 0
+    let recovered_steps: u64 = 0
+
+    for t in 0..steps {
+        if t % 19 == 0 {
+            steer2 = if t < 180 { Steer { x: hand2.below(3).to_i64() - 1, y: hand2.below(3).to_i64() - 1 } }
+                else if t % 95 < 48 { autopilot(live_g.world) }
+                else { Steer { x: hand2.below(3).to_i64() - 1, y: 0 } }
+        }
+        if t == bomb_at {
+            if live_g.world.bomb() { bombed_ok += 1 }
+        }
+        let hits_before = live_g.world.hits
+        live_g.world.advance(steer2)
+        if live_g.world.hits > hits_before && first_hit_step == 0 { first_hit_step = t + 1 }
+        if first_hit_step > 0 && !live_g.world.is_over() { recovered_steps += 1 }
+        // Build display frames on just one side: neither GPU nor terminal drawing may mutate World.
+        flight.objects.clear()
+        flight.particles.clear()
+        flight.markers.clear()
+        flight.battle(live_g.world, 0.25, t.to_f32() / 60.0)
+        if t % 30 == 0 {
+            live_g.classic = (t / 30) % 2 == 0
+            stage.draw(mut live_g, width + 4, height + 6)
+        }
+
+        let stepped = pb.advance(decoded, mut play_w)
+        assert stepped
+        if first_diff(live_g.world, play_w) is .Some(field) {
+            let _ = dbg("replay mismatch seed=$seed step=${t + 1} field=$field")
+            assert false
+        }
+        live_g.world.sounds.clear()
+        play_w.sounds.clear()
+    }
+    // Compare again after the final call, which can still apply trailing bombs, upgrades or hangar launches.
+    if trail_bomb { let _ = live_g.world.bomb() }
+    if trail_upgrade is .Some(choice) { let _ = live_g.world.buy_upgrade(choice); live_g.world.leave_hangar() }
+    assert !pb.advance(decoded, mut play_w)
+    if first_diff(live_g.world, play_w) is .Some(field) {
+        let _ = dbg("trailing replay mismatch seed=$seed step=$steps field=$field")
+        assert false
+    }
+    assert same(live_g.world, play_w)
+    (play_w, first_hit_step, bombed_ok, recovered_steps)
+}
+
+test "parallel replay matches live inputs at every step, including cues, rendering and trailing actions" {
+    provide { std.tasks.PoolTasks } {
+        // Verify first_diff itself reports exact differing fields.
+        let a = World.new(76, 46, 7)
+        let b = World.new(76, 46, 7)
+        assert first_diff(a, b) is .None
+        b.ship_x += CELL
+        assert first_diff(a, b) == .Some("core_pos")
+        b.ship_x = a.ship_x
+        b.ship_cue(.Graze)
+        assert first_diff(a, b) == .Some("sounds.len")
+        a.ship_cue(.Damage)
+        assert first_diff(a, b) == .Some("sounds.cue")
+
+        // Normal Act I flight with bomb, trailing upgrade and display frames built on live only.
+        let (w1, _, _, _) = verify_parallel_replay(11, 76, 46, 1, 0, 1400, 320, false, .Some(1))
+        assert w1.score > 0 && w1.credits >= 0
+
+        // Act IV flight on Hard with trailing bomb after the final step.
+        let (w2, _, _, _) = verify_parallel_replay(23, 76, 46, 2, 3, 600, 220, true, .None)
+        assert w2.score > 0 && w2.difficulty == 2 && w2.start_level == 76
+
+        // Damage-and-recovery flight: take a hit, spend a bomb afterwards, and keep flying.
+        let (w3, hit_at, bombed3, recovered) = verify_parallel_replay(3, 76, 46, 1, 0, 1100, 620, false, .None)
+        assert w3.score > 0 && (hit_at == 0 || recovered > 0) && bombed3 <= 1
     }
 }
 
@@ -431,18 +589,21 @@ test "profile persists difficulty and clamps invalid values" {
     assert q.difficulty == 0
 }
 
-test "profile persists reduced motion and defaults old profiles to full motion" {
-    let p = Profile { best_score: 5000, difficulty: 2, reduced_motion: true }
+test "profile persists reduced motion and soundtrack selection with clamping and backward defaults" {
+    let p = Profile { best_score: 5000, difficulty: 2, reduced_motion: true, soundtrack: 1 }
     assert Profile.decode(p.encode()) == p
-    assert !Profile.decode("starfall-profile 1\nbest_score=5000\ndifficulty=2\n").reduced_motion
-    assert Profile.decode("reduced_motion=1\n").reduced_motion
+    let legacy = Profile.decode("starfall-profile 1\nbest_score=5000\ndifficulty=2\n")
+    assert !legacy.reduced_motion && legacy.soundtrack == 0
+    assert Profile.decode("reduced_motion=1\nsoundtrack=9\n").soundtrack == 1
+    assert Profile.decode("soundtrack=-4\n").soundtrack == 0
     let g = Game.new(60, 24, 7)
     g.apply_profile(p)
-    assert g.reduced_motion
+    assert g.reduced_motion && g.soundtrack == 1
     g.reduced_motion = false
+    g.soundtrack = 0
     let q = Profile {}
     g.sync_profile(mut q)
-    assert !q.reduced_motion
+    assert !q.reduced_motion && q.soundtrack == 0
 }
 
 test "there is always another medal to go for, until all are won" {
@@ -468,7 +629,7 @@ test "Iron Veil counts three levels cleared from the selected Act" {
         w.sector += 2
         assert w.sectors_cleared() == 2 && medals_won(w) == 0
         w.win_level()
-        assert w.sectors_cleared() == 3 && medals_won(w) == 1u64 << MEDAL_VEIL
+        assert w.sectors_cleared() == 3 && medals_won(w) == (1u64 << MEDAL_VEIL | 1u64 << MEDAL_UNTOUCHABLE)
     }
 }
 
@@ -482,15 +643,202 @@ test "a game that was silenced from outside keeps the player's own sound setting
         g.music_volume = 3
         g.unsaved = true
         assert g.save(path) && !g.unsaved
-        let back = load_profile(path)
+        let .Loaded(back) = read_profile(path) else { assert false; return }
         assert back.sound_mode == 1 && back.music_volume == 3 && back.medals == 4 && back.total_runs == 9
         // One silenced with the M key stays silent.
         let g = Game.new(60, 24, 3)
         g.apply_profile(back)
         g.sound = .Silent
-        assert g.save(path) && load_profile(path).sound_mode == 2
-        // Without a place for it there is nothing to fail.
-        assert g.save("") && !g.save("/home/me/starfall/profile.txt/deeper")
+        assert g.save(path)
+        let .Loaded(back2) = read_profile(path) else { assert false; return }
+        assert back2.sound_mode == 2
+        // Without a place for it there is nothing to fail; a dirty save to an invalid path fails and keeps unsaved.
+        assert g.save("")
+        g.unsaved = true
+        assert !g.save("/home/me/starfall/profile.txt/deeper") && g.unsaved
+    }
+}
+
+test "an idle second session never overwrites saved progress, and two active sessions merge in either order" {
+    // 1. Idle second copy closing after an active first session keeps the 12,345-point record and run count.
+    provide { std.sys.MemFs } {
+        let path = "/state/starfall/profile.txt"
+        let a = Game.new(76, 46, 1)
+        let b = Game.new(76, 46, 2)
+        assert a.load(path) == .Missing && b.load(path) == .Missing
+        let _ = a.on_event(key_down(' '))
+        a.world.score = 12_345
+        a.world.bosses_beaten = 1
+        a.world.clean_sectors = 1
+        a.finish_run()
+        assert a.save(path) && !a.unsaved
+        // Closing idle session B must skip writing and leave A's record intact.
+        b.finish_run()
+        assert b.save(path)
+        let .Loaded(after) = read_profile(path) else { assert false; return }
+        assert after.best_score == 12_345 && after.total_runs == 1 && after.bosses_beaten == 1 && after.has(MEDAL_UNTOUCHABLE)
+        // Repeated close on A counts nothing twice.
+        a.finish_run()
+        assert a.save(path)
+        assert read_profile(path) == .Loaded(after)
+    }
+
+    // 2. Two active sessions closing in either order preserve both runs, boss totals, category bests, medals and local prefs.
+    for first_is_a in [true, false] {
+        provide { std.sys.MemFs } {
+            let path = "/state/starfall/profile.txt"
+            let seed_p = Profile { best_score: 500, total_runs: 3, bosses_beaten: 2, music_volume: 8, effects_volume: 7, difficulty: 1 }
+            assert write_seed_profile(path, seed_p)
+
+            let a = Game.new(76, 46, 10)
+            let b = Game.new(76, 46, 20)
+            assert a.load(path) == .Loaded(seed_p) && b.load(path) == .Loaded(seed_p)
+
+            // Session A plays Act I Normal: scores 12,345, beats 1 boss, earns Untouchable, lowers music volume.
+            let _ = a.on_event(key_down(' '))
+            a.world.score = 12_345
+            a.world.bosses_beaten = 1
+            a.world.clean_sectors = 1
+            a.music_volume = 4
+            a.finish_run()
+
+            // Session B plays Act II Hard: scores 9,000, beats 2 bosses, earns Sweep, enables reduced motion.
+            b.start_faction = 1
+            b.difficulty = 2
+            let _ = b.on_event(key_down(' '))
+            b.world.score = 9_000
+            b.world.sector = 28
+            b.world.bosses_beaten = 2
+            b.world.sweeps = 1
+            b.reduced_motion = true
+            b.finish_run()
+
+            if first_is_a {
+                assert a.save(path) && b.save(path)
+            } else {
+                assert b.save(path) && a.save(path)
+            }
+            // Repeated closes on both sessions never double-count runs or bosses.
+            a.finish_run()
+            b.finish_run()
+            assert a.save(path) && b.save(path)
+
+            let .Loaded(merged) = read_profile(path) else { assert false; return }
+            assert merged.best_score == 12_345 && merged.total_runs == 5 && merged.bosses_beaten == 5
+            assert merged.scores[1] == 12_345 && merged.scores[5] == 9_000 && merged.levels[5] == 28
+            assert merged.has(MEDAL_UNTOUCHABLE) && merged.has(MEDAL_SWEEP)
+            assert merged.music_volume == 4 && merged.effects_volume == 7 && merged.reduced_motion && merged.difficulty == 2
+        }
+    }
+}
+
+test "unreadable profiles are preserved with a warning, and failed saves retry with backoff" {
+    provide { std.sys.MemFs } {
+        // 1. Invalid UTF-8 file is distinguished from missing, warned, and never overwritten.
+        let bad_utf8 = "/state/starfall/bad_utf8.txt"
+        let raw: Vec<u8> = [0xFFu8, 0xFE, 0x00, 0x42]
+        std.sys.Fs.make_dir_all("/state/starfall")?
+        std.sys.Fs.write(bad_utf8, raw)?
+        let g = Game.new(76, 46, 5)
+        assert g.load(bad_utf8) == .Failed && g.profile_unreadable && g.save_warning == "PROFILE UNREADABLE"
+        let _ = g.on_event(key_down(' '))
+        g.world.score = 12_345
+        g.finish_run()
+        assert !g.save(bad_utf8) && g.unsaved
+        assert std.sys.Fs.read(bad_utf8)? == raw
+
+        // 2. Oversized file (> MAX_FILE) is also detected as unreadable and preserved intact.
+        let huge = "/state/starfall/huge.txt"
+        let big_bytes: Vec<u8> = Vec.filled<u8>(70_000, 'x')
+        std.sys.Fs.write(huge, big_bytes)?
+        let g2 = Game.new(76, 46, 6)
+        assert g2.load(huge) == .Failed && g2.profile_unreadable
+        g2.unsaved = true
+        assert !g2.save(huge) && std.sys.Fs.read(huge)?.len() == 70_000
+
+        // 3. Failed write keeps pending deltas, warns, spaces out retries, then commits once on recovery.
+        let blocked_dir = "/state/blocked"
+        std.sys.Fs.write(blocked_dir, [1u8])?
+        let path = "/state/blocked/profile.txt"
+        let r = Game.new(76, 46, 7)
+        let _ = r.on_event(key_down(' '))
+        r.world.score = 12_345
+        r.world.bosses_beaten = 2
+        r.finish_run()
+        assert !r.save(path) && r.unsaved && r.save_warning == "SAVE FAILED"
+        assert !r.save_due() && r.save_retry_at == r.clock + 60
+        r.clock += 59
+        assert !r.save_due()
+        r.clock += 1
+        assert r.save_due()
+        // Second failure doubles backoff to 120 ticks.
+        assert !r.save(path) && r.save_retry_at == r.clock + 120 && r.pending_runs == 1 && r.pending_bosses == 2
+        // Clear the obstruction: next retry commits once and clears pending deltas.
+        std.sys.Fs.remove(blocked_dir)?
+        r.clock += 120
+        assert r.save_due() && r.save(path) && !r.unsaved && r.pending_runs == 0 && r.pending_bosses == 0
+        assert r.save_warning.is_empty()
+        let .Loaded(saved) = read_profile(path) else { assert false; return }
+        assert saved.best_score == 12_345 && saved.total_runs == 1 && saved.bosses_beaten == 2
+
+        // 4. Older profile without per-Act slots or reduced_motion loads cleanly and merges forward.
+        let legacy = "/state/starfall/legacy.txt"
+        std.sys.Fs.write(legacy, std.bytes.of_str("starfall-profile 1\nbest_score=8000\ntotal_runs=4\nmedals=5\n"))?
+        let g3 = Game.new(76, 46, 8)
+        assert g3.load(legacy) is .Loaded(_)
+        assert g3.profile.best_score == 8000 && g3.profile.total_runs == 4 && g3.profile.medals == 5 && !g3.profile.reduced_motion
+    }
+}
+
+test "concurrent processes contending on the profile lock preserve every run and record" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, AudioSys } {
+        let folder = std.r#test.TempDir.with_prefix("starfall-lock")?
+        let path = std.path.join(folder.path(), "profile.txt")
+        let pids: Vec<i32> = []
+        for worker in 0..3u64 {
+            let pid = AudioSys.fork()
+            if pid == 0 {
+                let g = Game.new(76, 46, 100 + worker)
+                let _ = g.load(path)
+                for run in 0..8u64 {
+                    let _ = g.on_event(key_down(' '))
+                    g.world.score = if worker == 1 && run == 4 { 12_345 } else { 1000 + worker * 100 + run }
+                    g.world.bosses_beaten = 1
+                    if worker == 0 { g.world.clean_sectors = 1 }
+                    if worker == 1 { g.world.sweeps = 1 }
+                    if worker == 2 { g.world.armors_broken = 1 }
+                    g.to_title()
+                    if !g.save(path) { AudioSys.quit(2) }
+                }
+                AudioSys.quit(0)
+            }
+            assert pid > 0
+            pids.push(pid)
+        }
+        // Also run an idle process concurrently that loads and closes without changes.
+        let idle_pid = AudioSys.fork()
+        if idle_pid == 0 {
+            let g = Game.new(76, 46, 999)
+            let _ = g.load(path)
+            g.finish_run()
+            if !g.save(path) { AudioSys.quit(3) }
+            AudioSys.quit(0)
+        }
+        assert idle_pid > 0
+        pids.push(idle_pid)
+
+        for pid in pids {
+            let status: i32 = -1
+            assert AudioSys.wait(pid, mut status, 0) == pid && status == 0
+        }
+        let .Loaded(final_p) = read_profile(path) else {
+            folder.close()?
+            assert false
+            return
+        }
+        folder.close()?
+        assert final_p.total_runs == 24 && final_p.bosses_beaten == 24 && final_p.best_score == 12_345
+        assert final_p.has(MEDAL_UNTOUCHABLE) && final_p.has(MEDAL_SWEEP) && final_p.has(MEDAL_ARMOR)
     }
 }
 

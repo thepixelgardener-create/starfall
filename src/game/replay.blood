@@ -5,7 +5,7 @@
 /// change to the rules makes old replays play out differently: bump `VERSION` with it.
 namespace starfall
 
-priv const VERSION: str = "SFR5"
+priv const VERSION: str = "SFR8"
 /// A day of play, more than any run lasts.
 priv const MAX_STEPS: u64 = 24 * 3600 * STEPS_PER_SECOND
 /// The largest sky a replay may ask for.
@@ -16,7 +16,7 @@ priv const MAX_AT: i64 = 100_000_000
 priv const MAX_SEED: u64 = std.u64.MAX - 10_000_000
 
 @derive(Copy, Eq)
-pub enum ReplayAction { Keys(i64, i64), Mouse(i64, i64), Bomb, Resize(i64, i64), Upgrade(u64) }
+pub enum ReplayAction { Keys(i64, i64), Mouse(i64, i64), Bomb, Upgrade(u64), Launch }
 
 /// Something the player did `wait` steps after the event before it, or after the start. Steering
 /// stays as it is until the next `Keys` or `Mouse`.
@@ -51,8 +51,8 @@ pub fn Replay.encode(r: Replay) -> str {
                 mouse_y = y
             }
             .Bomb => out.push("b")
-            .Resize(x, y) => out.push("r$x,$y")
-            .Upgrade(c) => out.push("u${std.num.min(c, 2)}")
+            .Upgrade(c) => out.push("u${std.num.min(c, UPGRADE_COUNT - 1)}")
+            .Launch => out.push("l")
         }
     }
     out.push("\n")
@@ -120,8 +120,13 @@ priv fn read_replay(text: str) -> Option<Replay> fails { std.Malformed, std.Over
                 r.events.push(ReplayEvent { wait, action: .Bomb })
                 continue
             }
+            if letter == 'l' {
+                if !rest.is_empty() { return .None }
+                r.events.push(ReplayEvent { wait, action: .Launch })
+                continue
+            }
             if letter == 'u' {
-                if rest.len() != 1 || rest.byte(0) < '0' || rest.byte(0) > '2' { return .None }
+                if rest.len() != 1 || rest.byte(0) < '0' || rest.byte(0) > '5' { return .None }
                 r.events.push(ReplayEvent { wait, action: .Upgrade((rest.byte(0) - '0').to_u64()) })
                 continue
             }
@@ -138,9 +143,6 @@ priv fn read_replay(text: str) -> Option<Replay> fails { std.Malformed, std.Over
                 mouse_y += y
                 if !within(mouse_x, MAX_AT) || !within(mouse_y, MAX_AT) { return .None }
                 .Mouse(mouse_x, mouse_y)
-            } else if letter == 'r' {
-                if !fits_sky(x, y) { return .None }
-                .Resize(x, y)
             } else {
                 return .None
             }
@@ -153,8 +155,6 @@ priv fn read_replay(text: str) -> Option<Replay> fails { std.Malformed, std.Over
 /// Writes down a run as it is played. Tell it about everything just before the world hears it.
 pub struct Recorder {
     replay: Replay = Replay {}, last: ReplayAction = .Keys(0, 0), waited: u64 = 0,
-    /// The size of the sky now.
-    width: i64 = MIN_WIDTH, height: i64 = MIN_HEIGHT,
 }
 
 /// Starts on a new world, before its first step.
@@ -162,14 +162,13 @@ pub fn Recorder.new(w: World) -> Recorder {
     let start_faction = if w.start_level > 1 { level_faction(w.start_level).id() } else { 0 }
     Recorder {
         replay: Replay { seed: w.seed, width: w.width, height: w.height, difficulty: w.difficulty, start_faction },
-        width: w.width, height: w.height,
     }
 }
 
 /// Whether `w` could be the world this recording is about.
 pub fn Recorder.follows(r: Recorder, w: World) -> bool {
     let sf = if w.start_level > 1 { level_faction(w.start_level).id() } else { 0 }
-    r.replay.seed == w.seed && r.replay.steps == w.step && r.replay.difficulty == w.difficulty && r.replay.start_faction == sf && r.width == w.width && r.height == w.height
+    r.replay.seed == w.seed && r.replay.steps == w.step && r.replay.difficulty == w.difficulty && r.replay.start_faction == sf && r.replay.width == w.width && r.replay.height == w.height
 }
 
 priv fn Recorder.note(mut r: Recorder, action: ReplayAction) {
@@ -192,15 +191,11 @@ pub fn Recorder.step(mut r: Recorder, steer: Steer) {
 /// Goes before `World.bomb()`.
 pub fn Recorder.bomb(mut r: Recorder) { r.note(.Bomb) }
 
-/// Goes before `World.resize(width, height)`.
-pub fn Recorder.resize(mut r: Recorder, width: i64, height: i64) {
-    r.note(.Resize(width, height))
-    r.width = width
-    r.height = height
-}
+/// Goes before `World.buy_upgrade(choice)`.
+pub fn Recorder.upgrade(mut r: Recorder, choice: u64) { r.note(.Upgrade(std.num.min(choice, UPGRADE_COUNT - 1))) }
 
-/// Goes before `World.apply_upgrade(choice)`.
-pub fn Recorder.upgrade(mut r: Recorder, choice: u64) { r.note(.Upgrade(std.num.min(choice, 2))) }
+/// Goes before `World.leave_hangar()`.
+pub fn Recorder.launch(mut r: Recorder) { r.note(.Launch) }
 
 /// Where a replay has got to.
 @derive(Copy)
@@ -215,15 +210,15 @@ pub fn Replay.start(r: Replay) -> World {
 }
 
 /// Plays one step of `r` into `w`. Returns `false`, having done nothing but the last bombs,
-/// resizes and upgrades, once it is over.
+/// upgrades and hangar launches, once it is over.
 pub fn Playback.advance(mut p: Playback, r: Replay, mut w: World) -> bool {
     while p.next < r.events.len() && r.events[p.next].wait == p.waited {
         match r.events[p.next].action {
             .Keys(x, y) => p.steer = Steer { x, y }
             .Mouse(x, y) => p.steer = Steer { target: .Some((x, y)) }
             .Bomb => { let _ = w.bomb() }
-            .Resize(width, height) => w.resize(width, height)
-            .Upgrade(choice) => w.apply_upgrade(choice)
+            .Upgrade(choice) => { let _ = w.buy_upgrade(choice) }
+            .Launch => w.leave_hangar()
         }
         p.next += 1
         p.waited = 0
@@ -263,8 +258,8 @@ priv fn Foe.x_after(f: Foe, t: i64, ship: i64) -> i64 {
             f.home + ((if at < 48 { at } else { 96 - at }) - 24) * CELL / 3
         }
         .Dart => if f.straight { f.x } else { f.x + std.num.clamp(ship + CELL - f.x, -CELL / 4 * t, CELL / 4 * t) }
-        .Rock | .Pebble | .Boss | .Striker | .Cruiser | .Bulwark | .Gunship => f.x + f.dx * t
-        .Scout | .Gunner | .Turret => f.x
+        .Rock | .Pebble | .Boss | .Striker | .Cruiser | .Bulwark | .Gunship | .Viper | .Bomber | .Missile => f.x + f.dx * t
+        .Scout | .Gunner | .Turret | .Outpost | .Silo => f.x
     }
 }
 
@@ -363,7 +358,7 @@ priv fn wish(w: World) -> i64 {
                 x = under
             }
         }
-        let worth = -rows - (x - w.ship_x).abs() / CELL * 2 + (if f.loot { 30 } else { 0 })
+        let worth = -rows - (x - w.ship_x).abs() / CELL * 2 + (if f.loot { 30 } else if f.kind == .Missile { 18 } else { 0 })
         if worth > best { best = worth; aim = x }
     }
     aim

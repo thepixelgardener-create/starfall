@@ -2,7 +2,7 @@
 namespace starfall
 
 @derive(Copy, Eq)
-pub enum Phase { Title, Playing, Paused, Over }
+pub enum Phase { Title, Playing, Paused, Over, Catalog }
 
 /// How long a key press steers in a terminal that doesn't report key releases.
 priv const GLIDE_STEPS: u64 = 9
@@ -28,12 +28,24 @@ priv struct Held {
     down_key: u64 = 0, down_arrow: u64 = 0,
 }
 
+/// Pending directional taps observed since the last simulation step on release-capable inputs.
+/// Consumed once on the next step and cleared on pause or focus loss so brief taps never vanish.
+@derive(Copy)
+priv struct Taps { left: bool = false, right: bool = false, up: bool = false, down: bool = false }
+
 pub struct Game {
     phase: Phase = .Title,
     sound: SoundMode = .All,
     sound_until: u64 = 0,
     muted: bool = false,
     music_volume: i32 = 10, effects_volume: i32 = 10, mix_until: u64 = 0,
+    /// Selected soundtrack: 0 = Amiga Cruise, 1 = Chillwave.
+    soundtrack: i32 = 0,
+    ost_until: u64 = 0,
+    /// Interactive Asset Catalog state (`cat_tab`: 0=Ship, 1=Enemies, 2=Sounds, 3=Soundtrack).
+    cat_tab: i32 = 0,
+    cat_index: i32 = 0,
+    cat_pulse: u64 = 0,
     /// Dampens shake, flash whiteout, space warp and rapid strobes while keeping gameplay identical.
     reduced_motion: bool = false,
     motion_until: u64 = 0,
@@ -43,6 +55,9 @@ pub struct Game {
     start_best: u64 = 0,
     seed: u64,
     held: Held = Held {},
+    taps: Taps = Taps {},
+    /// World step of the last player-triggered bomb so simultaneous bindings spend at most one.
+    bombed_step: u64 = std.u64.MAX,
     /// Counts every step, playing or not.
     clock: u64 = 0,
     /// The terminal says when a key is let go.
@@ -53,8 +68,10 @@ pub struct Game {
     picked: bool = false,
     /// Where the mouse points in the playfield, until a key takes over.
     mouse: Option<(i64, i64)> = .None,
-    /// How the playfield sits in the window.
+    /// How the playfield sits in the window, and the latest terminal size for exact UI hit-testing.
     frame: Frame,
+    term_cols: i64 = 0,
+    term_rows: i64 = 0,
     /// The window's look and the size of its characters, kept here so they can be saved.
     view_style: i32 = 0,
     density: i32 = 0,
@@ -77,9 +94,16 @@ pub struct Game {
     ended: u64 = 0,
     /// The size runs and demos are flown in, when that isn't the size of the title's sky.
     arena: Option<(i64, i64)> = .None,
-    /// Records, medals and settings, whether the run being played is in them yet, and whether they
-    /// changed since they were last saved.
+    /// Records, medals and settings, baseline from disk, unsaved deltas and retry state.
     profile: Profile = Profile {},
+    profile_base: Profile = Profile {},
+    pending_runs: u64 = 0,
+    pending_bosses: u64 = 0,
+    profile_unreadable: bool = false,
+    save_warning: str = "",
+    save_warn_until: u64 = 0,
+    save_retry_at: u64 = 0,
+    save_backoff: u64 = 0,
     counted: bool = true,
     unsaved: bool = false,
     /// Medals this run won for the first time, one bit each, and whether it set a new best score.
@@ -97,21 +121,28 @@ pub fn Game.new(width: i64, height: i64, seed: u64) -> Game {
     Game { world: World.new(width, height, seed), seed, frame: Frame { zoom: 1.0, width, height, left: 0.0, top: 0.0 } }
 }
 
-/// Fits the playfield to the window. Before a game starts, that means a fresh sky.
+/// Fits the playfield to the window. Before a game starts, that means a fresh sky; once a run or
+/// demo is live, its logical dimensions stay frozen and only the viewport frame changes.
 pub fn Game.fit(mut g: Game, frame: Frame) {
-    let (width, height) = (frame.width, frame.height)
     g.frame = frame
-    // An arena keeps its size, however the window changes around it.
-    if g.arena is .Some(_) && (g.phase != .Title || g.attract) { return }
-    if width == g.world.width && height == g.world.height { return }
-    if g.phase == .Title { g.world = World.new(width, height, g.seed) } else {
-        g.tape.resize(width, height)
-        g.world.resize(width, height)
-    }
+    if g.phase != .Title || g.attract || g.arena is .Some(_) { return }
+    if frame.width == g.world.width && frame.height == g.world.height { return }
+    g.world = World.new(frame.width, frame.height, g.seed)
 }
 
 priv fn Game.launch(mut g: Game) {
-    let (width, height) = g.arena ?? (g.world.width, g.world.height)
+    let (width, height) = if g.arena is .Some(sz) {
+        sz
+    } else if g.term_cols > 0 && g.term_rows > 0 {
+        if frame_for(g.term_cols, g.term_rows, g.classic) is .Some(f) {
+            g.frame = f
+            (f.width, f.height)
+        } else {
+            (g.world.width, g.world.height)
+        }
+    } else {
+        (g.world.width, g.world.height)
+    }
     g.seed += 1
     g.world = World.new(width, height, g.seed)
     g.world.set_difficulty(g.difficulty)
@@ -119,6 +150,8 @@ priv fn Game.launch(mut g: Game) {
     g.best = g.selected_score()
     g.start_best = g.best
     // Keys that are down already steer from the first step.
+    g.taps = Taps {}
+    g.bombed_step = std.u64.MAX
     g.mouse = .None
     g.attract = false
     g.upgrading = false
@@ -138,6 +171,8 @@ pub fn Game.finish_run(mut g: Game) {
     if g.counted { return }
     g.counted = true
     g.fresh |= g.medals_since(g.profile.medals)
+    g.pending_runs += 1
+    g.pending_bosses += g.world.bosses_beaten
     let _ = g.profile.record(g.world)
     g.note_best()
     g.unsaved = true
@@ -199,8 +234,70 @@ pub fn Game.to_title(mut g: Game) {
     g.phase = .Title
     g.upgrading = false
     g.summary = false
+    g.taps = Taps {}
     g.mouse = .None
     g.end_demo()
+}
+
+/// Opens the interactive Asset Catalog from the Title screen.
+pub fn Game.open_catalog(mut g: Game) {
+    g.end_demo()
+    g.phase = .Catalog
+    g.cat_tab = 0
+    g.cat_index = 0
+    g.cat_pulse = 18
+    g.taps = Taps {}
+    g.mouse = .None
+    g.world.ship_cue(.ShieldUp)
+}
+
+/// Returns from the Asset Catalog back to the Title screen.
+pub fn Game.close_catalog(mut g: Game) {
+    if g.phase != .Catalog { return }
+    g.phase = .Title
+    g.stirred = g.clock
+    g.cat_pulse = 0
+    g.taps = Taps {}
+    g.mouse = .None
+}
+
+/// Selects an Asset Catalog tab (`0..=3`) and resets the cursor to item 0.
+pub fn Game.catalog_select_tab(mut g: Game, tab: i32) {
+    let clamped = std.num.clamp(tab, 0, CATALOG_TABS - 1)
+    g.cat_tab = clamped
+    g.cat_index = 0
+    g.cat_pulse = 20
+    if clamped == 3 {
+        // Jump straight to the player's currently preferred OST when opening Soundtrack tab.
+        g.cat_index = if g.soundtrack == 1 { 6 } else { 0 }
+    }
+}
+
+/// Moves the Asset Catalog item selection by `delta` with wrap-around.
+pub fn Game.catalog_step(mut g: Game, delta: i32) {
+    let count = catalog_count(g.cat_tab)
+    if count <= 0 { return }
+    let next = (g.cat_index + delta) % count
+    g.cat_index = if next < 0 { next + count } else { next }
+    g.cat_pulse = 18
+}
+
+/// Triggers the active Asset Catalog item's live preview (SFX audition, ship pulse, or OST default).
+pub fn Game.catalog_trigger(mut g: Game) {
+    g.cat_pulse = 42
+    if g.cat_tab == 0 {
+        g.world.ship_cue(if g.cat_index == 13 || g.cat_index == 14 { .GunUp } else if g.cat_index == 12 { .Overdrive } else { .Gun })
+    } else if g.cat_tab == 1 {
+        g.world.ship_cue(catalog_enemy_cue(g.cat_index))
+    } else if g.cat_tab == 2 {
+        g.world.ship_cue(catalog_sound_cue(g.cat_index))
+    } else {
+        let (ost, _, _, _) = catalog_track_spec(g.cat_index)
+        g.soundtrack = ost.to_i32()
+        g.ost_until = g.clock + 120
+        g.unsaved = true
+        g.world.ship_cue(.ShieldUp)
+    }
 }
 
 /// The run being played, or the last one, up to now.
@@ -213,28 +310,51 @@ pub fn Game.bomb(mut g: Game) -> bool {
     g.world.bomb()
 }
 
-/// Installs a hangar upgrade and records it in the replay.
+/// Coalesces multiple bomb bindings pressed on the same step into a single detonation.
+priv fn Game.request_bomb(mut g: Game) -> bool {
+    if g.bombed_step == g.world.step { return false }
+    if g.bomb() {
+        g.bombed_step = g.world.step
+        return true
+    }
+    false
+}
+
+/// Slot index representing the Ship Upgrade Bay's Launch button (slots 0..5 are the 6 systems).
+pub const HANGAR_LAUNCH: i32 = 6
+
+/// First affordable upgrade slot (`0..=5`), or `HANGAR_LAUNCH` when nothing can be bought.
+priv fn first_affordable_slot(w: World) -> i32 {
+    for i in 0..UPGRADE_COUNT {
+        if w.can_buy_upgrade(i) { return i.to_i32() }
+    }
+    HANGAR_LAUNCH
+}
+
+/// Buys one Ship Upgrade Bay system (`0..=5`) or launches (`6`), recording the action in the replay.
 pub fn Game.choose_upgrade(mut g: Game, choice: u64) {
     if g.summary {
-        // This press confirms the loop. Never spend the upgrade with the same input.
+        // This press confirms the loop. Never spend an upgrade with the same input.
         g.summary = false
         g.opened = g.clock
+        g.upgrade_pick = first_affordable_slot(g.world)
+        return
+    }
+    if choice >= UPGRADE_COUNT {
+        g.check_tape()
+        g.tape.launch()
+        g.world.leave_hangar()
+        g.upgrading = false
         g.upgrade_pick = 0
         return
     }
-    let pick = std.num.min(choice, 2)
+    g.upgrade_pick = choice.to_i32()
+    if !g.world.can_buy_upgrade(choice) { return }
     g.check_tape()
-    g.tape.upgrade(pick)
-    g.world.apply_upgrade(pick)
-    g.upgrading = false
-    g.upgrade_pick = pick.to_i32()
-}
-
-/// Maps a horizontal playfield coordinate (in world units) to hangar card 0, 1, or 2.
-pub fn Game.hangar_slot_for_x(g: Game, world_x: i64) -> i32 {
-    let mid = g.world.width * CELL / 2
-    let band = g.world.width * CELL / 4
-    if world_x < mid - band { 0 } else if world_x > mid + band { 2 } else { 1 }
+    g.tape.upgrade(choice)
+    let _ = g.world.buy_upgrade(choice)
+    // If nothing else is affordable, glide focus straight to LAUNCH for one-press departure.
+    if first_affordable_slot(g.world) == HANGAR_LAUNCH { g.upgrade_pick = HANGAR_LAUNCH }
 }
 
 /// Starts the recording again if the world was replaced before its first step.
@@ -247,9 +367,12 @@ pub fn Game.start_demo(mut g: Game) {
     let (width, height) = g.arena ?? (g.world.width, g.world.height)
     let w = World.new(width, height, g.seed + (g.demos + 1) * 7919)
     w.sector = DEMO_SECTORS[g.demos % DEMO_SECTORS.len()]
+    w.upg_fire = 2
+    w.upg_shield = 2
+    w.upg_hull = 2
+    w.lives = w.max_lives()
     w.gun = 3
-    w.shield = MAX_SHIELD
-    w.upg_fire = 1
+    w.shield = w.max_shield()
     w.lay_out()
     if is_boss_level(w.sector) { w.sector_step = level_steps(w.sector) - 150 }
     w.say(sector_name(w.sector), 110)
@@ -290,8 +413,24 @@ pub fn Game.steer(g: Game) -> Steer {
     Steer { x, y, target: g.mouse }
 }
 
+/// Computes the next step's steering (merging held keys with any pending quick taps) and consumes taps.
+priv fn Game.consume_steer(mut g: Game) -> Steer {
+    let s = g.steer()
+    let left = g.held.left_key > g.clock || g.held.left_arrow > g.clock
+    let right = g.held.right_key > g.clock || g.held.right_arrow > g.clock
+    let up = g.held.up_key > g.clock || g.held.up_arrow > g.clock
+    let down = g.held.down_key > g.clock || g.held.down_arrow > g.clock
+    if g.taps.left && !left { s.x -= 1 }
+    if g.taps.right && !right { s.x += 1 }
+    if g.taps.up && !up { s.y -= 1 }
+    if g.taps.down && !down { s.y += 1 }
+    g.taps = Taps {}
+    s
+}
+
 pub fn Game.pause(mut g: Game) {
     g.held = Held {}
+    g.taps = Taps {}
     g.mouse = .None
     if g.phase == .Playing { g.phase = .Paused }
 }
@@ -308,6 +447,8 @@ pub fn Game.tick(mut g: Game) {
                 // Keys stay held through the hangar: their releases are seen there too.
                 g.upgrading = true
                 g.opened = g.clock
+                g.upgrade_pick = first_affordable_slot(g.world)
+                g.taps = Taps {}
                 g.mouse = .None
                 g.world.lean = 0
                 if g.world.campaign_won && level_number(g.world.sector) == 1 {
@@ -321,7 +462,7 @@ pub fn Game.tick(mut g: Game) {
                 }
                 return
             }
-            let steer = g.steer()
+            let steer = g.consume_steer()
             g.check_tape()
             g.tape.step(steer)
             g.world.advance(steer)
@@ -329,7 +470,7 @@ pub fn Game.tick(mut g: Game) {
         }
         .Over => {
             // Shots still in the air can score, so the recording ends with the last of them.
-            let steer = g.steer()
+            let steer = g.consume_steer()
             if !g.world.shots.is_empty() { g.tape.step(steer) }
             g.world.advance(steer)
             g.note_best()
@@ -338,6 +479,10 @@ pub fn Game.tick(mut g: Game) {
         .Title => if g.attract { g.fly_demo() } else {
             g.world.drift()
             if g.clock - g.stirred >= IDLE_STEPS { g.start_demo() }
+        }
+        .Catalog => {
+            g.world.drift()
+            if g.cat_pulse > 0 { g.cat_pulse -= 1 }
         }
         .Paused => {}
     }
@@ -376,15 +521,23 @@ pub fn Game.on_event(mut g: Game, ev: terminal.Event) -> tui.Action {
             let mx = ((col.to_f32() + 0.5 - g.frame.left) * cell).to_i64()
             let my = ((row.to_f32() + 0.5 - g.frame.top) * cell).to_i64()
             if g.phase == .Playing && g.upgrading {
-                if !g.summary { g.upgrade_pick = g.hangar_slot_for_x(mx) }
-                if kind == terminal.MOUSE_PRESS && button == 0 && g.hangar_ready() {
-                    g.choose_upgrade(g.upgrade_pick.to_u64())
+                if g.summary {
+                    if kind == terminal.MOUSE_PRESS && button == 0 && g.hangar_ready() { g.choose_upgrade(0) }
+                    return .Redraw
+                }
+                let cols = if g.term_cols > 0 { g.term_cols } else { g.frame.width + 2 }
+                let rows = if g.term_rows > 0 { g.term_rows } else { g.frame.height + 4 }
+                if terminal_hangar_hit(g, cols, rows, col.to_i64(), row.to_i64()) is .Some(slot) {
+                    g.upgrade_pick = slot
+                    if kind == terminal.MOUSE_PRESS && button == 0 && g.hangar_ready() {
+                        g.choose_upgrade(slot.to_u64())
+                    }
                 }
                 return .Redraw
             }
             if g.phase == .Playing { g.mouse = .Some((mx, my)) }
             if kind == terminal.MOUSE_PRESS && button == 0 {
-                if g.phase == .Playing { let _ = g.bomb() } else { g.go() }
+                if g.phase == .Playing { let _ = g.request_bomb() } else { g.go() }
             }
             .None
         }
@@ -403,7 +556,7 @@ priv fn Game.go(mut g: Game) {
         .Paused => g.phase = .Playing
         // Lets the last explosion play, and stops a bomb press from skipping the score.
         .Over => if g.world.sparks.is_empty() { g.finish_run(); g.launch() }
-        .Playing => {}
+        .Playing | .Catalog => {}
     }
 }
 
@@ -437,11 +590,74 @@ priv fn Game.on_steer_key(mut g: Game, code: u32, until: u64) -> bool {
     true
 }
 
+priv fn Game.note_tap(mut g: Game, code: u32) {
+    if !g.has_releases { return }
+    if code == 'a' || code == terminal.KEY_LEFT { g.taps.left = true }
+    else if code == 'd' || code == terminal.KEY_RIGHT { g.taps.right = true }
+    else if code == 'w' || code == terminal.KEY_UP { g.taps.up = true }
+    else if code == 's' || code == terminal.KEY_DOWN { g.taps.down = true }
+}
+
 priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
     g.stirred = g.clock
-    if g.phase == .Title && g.attract && code != 'q' && code != ' ' && code != terminal.KEY_ENTER {
+    if g.phase == .Title && g.attract && code != 'q' && code != ' ' && code != terminal.KEY_ENTER && code != 'k' {
         g.end_demo()
         return .Redraw
+    }
+    if g.phase == .Catalog {
+        if is_repeat && code != terminal.KEY_UP && code != terminal.KEY_DOWN && code != 'w' && code != 's' { return .None }
+        if code == 'q' { return .Quit }
+        if code == terminal.KEY_ESCAPE || code == 'k' || code == 't' || code == 8 || code == 127 {
+            g.close_catalog()
+            return .Redraw
+        }
+        if code >= '1' && code <= '4' {
+            g.catalog_select_tab((code - '1').to_i32())
+            return .Redraw
+        }
+        if code == 9 {
+            g.catalog_select_tab((g.cat_tab + 1) % CATALOG_TABS)
+            return .Redraw
+        }
+        if code == terminal.KEY_LEFT || code == 'a' {
+            g.catalog_select_tab((g.cat_tab + CATALOG_TABS - 1) % CATALOG_TABS)
+            return .Redraw
+        }
+        if code == terminal.KEY_RIGHT || code == 'd' {
+            g.catalog_select_tab((g.cat_tab + 1) % CATALOG_TABS)
+            return .Redraw
+        }
+        if code == terminal.KEY_UP || code == 'w' {
+            g.catalog_step(-1)
+            return .Redraw
+        }
+        if code == terminal.KEY_DOWN || code == 's' {
+            g.catalog_step(1)
+            return .Redraw
+        }
+        if code == ' ' || code == terminal.KEY_ENTER {
+            g.catalog_trigger()
+            return .Redraw
+        }
+        if code == 'o' {
+            g.soundtrack = (g.soundtrack + 1) % 2
+            g.ost_until = g.clock + 120
+            g.unsaved = true
+            return .Redraw
+        }
+        if code == 'm' {
+            g.mix_until = 0
+            g.sound = match g.sound { .All => .Effects, .Effects => .Silent, .Silent => .All }
+            g.sound_until = g.clock + 100
+            return .Redraw
+        }
+        if code == 'r' {
+            g.reduced_motion = !g.reduced_motion
+            g.motion_until = g.clock + 100
+            g.unsaved = true
+            return .Redraw
+        }
+        return .None
     }
     let until: u64 = if g.has_releases { FOREVER } else { g.clock + 1 + GLIDE_STEPS }
     if g.phase == .Playing && g.upgrading {
@@ -459,21 +675,42 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
             g.sound_until = g.clock + 100
             return .Redraw
         }
+        if code == 'o' {
+            g.soundtrack = (g.soundtrack + 1) % 2
+            g.ost_until = g.clock + 120
+            g.unsaved = true
+            return .Redraw
+        }
         if g.summary {
             if code == 't' { g.to_title() }
             else if (code == ' ' || code == terminal.KEY_ENTER) && g.hangar_ready() { g.choose_upgrade(0) }
             return .Redraw
         }
-        if code == '1' || code == '2' || code == '3' {
-            if g.hangar_ready() { g.choose_upgrade((code - '1').to_u64()) }
+        if code >= '1' && code <= '6' {
+            let slot = (code - '1').to_u64()
+            g.upgrade_pick = slot.to_i32()
+            if g.hangar_ready() { g.choose_upgrade(slot) }
             return .Redraw
         }
-        if code == terminal.KEY_LEFT || code == 'a' || code == terminal.KEY_UP || code == 'w' {
-            g.upgrade_pick = (g.upgrade_pick + 2) % 3
+        if code == 'l' {
+            g.upgrade_pick = HANGAR_LAUNCH
+            if g.hangar_ready() { g.choose_upgrade(UPGRADE_COUNT) }
             return .Redraw
         }
-        if code == terminal.KEY_RIGHT || code == 'd' || code == terminal.KEY_DOWN || code == 's' {
-            g.upgrade_pick = (g.upgrade_pick + 1) % 3
+        if code == terminal.KEY_LEFT || code == 'a' {
+            g.upgrade_pick = (g.upgrade_pick + 6) % 7
+            return .Redraw
+        }
+        if code == terminal.KEY_RIGHT || code == 'd' {
+            g.upgrade_pick = (g.upgrade_pick + 1) % 7
+            return .Redraw
+        }
+        if code == terminal.KEY_UP || code == 'w' {
+            g.upgrade_pick = if g.upgrade_pick == HANGAR_LAUNCH { 4 } else if g.upgrade_pick >= 2 { g.upgrade_pick - 2 } else { HANGAR_LAUNCH }
+            return .Redraw
+        }
+        if code == terminal.KEY_DOWN || code == 's' {
+            g.upgrade_pick = if g.upgrade_pick == HANGAR_LAUNCH { 0 } else if g.upgrade_pick < 4 { g.upgrade_pick + 2 } else { HANGAR_LAUNCH }
             return .Redraw
         }
         if code == ' ' || code == terminal.KEY_ENTER {
@@ -485,12 +722,17 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
     if is_steer_key(code) {
         if g.phase != .Paused {
             let _ = g.on_steer_key(code, until)
+            if !is_repeat && g.phase == .Playing { g.note_tap(code) }
             g.mouse = .None
         }
         return .None
     }
     if is_repeat { return .None }
     if code == 'q' { return .Quit }
+    if g.phase == .Title && code == 'k' {
+        g.open_catalog()
+        return .Redraw
+    }
     if (g.phase == .Title || g.phase == .Over) && (code == 9 || code == 'g') {
         g.difficulty = (g.difficulty + 1) % 3
         return .Redraw
@@ -518,6 +760,11 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
         g.sound = match g.sound { .All => .Effects, .Effects => .Silent, .Silent => .All }
         g.sound_until = g.clock + 100
     }
+    if code == 'o' {
+        g.soundtrack = (g.soundtrack + 1) % 2
+        g.ost_until = g.clock + 120
+        g.unsaved = true
+    }
     if code == 'r' {
         g.reduced_motion = !g.reduced_motion
         g.motion_until = g.clock + 100
@@ -534,10 +781,11 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
             .Paused => g.phase = .Playing
             .Over => if code == terminal.KEY_ESCAPE { g.to_title() }
             .Title => return if code == 'p' { .None } else { .Quit }
+            .Catalog => g.close_catalog()
         }
     }
     if code == ' ' || code == terminal.KEY_ENTER {
-        if g.phase == .Playing { let _ = g.bomb() } else { g.go() }
+        if g.phase == .Playing { let _ = g.request_bomb() } else { g.go() }
     }
     .Redraw
 }

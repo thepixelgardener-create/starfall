@@ -1,7 +1,7 @@
 /// The rules, checked by hand-made scenes and by a simple pilot that plays whole games.
 namespace starfall
 
-priv const FOES: [FoeKind; 12] = [FoeKind.Scout, .Weaver, .Dart, .Gunner, .Rock, .Pebble, .Boss, .Striker, .Cruiser, .Turret, .Bulwark, .Gunship]
+priv const FOES: [FoeKind; 17] = [FoeKind.Scout, .Weaver, .Dart, .Gunner, .Rock, .Pebble, .Boss, .Striker, .Cruiser, .Turret, .Bulwark, .Gunship, .Viper, .Bomber, .Outpost, .Silo, .Missile]
 
 priv fn quiet() -> World {
     let w = World.new(60, 24, 1)
@@ -154,7 +154,7 @@ test "a dart never slips through a shot" {
         w.foes.push(f)
         for _ in 0..40 { w.advance(Steer {}) }
         assert w.foes.is_empty()
-        assert w.score == 40 && w.lives == 3
+        assert w.score == 40 && w.lives == 1
     }
 }
 
@@ -201,7 +201,7 @@ test "ahead and back the thrust builds up to one and a half times what it was, b
         w.advance(Steer { target: .Some(here) })
         let y = w.ship_y
         w.advance(Steer { y: -1 })
-        assert y - w.ship_y == CELL / 4 * (100 + level.to_i64() * 14) / 100
+        assert y - w.ship_y == CELL / 4 * (100 + level.to_i64() * 12) / 100
     }
 }
 
@@ -213,6 +213,8 @@ test "the ship flies to the mouse and settles there" {
 
 test "a shot costs the shield first, then a ship, and then it is safe for a while" {
     let w = quiet()
+    w.upg_hull = 2
+    w.lives = 3
     w.shield = 1
     w.foe_shots.push(aimed(w))
     w.advance(Steer {})
@@ -231,7 +233,7 @@ test "a shot past the wing tip misses" {
     let w = quiet()
     w.foe_shots.push(Shot { x: w.ship_x, y: w.ship_y + 2 * CELL, dx: 0, dy: 0 })
     w.advance(Steer {})
-    assert w.lives == 3
+    assert w.lives == 1
 }
 
 test "a rock breaks into three pebbles" {
@@ -242,27 +244,42 @@ test "a rock breaks into three pebbles" {
     for f in w.foes { assert f.kind == .Pebble && f.hp == 1 }
 }
 
-test "a bomb clears small foes and shots but only hurts a boss" {
+test "a bomb clears small foes and shots within blast radius and hurts a boss" {
     let w = quiet()
+    w.upg_blast = MAX_UPGRADE
     w.foes.push(foe(.Scout, 5, 5, 1))
     w.foes.push(foe(.Gunner, 20, 5, 4))
     w.foes.push(foe(.Boss, 30, 2, 75))
     w.foe_shots.push(aimed(w))
     assert w.bomb()
-    assert w.foes.len() == 1 && w.foes[0].hp == 57
-    assert w.foe_shots.is_empty() && w.bombs == 1
+    assert w.foes.len() == 1 && w.foes[0].hp == 75 - w.bomb_damage()
+    assert w.foe_shots.is_empty() && w.bombs == 0 && w.bomb_cd == w.bomb_cooldown_steps()
+    // Base localized bomb leaves out-of-range foes untouched and triggers cooldown.
+    let local = quiet()
+    local.foes.push(foe(.Scout, 2, 2, 1))
+    assert !local.has_targets() && !local.bomb() && local.bombs == 1
+    local.foes.push(foe(.Scout, cell_of(local.ship_x), cell_of(local.ship_y) - 6, 1))
+    assert local.bomb() && local.foes.len() == 1 && local.bombs == 0 && local.bomb_cd == local.bomb_cooldown_steps()
 }
 
-test "extra ships come at scores that double" {
+test "extra ships come at scores that double, respecting earned hull capacity" {
     let w = quiet()
+    w.upg_hull = 3
+    w.upg_blast = MAX_UPGRADE
     w.lives = 1
     for score in [4990u64, 9990, 19_990] {
         w.score = score
         w.foes.push(foe(.Scout, 30, 5, 1))
         w.bombs = 1
+        w.bomb_cd = 0
         assert w.bomb()
     }
     assert w.lives == 4 && w.next_ship == 40_000
+    // At max hull capacity, further extra-ship milestones convert cleanly into salvage Credits.
+    let cr0 = w.credits
+    w.score = 39_990
+    w.earn(20)
+    assert w.lives == 4 && w.credits == cr0 + 180 && w.next_ship == 80_000
 }
 
 /// Lets a beaten boss blow up, until the next sector begins. Returns how many steps that took.
@@ -278,18 +295,18 @@ test "a beaten boss blows up in its own sector, then the next one opens" {
     w.foes.push(foe(.Boss, 30, 2, 10))
     w.foe_shots.push(aimed(w))
     assert w.bomb()
-    // The sky is empty and says so, but it is still the boss's own.
+    // The sky is empty and says so, but it is still the boss's own, and rewards are already settled.
     assert w.foes.is_empty() && w.foe_shots.is_empty() && w.sector == 1 && w.warp == 0 && !w.upgrade_pending
     assert w.victory == VICTORY_STEPS && w.sectors_cleared() == 1 && wave_name(w) == "CLEAR"
-    assert w.notice == "* IRON WARDEN DOWN *" && w.score == 1000 && w.bombs == 2
+    assert w.notice == "* IRON WARDEN DOWN *" && w.score == 1500 && w.clean_sectors == 1 && w.bombs == 1
     // A bomb pressed a moment too late stays aboard, the guns rest and nothing can hurt the ship.
-    assert !w.bomb() && w.bombs == 2
+    assert !w.bomb() && w.bombs == 1
     w.foe_shots.push(aimed(w))
     // The blast has the first half to itself.
     for _ in 0..VICTORY_STEPS / 2 - 1 { w.advance(Steer {}) }
     for e in w.sounds { assert e.cue != .Sector }
-    assert w.hits == 0 && w.lives == 3 && w.shots.is_empty() && w.score == 1000 && w.clean_sectors == 0
-    // Then comes the fanfare, and nothing hit the ship all sector, which pays.
+    assert w.hits == 0 && w.lives == 1 && w.shots.is_empty() && w.score == 1500 && w.clean_sectors == 1
+    // Then comes the fanfare presentation, without double-paying the already-settled bonus.
     w.sounds.clear()
     w.advance(Steer {})
     assert w.sounds.len() == 1 && w.sounds[0].cue == .Sector
@@ -317,35 +334,41 @@ test "an extra ship won with a boss is told as well, before the next sector" {
     // The kill pays 1000 and a sector without a hit 500, and either may reach the score for a ship.
     for score in [4000u64, 3500] {
         let w = quiet()
+        w.upg_hull = 1
+        w.upg_blast = MAX_UPGRADE
         w.boss_called = true
         w.score = score
         w.foes.push(foe(.Boss, 30, 2, 10))
         assert w.bomb()
         let seen = told(mut w, 400)
-        assert w.lives == 4 && w.sector == 2 && seen.len() == 3
+        assert w.lives == 2 && w.sector == 2 && seen.len() == 3
         assert seen[0].0 == "* IRON WARDEN DOWN *" && seen[1].0 == "* FLAWLESS +500 *" && seen[2].0 == "EXTRA SHIP"
         for s in seen { assert s.1 >= 60 }
     }
     // After a hit there is no bonus to tell of, and nothing to wait for.
     let w = quiet()
+    w.upg_hull = 1
+    w.upg_blast = MAX_UPGRADE
     w.boss_called = true
     w.score = 4000
     w.hits = 1
     w.foes.push(foe(.Boss, 30, 2, 10))
     assert w.bomb()
     let seen = told(mut w, VICTORY_STEPS)
-    assert w.lives == 4 && w.sector == 2 && seen.len() == 2 && seen[1].0 == "EXTRA SHIP" && seen[1].1 >= 60
+    assert w.lives == 2 && w.sector == 2 && seen.len() == 2 && seen[1].0 == "EXTRA SHIP" && seen[1].1 >= 60
 }
 
 test "a beaten boss ends the talk of the fight, but not of a ship won in it" {
     let w = quiet()
+    w.upg_hull = 1
+    w.upg_blast = MAX_UPGRADE
     w.boss_called = true
     w.foes.push(foe(.Boss, 30, 2, 10))
     w.say("SHIELD POD DOWN!", 90)
     w.say_next("ARMOR SHATTERED!", 70)
     w.score = 4999
     w.earn(1)
-    assert w.lives == 4 && w.later.len() == 2 && w.bomb()
+    assert w.lives == 2 && w.later.len() == 2 && w.bomb()
     let seen = told(mut w, 400)
     assert w.sector == 2 && seen.len() == 3
     assert seen[0].0 == "* IRON WARDEN DOWN *" && seen[1].0 == "* FLAWLESS +500 *" && seen[2].0 == "EXTRA SHIP"
@@ -353,26 +376,30 @@ test "a beaten boss ends the talk of the fight, but not of a ship won in it" {
 
 test "an extra ship is told after what paid for it" {
     let w = besieged(1)
+    w.upg_hull = 1
     w.notice_left = 0
     w.safe = 9999
     w.score = 4999
     w.damage_part(0, 99)
-    assert w.lives == 4
+    assert w.lives == 2
     let seen = told(mut w, 150)
     assert seen.len() >= 2 && seen[0].0 == "LEFT TURRET DESTROYED!" && seen[1].0 == "EXTRA SHIP" && seen[1].1 >= 50
-    // An upgrade that is already at its best pays too, and still leaves room for the sector's name.
+    // Leaving the upgrade bay after buying a hull upgrade still announces the next sector cleanly.
     let w = quiet()
     w.sector = 6
-    w.upg_fire = MAX_UPGRADE
-    w.gun = MAX_GUN
-    w.score = 4500
+    w.upg_hull = 2
+    w.lives = 2
+    w.credits = 500
+    w.score = 4900
     w.say(sector_name(6), 150)
     w.upgrade_pending = true
-    w.apply_upgrade(0)
+    assert w.buy_upgrade(2)
+    w.leave_hangar()
+    w.earn(200)
     w.warp = 9999
     let seen = told(mut w, 260)
-    assert w.lives == 4 && seen.len() == 3
-    assert seen[0].0 == "RAPID FIRE MAX +1000" && seen[1].0 == "SLAG FOUNDRY" && seen[2].0 == "EXTRA SHIP"
+    assert w.lives == 4 && w.max_lives() == 4 && seen.len() >= 2
+    assert seen[0].0 == "SLAG FOUNDRY" && seen[seen.len() - 1].0 == "EXTRA SHIP"
 }
 
 test "ramming a boss to death costs the flawless bonus, and not the next sector's" {
@@ -383,19 +410,33 @@ test "ramming a boss to death costs the flawless bonus, and not the next sector'
     w.foes[0].x = w.ship_x
     w.foes[0].y = w.ship_y - 2 * CELL
     for _ in 0..30 { if w.victory == 0 { w.advance(Steer {}) } }
-    assert w.victory > 0 && w.hits == 1 && w.lives == 3
+    assert w.victory > 0 && w.hits == 1 && w.lives == 1
     let _ = see_out(mut w)
     assert w.clean_sectors == 0 && w.score == 1000 && w.sector == 2 && w.hits == 0
 }
 
-test "a bomb is never spent on an empty sky" {
+test "a bomb is never spent on an empty sky, respects blast radius, and enters cooldown" {
     let w = quiet()
-    assert !w.has_targets() && !w.bomb() && w.bombs == 2 && w.flash == 0
+    w.upg_bombs = 2
+    w.bombs = 3
+    assert !w.has_targets() && !w.bomb() && w.bombs == 3 && w.flash == 0
+    // A distant shot outside base 16-cell blast radius is out of range.
+    w.foe_shots.push(Shot { x: w.ship_x, y: 0, dx: 0, dy: 0 })
+    assert !w.has_targets() && !w.bomb() && w.bombs == 3
+    // A nearby threat inside 16 cells triggers the bomb and activates cooldown.
     w.foe_shots.push(aimed(w))
-    assert w.has_targets() && w.bomb() && w.bombs == 1 && w.foe_shots.is_empty()
-    w.foes.push(foe(.Scout, 5, 5, 1))
-    assert w.has_targets() && w.bomb() && w.bombs == 0
-    w.foes.push(foe(.Scout, 5, 5, 1))
+    assert w.has_targets() && w.bomb() && w.bombs == 2 && w.bomb_cd == w.bomb_cooldown_steps()
+    // The distant shot survived outside the 16-cell ring while the nearby threat vanished.
+    assert w.foe_shots.len() == 1
+    // Cooldown prevents spamming another bomb immediately even with a foe right on top of the ship.
+    w.foes.push(foe(.Scout, cell_of(w.ship_x), cell_of(w.ship_y) - 4, 1))
+    assert !w.bomb() && w.bombs == 2
+    // Once cooldown expires, the second bomb fires cleanly.
+    w.bomb_cd = 0
+    assert w.has_targets() && w.bomb() && w.bombs == 1
+    w.bomb_cd = 0
+    w.bombs = 0
+    w.foes.push(foe(.Scout, cell_of(w.ship_x), cell_of(w.ship_y) - 4, 1))
     assert !w.bomb()
 }
 
@@ -420,8 +461,8 @@ test "every foe tells how far it really went, whatever moves it" {
     let w = World.new(76, 34, 5)
     w.warp = 9999
     w.sector = 4
-    let kinds: [FoeKind; 11] = [FoeKind.Scout, .Weaver, .Dart, .Gunner, .Rock, .Pebble, .Striker, .Cruiser, .Turret, .Bulwark, .Gunship]
-    for i in 0..kinds.len() { w.spawn(kinds[i], 2 + 6 * i.to_i64(), 3) }
+    let kinds: [FoeKind; 16] = [FoeKind.Scout, .Weaver, .Dart, .Gunner, .Rock, .Pebble, .Striker, .Cruiser, .Turret, .Bulwark, .Gunship, .Viper, .Bomber, .Outpost, .Silo, .Missile]
+    for i in 0..kinds.len() { w.spawn(kinds[i], 2 + 4 * i.to_i64(), 3) }
     w.foes[0].sweep(30 * CELL, 6 * CELL, 5 * CELL, 40, 10)
     let moved = false
     for _ in 0..60 {
@@ -463,35 +504,52 @@ test "the last level of Overdrive widens a full gun, which can't fire any faster
     assert w.reload() == 4
 }
 
-test "the hangar's news comes first, and then the name of the sector it opens to" {
+test "the hangar records what changed and announces the sector it opens to on launch" {
     let w = quiet()
     w.sector = 6
+    w.credits = 200
     w.upgrade_pending = true
-    w.apply_upgrade(1)
-    assert w.notice == "AEGIS HULL LV 1" && w.later.len() == 1 && w.later[0].text == "SLAG FOUNDRY"
-    w.warp = 9999
-    let seen = false
-    for _ in 0..60 { w.advance(Steer {}); if w.notice == "SLAG FOUNDRY" && w.notice_left > 90 { seen = true } }
-    assert seen && w.later.is_empty()
+    assert w.buy_upgrade(1)
+    assert w.change_stat == 2 && w.change_left == CHANGE_STEPS && w.change_text.contains("MAX SHIELD 1->2")
+    w.leave_hangar()
+    assert !w.upgrade_pending && w.notice == "SLAG FOUNDRY" && w.notice_left == 110 && w.later.is_empty()
 }
 
-test "a finale hangar announces the new Act and zone once after upgrading" {
+test "a finale hangar announces the new Act and zone once after launching" {
     let w = quiet()
     w.sector = 25
     w.boss_called = true
+    w.upg_blast = MAX_UPGRADE
     w.foes.push(foe(.Boss, 30, 2, 10))
     assert w.bomb()
     let _ = see_out(mut w)
     assert w.sector == 26 && w.upgrade_pending
-    w.apply_upgrade(0)
-    assert w.later.len() == 2 && w.later[0].text == "ACT II: ALIENS" && w.later[1].text == "SPORE DRIFT"
+    assert w.buy_upgrade(0)
+    assert w.upgrade_pending
+    w.leave_hangar()
+    assert !w.upgrade_pending && w.notice == "ACT II: ALIENS" && w.later.len() == 1 && w.later[0].text == "SPORE DRIFT"
 }
 
-test "drops are caught and used" {
+test "drops are caught, respect earned capacities, and report concrete post-pickup changes" {
     let w = quiet()
-    for kind in [DropKind.Gun, .Shield, .Bomb] { w.drops.push(Drop { kind, x: w.ship_x, y: w.ship_y }) }
+    w.shield = 1
+    w.upg_fire = 1
+    w.upg_shield = 1
+    w.upg_bombs = 1
+    w.drops.push(Drop { kind: .Gun, x: w.ship_x, y: w.ship_y })
     w.advance(Steer {})
-    assert w.gun == 2 && w.shield == 1 && w.bombs == 3 && w.drops.is_empty()
+    assert w.gun == 2 && w.change_stat == 1 && w.change_text == "GUN LV2 - CENTER + SIDE" && w.drops.is_empty()
+    w.drops.push(Drop { kind: .Shield, x: w.ship_x, y: w.ship_y })
+    w.advance(Steer {})
+    assert w.shield == 2 && w.change_stat == 2 && w.change_text == "SHIELD 2/2"
+    w.drops.push(Drop { kind: .Bomb, x: w.ship_x, y: w.ship_y })
+    w.advance(Steer {})
+    assert w.bombs == 2 && w.change_stat == 4 && w.change_text.contains("NOVA 2/2")
+    // Excess pickup at cap converts to Credits + points without overflowing cap.
+    let cr_before = w.credits
+    w.drops.push(Drop { kind: .Shield, x: w.ship_x, y: w.ship_y })
+    w.advance(Steer {})
+    assert w.shield == 2 && w.credits == cr_before + 60 && w.change_stat == 7 && w.change_text == "SHIELD FULL +60 CR"
 }
 
 /// A boss with 80 strength under 20 armor.
@@ -536,8 +594,8 @@ test "a bomb that breaks the armor spends the rest of its force on the boss" {
     f.armor = 8
     w.foes.push(f)
     assert w.bomb()
-    // 8 on the armor lets 2 through, and the other 10 count in full.
-    assert w.foes[0].armor == 0 && w.foes[0].hp == 68 && w.armors_broken == 1
+    // Base Nova deals 12: 8 on the armor lets 2 through, and the remaining 4 count in full.
+    assert w.foes[0].armor == 0 && w.foes[0].hp == 74 && w.armors_broken == 1
 }
 
 test "a boss can fall with its armor on, and a sector's boss always wears some" {
@@ -606,7 +664,7 @@ test "beating a boss counts it, and a sector without a hit" {
     w.foes.push(foe(.Boss, 30, 2, 10))
     w.damage(0, 10)
     w.clear_dead()
-    assert w.bosses_beaten == 1 && w.clean_sectors == 0
+    assert w.bosses_beaten == 1 && w.clean_sectors == 1
     let _ = see_out(mut w)
     assert w.bosses_beaten == 1 && w.clean_sectors == 1 && w.sector == 2
     w.hits = 1
@@ -729,8 +787,8 @@ test "a striker sweeps the upper sky from wall to wall, firing pairs that spread
     assert w.foe_shots[1].dx > w.foe_shots[0].dx
 }
 
-test "a cruiser is tough, holds its line and fires three aimed shots in a row" {
-    for sector in [1u64, 15, 30] {
+test "a cruiser is tough, holds its line, varies fire by faction, and throttles random drops" {
+    for sector in [1u64, 15, 25] {
         let w = arena(sector)
         w.spawn(.Cruiser, 10, 0)
         let level = std.num.min(level_tier(sector), 12).to_i64()
@@ -750,17 +808,31 @@ test "a cruiser is tough, holds its line and fires three aimed shots in a row" {
         assert shots == 3
         for s in w.foe_shots { assert s.dx > 0 }
     }
+    // Non-Machines cruisers fire distinct faction salvos on FIRES_AT.
+    for pair in [(30u64, 3u64), (55, 2), (80, 3)] {
+        let w = arena(pair.0)
+        w.spawn(.Cruiser, 10, 0)
+        w.foes[0].y = w.foes[0].hold
+        w.foes[0].age = 39
+        w.advance(Steer {})
+        assert w.foe_shots.len() == pair.1
+    }
+    // Random drops are throttled by DROP_COOLDOWN and much scarcer (12%) than before.
     let drops: u64 = 0
     let w = arena(3)
     w.fx = std.rand.seeded(3)
     for _ in 0..400 {
+        w.drop_cd = 0
         w.spawn(.Cruiser, 40, 10)
         w.damage(0, 99)
         w.clear_dead()
-        drops += w.drops.len()
-        w.drops.clear()
+        if !w.drops.is_empty() {
+            assert w.drop_cd == DROP_COOLDOWN
+            drops += w.drops.len()
+            w.drops.clear()
+        }
     }
-    assert drops > 160 && drops < 240
+    assert drops >= 25 && drops <= 75
 }
 
 test "a turret goes by with the ground, glows before it fires, and holds its fire up close" {
@@ -900,6 +972,7 @@ test "each turret fires from its own flank until it is destroyed" {
 
 test "a shield pod halves what reaches the hull, and takes the armor down with it" {
     let w = besieged(15)
+    w.upg_fire = 1
     let hull = w.foes[0].hp
     w.damage(0, 16)
     // 16 on the armor let 4 through, and the pod stops half of those.
@@ -950,11 +1023,15 @@ test "a plasma pod adds aimed bolts, and hurts the hull when it goes" {
 
 test "a bomb hurts every part, and one that ends the boss is safe" {
     let w = besieged(50)
+    w.upg_blast = MAX_UPGRADE
+    let dmg = w.bomb_damage()
     let before = w.parts.clone()
     assert w.bomb()
-    for i in 0..4u64 { assert w.parts[i].hp == before[i].hp - 18 && w.parts[i].alive }
+    for i in 0..4u64 { assert w.parts[i].hp == before[i].hp - dmg && w.parts[i].alive }
     for i in 0..4u64 { w.parts[i].hp = 1 }
     w.foes[0].hp = 3
+    w.bombs = 1
+    w.bomb_cd = 0
     assert w.bomb()
     assert w.victory > 0 && w.sector == 50 && w.parts.is_empty() && w.foes.is_empty()
 }
@@ -986,17 +1063,17 @@ test "fast bitmask sprite solidity matches every ASCII sprite and ship lean" {
 test "difficulty scales starting gear, enemy HP, boss armor, boss parts, shot speed and score" {
     let easy = World.new(76, 34, 9)
     easy.set_difficulty(0)
-    assert easy.lives == MAX_LIVES && easy.shield == 2 && easy.bombs == 3 && easy.gun == 2 && easy.safe == 155
+    assert easy.lives == 2 && easy.max_lives() == 2 && easy.shield == 2 && easy.max_shield() == 2 && easy.bombs == 1 && easy.upg_fire == 1 && easy.gun == 2 && easy.credits == 120 && easy.safe == 155
 
-    // Resetting back to Normal at step 0 must restore Normal defaults cleanly.
+    // Resetting back to Normal at step 0 must restore lean Normal MK.I defaults cleanly.
     let norm = World.new(76, 34, 9)
     norm.set_difficulty(0)
     norm.set_difficulty(1)
-    assert norm.lives == 3 && norm.shield == 1 && norm.bombs == 2 && norm.gun == 1 && norm.safe == 120
+    assert norm.lives == 1 && norm.max_lives() == 1 && norm.shield == 1 && norm.max_shield() == 1 && norm.bombs == 1 && norm.upg_fire == 0 && norm.gun == 1 && norm.max_gun() == 1 && norm.credits == 0 && norm.safe == 120
 
     let hard = World.new(76, 34, 9)
     hard.set_difficulty(2)
-    assert hard.lives == 2 && hard.shield == 1 && hard.bombs == 1 && hard.gun == 1
+    assert hard.lives == 1 && hard.max_lives() == 1 && hard.shield == 0 && hard.bombs == 1 && hard.gun == 1
 
     assert easy.foe_shot_speed() < norm.foe_shot_speed() && norm.foe_shot_speed() < hard.foe_shot_speed()
 
@@ -1034,8 +1111,8 @@ test "boss arrival alarm waits off-screen, emits three klaxons, and blocks off-s
     let boss_armor0 = w.foes[0].armor
     let part_hp0 = w.parts[0].hp
     assert !w.has_targets() && !w.bomb() && w.bombs == 3
-    // With something else in the sky it goes off, and still leaves the boss alone.
-    w.foe_shots.push(Shot { x: CELL, y: CELL, dx: 0, dy: 0 })
+    // With something else in range it goes off, and still leaves the off-screen boss alone.
+    w.foe_shots.push(Shot { x: w.ship_x, y: w.ship_y - 6 * CELL, dx: 0, dy: 0 })
     assert w.bomb() && w.bombs == 2 && w.foe_shots.is_empty()
     assert w.foes[0].hp == boss_hp0 && w.foes[0].armor == boss_armor0 && w.parts[0].hp == part_hp0 && w.boss_phase == 0
 
@@ -1052,43 +1129,92 @@ test "boss arrival alarm waits off-screen, emits three klaxons, and blocks off-s
     }
     assert klaxons == 3 && w.boss_alarm == 0 && !w.boss_waiting() && w.foes[0].y == 0
 
-    // Once on-screen, bombs damage both boss and parts normally.
+    // Once on-screen, off cooldown, and within Nova Blast range, bombs damage both boss and parts normally.
+    w.bomb_cd = 0
+    w.upg_blast = MAX_UPGRADE
     assert w.bomb()
     assert w.parts[0].hp < part_hp0 && w.foes[0].armor < boss_armor0
 }
 
-test "hangar upgrades improve fire rate, hull, and thrusters, with max-level bonuses" {
+test "earned ship bay upgrades expand weapons, shield, hull, nova stock, nova blast, and thrusters" {
     let w = quiet()
     w.warp = 9999
     w.gun = 1
-    assert w.reload() == 9
-    w.upgrade_pending = true
-    w.apply_upgrade(0)
-    assert !w.upgrade_pending && w.upg_fire == 1 && w.gun == 2 && w.reload() == 8
-    w.apply_upgrade(0)
-    w.apply_upgrade(0)
-    w.apply_upgrade(0)
-    assert w.upg_fire == 4 && w.gun == MAX_GUN && w.reload() == 4
-    let before_score = w.score
-    w.apply_upgrade(0)
-    assert w.upg_fire == 4 && w.score == before_score + 1000
+    assert w.reload() == 9 && w.max_gun() == 1 && w.max_shield() == 1 && w.max_lives() == 1 && w.max_bombs() == 1 && w.bomb_radius() == 16 && w.bomb_cooldown_steps() == 480
+    assert opens_hangar_after(1, false) && opens_hangar_after(2, false) && opens_hangar_after(3, false) && opens_hangar_after(5, true)
+    // Cannot buy without earned Credits.
+    assert !w.can_buy_upgrade(0) && !w.buy_upgrade(0)
 
-    w.lives = 1
+    // 1. Weapons (slot 0): raises max_gun 1 -> 4, fire rate, and unlocks 5-way at rank 4.
+    w.credits = 2000
+    assert w.upgrade_cost(0) == 75
+    assert w.buy_upgrade(0) && w.upg_fire == 1 && w.gun == 2 && w.max_gun() == 2 && w.reload() == 8
+    assert w.buy_upgrade(0) && w.max_gun() == 3 && w.buy_upgrade(0) && w.max_gun() == 4 && w.buy_upgrade(0)
+    assert w.upg_fire == 4 && w.gun == MAX_GUN && w.reload() == 4 && !w.buy_upgrade(0)
+
+    // 2. Shield (slot 1): expands max_shield 1 -> 4 and supports paid recharge once maxed.
+    w.credits = 3000
     w.shield = 0
-    w.apply_upgrade(1)
-    assert w.upg_hull == 1 && w.lives == 2 && w.shield == MAX_SHIELD
-    for _ in 0..3 { w.apply_upgrade(1) }
-    assert w.upg_hull == 4 && w.lives == MAX_LIVES && w.shield == MAX_SHIELD
-    let s2 = w.score
-    w.apply_upgrade(1)
-    assert w.upg_hull == 4 && w.score == s2 + 1000
+    assert w.buy_upgrade(1) && w.upg_shield == 1 && w.max_shield() == 2 && w.shield == 2
+    assert w.buy_upgrade(1) && w.buy_upgrade(1) && w.buy_upgrade(1)
+    assert w.upg_shield == 4 && w.max_shield() == MAX_SHIELD && w.shield == MAX_SHIELD && !w.can_buy_upgrade(1)
+    w.shield = 1
+    assert w.upgrade_is_service(1) && w.upgrade_cost(1) == 60 && w.buy_upgrade(1) && w.shield == MAX_SHIELD
 
-    let bombs0 = w.bombs
-    w.apply_upgrade(2)
-    assert w.upg_engine == 1 && w.bombs == bombs0 + 2
+    // 3. Hull (slot 2): expands max_lives 1 -> 5, repairs hull, and offers paid repair when damaged at max.
+    w.credits = 3000
+    w.lives = 1
+    assert w.buy_upgrade(2) && w.upg_hull == 1 && w.max_lives() == 2 && w.lives == 2
+    assert w.buy_upgrade(2) && w.max_lives() == 3 && w.lives == 3
+    assert w.buy_upgrade(2) && w.max_lives() == 4 && w.buy_upgrade(2) && w.upg_hull == 4 && w.lives == MAX_LIVES
+    w.lives = 3
+    assert w.upgrade_is_service(2) && w.upgrade_cost(2) == 100 && w.buy_upgrade(2) && w.lives == 4
+
+    // 4. Nova Stock (slot 3): expands max_bombs 1 -> 5, cuts cooldown 8s -> 4s, and supports reload at max.
+    w.credits = 3000
+    w.bombs = 0
+    assert w.buy_upgrade(3) && w.upg_bombs == 1 && w.max_bombs() == 2 && w.bombs == 1 && w.bomb_cooldown_steps() == 420
+    assert w.buy_upgrade(3) && w.buy_upgrade(3) && w.buy_upgrade(3)
+    assert w.upg_bombs == 4 && w.max_bombs() == MAX_BOMBS && w.bomb_cooldown_steps() == 240
+    w.bombs = 1
+    assert w.upgrade_is_service(3) && w.upgrade_cost(3) == 75 && w.buy_upgrade(3) && w.bombs == 2
+
+    // 5. Nova Blast (slot 4): expands radius 16 -> 24 -> 34 -> 46 -> 90 and damage 12 -> 28.
+    w.credits = 3000
+    assert w.buy_upgrade(4) && w.bomb_radius() == 24 && w.bomb_damage() == 16
+    assert w.buy_upgrade(4) && w.bomb_radius() == 34 && w.bomb_damage() == 20
+    assert w.buy_upgrade(4) && w.bomb_radius() == 46 && w.bomb_damage() == 24
+    assert w.buy_upgrade(4) && w.bomb_radius() == 90 && w.bomb_damage() == 28
+
+    // 6. Thrusters (slot 5): increases ship speed and Overdrive charge efficiency.
+    w.credits = 3000
+    assert w.buy_upgrade(5) && w.upg_engine == 1
     w.ship_x = 10 * CELL
     w.advance(Steer { target: .Some((50 * CELL, w.ship_y + SHIP_HEIGHT * CELL / 2)) })
     assert w.ship_x > 12 * CELL
+}
+
+test "random powerup drops are throttled by drop cooldown while boss warnings stay intact on pickup" {
+    let w = quiet()
+    w.warp = 9999
+    // Destroying 30 ordinary scouts without guaranteed loot drops at most 1 random pickup within the 7s cooldown window.
+    let spawned: u64 = 0
+    for i in 0..30u64 {
+        w.foes.push(foe(.Gunner, 10 + (i % 5).to_i64() * 8, 6, 1))
+        let before = w.drops.len()
+        w.damage(w.foes.len() - 1, 10)
+        w.clear_dead()
+        if w.drops.len() > before { spawned += 1 }
+    }
+    assert spawned <= 1 && w.credits >= 30 * 26
+
+    // Picking up a drop records change_text without overwriting an active boss warning notice.
+    w.upg_fire = 1
+    w.say("CHARGE / RAIL SALVO", 48)
+    w.drops.clear()
+    w.drops.push(Drop { kind: .Gun, x: w.ship_x, y: w.ship_y })
+    w.advance(Steer {})
+    assert w.notice == "CHARGE / RAIL SALVO" && w.change_text == "GUN LV2 - CENTER + SIDE" && w.change_stat == 1
 }
 
 test "wing grazes charge Slipstream Overdrive, ignite bullet-cancel Break, and activate all 4 Faction Resonances" {
@@ -1237,6 +1363,55 @@ test "Bulwark shielded ships physically block movement until their shield breaks
     assert saw_turret_shot && saw_rocket && rocket_accelerated
 }
 
+test "asteroid gun outposts, asteroid rocket silos, bombers, vipers, and destructible homing missiles all behave cleanly" {
+    // 1. Asteroid Gun Outpost drifts and fires twin aimed turret bolts after windup.
+    let o = arena(3)
+    o.spawn(.Outpost, 36, 4)
+    assert o.foes[0].kind.size() == (8, 4) && FoeKind.Outpost.points() == 95
+    o.foes[0].age = 39
+    o.advance(Steer {})
+    assert o.foe_shots.len() == 2
+
+    // 2. Asteroid Rocket Silo launches twin destructible homing Missiles that track the player and can be shot down!
+    let s = arena(4)
+    s.spawn(.Silo, 36, 4)
+    assert s.foes[0].kind.size() == (8, 4) && FoeKind.Silo.points() == 115
+    s.foes[0].age = 39
+    s.shots.clear()
+    s.advance(Steer {})
+    assert s.foes.len() == 3 && s.foes[1].kind == .Missile && s.foes[2].kind == .Missile && s.foes[1].hp == 1
+    // Homing missile steers horizontally toward ship on right and can be destroyed by a player bolt!
+    s.ship_x = 76 * CELL
+    let mx0 = s.foes[1].x
+    for _ in 0..25 { s.shots.clear(); s.advance(Steer {}) }
+    assert s.foes.len() == 3 && s.foes[1].x > mx0
+    let cr0 = s.credits
+    let sc0 = s.score
+    s.shots.push(Shot { x: s.foes[1].x + CELL, y: s.foes[1].y + CELL, dx: 0, dy: 0 })
+    s.advance(Steer {})
+    assert s.foes.len() == 2 && s.score == sc0 + 15 && s.credits == cr0 + 8
+
+    // 3. Bomber launches flank orbs + a destructible homing Missile; Viper banks and fires twin shots.
+    let b = arena(6)
+    b.spawn(.Bomber, 36, 4)
+    assert b.foes[0].kind.size() == (8, 4) && FoeKind.Bomber.points() == 135
+    b.foes[0].y = b.foes[0].hold
+    b.foes[0].age = 39
+    b.shots.clear()
+    b.advance(Steer {})
+    let launched: u64 = 0
+    for f in b.foes { if f.kind == .Missile { launched += 1 } }
+    assert launched == 1 && b.foe_shots.len() == 2
+
+    let v = arena(2)
+    v.spawn(.Viper, 30, 6)
+    assert v.foes[0].kind.size() == (6, 3) && FoeKind.Viper.points() == 55
+    v.foes[0].age = 39
+    v.shots.clear()
+    v.advance(Steer {})
+    assert v.foe_shots.len() == 2
+}
+
 test "the first flight teaches both wings, then pays a deliberate lane change with Break" {
     for size in [(76i64, 46i64), (58, 18)] {
         for difficulty in [0i32, 1, 2] {
@@ -1276,11 +1451,259 @@ test "celebration and warp preserve Overdrive until combat resumes" {
     let w = quiet()
     w.overdrive_left = 123
     w.win_level()
-    for _ in 0..200 {
+    for _ in 0..260 {
         w.advance(Steer {})
         if w.sector == 2 && w.warp == 1 { break }
     }
     assert w.sector == 2 && w.warp == 1 && w.overdrive_left == 123
     w.advance(Steer {})
     assert w.warp == 0 && w.overdrive_left == 122
+}
+
+test "swept collisions catch fast crossings in both directions, diagonals, Bullet Time and every Thrusters rank" {
+    // 1. Crossing col 13 from 12 to 14 and back (14 to 12) with pointer and digital controls across all Thrusters ranks.
+    for rank in 0..=MAX_UPGRADE {
+        for forward in [true, false] {
+            for pointer in [true, false] {
+                let w = World.new(76, 46, 1)
+                w.warp = 9999
+                w.safe = 0
+                w.shield = 1
+                w.upg_engine = rank
+                let start_left: i64 = if forward { 10 } else { 12 }
+                let dest_left: i64 = if forward { 12 } else { 10 }
+                w.ship_x = start_left * CELL
+                w.foe_shots.push(Shot { x: 13 * CELL, y: w.ship_y, dx: 0, dy: 24 })
+                if pointer {
+                    let target = ((dest_left + 2) * CELL + CELL / 2, w.ship_y + SHIP_HEIGHT * CELL / 2)
+                    w.advance(Steer { target: .Some(target) })
+                    for _ in 0..17 { w.advance(Steer {}) }
+                } else {
+                    let dir: i64 = if forward { 1 } else { -1 }
+                    for _ in 0..4 { w.advance(Steer { x: dir }) }
+                    for _ in 0..14 { w.advance(Steer {}) }
+                }
+                assert w.hits == 1 && w.shield == 0 && w.grazes == 0 && w.overdrive == 0
+            }
+        }
+    }
+
+    // 2. Diagonal crossing: ship sweeps right while shot sweeps left across the same instant.
+    let diag = World.new(76, 46, 1)
+    diag.warp = 9999
+    diag.safe = 0
+    diag.shield = 1
+    diag.ship_x = 10 * CELL
+    diag.foe_shots.push(Shot { x: 14 * CELL, y: diag.ship_y, dx: -2 * CELL, dy: 24 })
+    diag.advance(Steer { target: .Some((14 * CELL + CELL / 2, diag.ship_y + SHIP_HEIGHT * CELL / 2)) })
+    assert diag.hits == 1 && diag.shield == 0 && diag.grazes == 0
+
+    // 3. Paths crossing in space at DIFFERENT instants are a near miss (zero hits).
+    let miss = World.new(76, 46, 1)
+    miss.warp = 9999
+    miss.safe = 0
+    miss.shield = 1
+    miss.ship_x = 10 * CELL
+    // At t=0 shot is at (13, row 2); at t=0.5 when ship core enters col 13, shot has already exited to row 3!
+    miss.foe_shots.push(Shot { x: 13 * CELL, y: miss.ship_y + (SHIP_HEIGHT - 1) * CELL, dx: 0, dy: 2 * CELL })
+    miss.advance(Steer { target: .Some((14 * CELL + CELL / 2, miss.ship_y + SHIP_HEIGHT * CELL / 2)) })
+    assert miss.hits == 0 && miss.shield == 1
+
+    // 4. Stationary Bullet Time tick: fast pointer crossing a held bullet still hits.
+    let bt = World.new(76, 46, 1)
+    bt.start_at_faction(3)
+    bt.warp = 9999
+    bt.safe = 0
+    bt.shield = 1
+    bt.overdrive_left = 200
+    bt.step = 3
+    bt.ship_x = 10 * CELL
+    bt.foe_shots.push(Shot { x: 13 * CELL, y: bt.ship_y, dx: 0, dy: 40 })
+    bt.advance(Steer { target: .Some((14 * CELL + CELL / 2, bt.ship_y + SHIP_HEIGHT * CELL / 2)) })
+    assert bt.hits == 1 && bt.shield == 0
+
+    // 5. Harmless training shot: crossing it dissipates it with 0 hits and 0 graze credit.
+    let train = World.new(76, 46, 1)
+    train.warp = 9999
+    train.safe = 0
+    train.shield = 1
+    train.ship_x = 10 * CELL
+    train.foe_shots.push(Shot { x: 13 * CELL, y: train.ship_y, dx: 0, dy: 24, guide: 1 })
+    train.advance(Steer { target: .Some((14 * CELL + CELL / 2, train.ship_y + SHIP_HEIGHT * CELL / 2)) })
+    assert train.hits == 0 && train.shield == 1 && train.grazes == 0 && train.foe_shots.is_empty()
+
+    // 6. Clean skim beside the wing still earns a graze and zero hits.
+    let skim = World.new(76, 46, 1)
+    skim.warp = 9999
+    skim.safe = 0
+    skim.shield = 1
+    skim.ship_x = 10 * CELL
+    skim.foe_shots.push(Shot { x: 13 * CELL, y: skim.ship_y, dx: 0, dy: CELL })
+    for _ in 0..4 { skim.advance(Steer {}) }
+    assert skim.hits == 0 && skim.shield == 1 && skim.grazes == 1 && skim.overdrive == 12
+}
+
+test "a close muzzle never hits on its birth tick, and spent shots are retired before the next bomb" {
+    // 1. Close Gunner three rows above the nose with centered muzzle cannot hit on its birth tick.
+    let w = World.new(76, 46, 1)
+    w.warp = 9999
+    w.safe = 0
+    w.shield = 1
+    let g = Foe { kind: .Gunner, x: w.ship_x - CELL, y: w.ship_y - 3 * CELL, dx: 0, dy: 0, home: w.ship_x - CELL, hp: 10, full: 10, age: 39 }
+    w.foes.push(g)
+    w.advance(Steer {})
+    assert w.hits == 0 && w.shield == 1 && w.foe_shots.is_empty()
+
+    // 2. Close Turret keeps its 6-row close-range protection.
+    let t = World.new(76, 46, 1)
+    t.warp = 9999
+    t.safe = 0
+    t.shield = 1
+    let tur = Foe { kind: .Turret, x: t.ship_x, y: t.ship_y - 5 * CELL, dx: 0, dy: 0, home: t.ship_x, hp: 10, full: 10, age: 39 }
+    t.foes.push(tur)
+    t.advance(Steer {})
+    assert t.hits == 0 && t.shield == 1 && t.foe_shots.is_empty()
+
+    // 3. After a shield hit from the lone bullet, an immediate bomb costs zero bombs (including in Bullet Time).
+    for bt in [false, true] {
+        let b = World.new(76, 46, 1)
+        if bt { b.start_at_faction(3); b.overdrive_left = 200; b.step = 3 }
+        b.warp = 9999
+        b.safe = 0
+        b.shield = 1
+        b.bombs = 2
+        b.foe_shots.push(Shot { x: b.ship_x + 2 * CELL, y: b.ship_y, dx: 0, dy: 24 })
+        b.advance(Steer {})
+        assert b.shield == 0 && b.foe_shots.is_empty() && !b.has_targets()
+        assert !b.bomb() && b.bombs == 2
+
+        // With a second live threat inside Nova radius, the bomb fires and clears it.
+        b.safe = 0
+        b.shield = 1
+        b.foe_shots.push(Shot { x: b.ship_x + 2 * CELL, y: b.ship_y, dx: 0, dy: 24 })
+        b.foe_shots.push(Shot { x: b.ship_x + 4 * CELL, y: b.ship_y - 6 * CELL, dx: 0, dy: 24 })
+        b.advance(Steer {})
+        assert b.shield == 0 && b.foe_shots.len() == 1 && b.has_targets()
+        assert b.bomb() && b.bombs == 1 && b.foe_shots.is_empty()
+    }
+}
+
+test "every gun rank hits centered targets, stops an approaching Dart, and scales boss damage ranks 1 to 3" {
+    // 1. Every rank 1..=4 stops a centered Dart before contact, including Easy Act I and direct Act II.
+    for rank in 1..=MAX_GUN {
+        let w = World.new(76, 46, 1)
+        w.warp = 9999
+        w.safe = 0
+        w.shield = 0
+        w.gun = rank
+        w.spawn(.Dart, cell_of(w.ship_x) + 1, 17)
+        for _ in 0..110 { w.advance(Steer {}) }
+        assert w.hits == 0 && w.foes.is_empty() && w.score > 0
+    }
+    let easy = World.new(76, 46, 1)
+    easy.set_difficulty(0)
+    assert easy.gun == 2
+    easy.warp = 9999
+    easy.safe = 0
+    easy.shield = 0
+    easy.spawn(.Dart, cell_of(easy.ship_x) + 1, 17)
+    for _ in 0..110 { easy.advance(Steer {}) }
+    assert easy.hits == 0 && easy.foes.is_empty()
+
+    let act2 = World.new(76, 46, 1)
+    act2.start_at_faction(1)
+    assert act2.gun == 2
+    act2.warp = 9999
+    act2.safe = 0
+    act2.shield = 0
+    act2.spawn(.Dart, cell_of(act2.ship_x) + 1, 17)
+    for _ in 0..110 { act2.advance(Steer {}) }
+    assert act2.hits == 0 && act2.foes.is_empty()
+
+    // 2. Gun 2 emits 2 shots per volley: center + alternating left and right side shots.
+    let g2 = quiet()
+    g2.warp = 9999
+    g2.gun = 2
+    let nose = g2.ship_x + 2 * CELL
+    let side_xs: Vec<i64> = []
+    for _ in 0..2 {
+        g2.shots.clear()
+        while g2.shots.is_empty() { g2.advance(Steer {}) }
+        assert g2.shots.len() == 2
+        assert g2.shots[0].x == nose && g2.shots[0].dx == 0
+        assert g2.shots[1].dx == 0 && (g2.shots[1].x - nose).abs() == 2 * CELL
+        side_xs.push(g2.shots[1].x)
+    }
+    assert side_xs[0] != side_xs[1]
+
+    // 3. Boss damage scales monotonically across ranks 1, 2 and 3.
+    let dealt: [i64; 3] = [0, 0, 0]
+    for rank in 1..=3u64 {
+        let w = World.new(76, 46, 1)
+        w.warp = 9999
+        w.safe = 9999
+        w.gun = rank
+        w.boss_called = true
+        w.foes.push(Foe { kind: .Boss, x: w.ship_x - 10 * CELL, y: 2 * CELL, dx: 0, dy: 0, home: w.ship_x - 10 * CELL, hp: 500, full: 500 })
+        for _ in 0..180 { w.advance(Steer {}) }
+        dealt[rank - 1] = 500 - w.foes[0].hp
+    }
+    assert dealt[0] > 0 && dealt[1] == dealt[0] * 2 && dealt[2] > dealt[1]
+}
+
+test "surviving and last-shot Architect victories settle identical scores and preserve zero lives across difficulties" {
+    provide { std.sys.MemFs } {
+        for diff in 0..=2i32 {
+            let expected: u64 = if diff == 2 { 105_000 } else { 70_000 }
+            let scores: [u64; 2] = [0, 0]
+            for dead_idx in 0..2u64 {
+                let g = Game.new(76, 46, 1)
+                g.difficulty = diff
+                let _ = g.on_event(terminal.Event.Key { code: ' ', mods: 0, kind: terminal.KEY_PRESS })
+                g.world.warp = 0
+                g.world.sector = TOTAL_LEVELS
+                g.world.boss_called = true
+                g.world.hits = 1
+                g.world.foes.push(Foe { kind: .Boss, x: 10 * CELL, y: 0, dx: 0, dy: 0, home: 10 * CELL, hp: 1, full: 1, design: 5 })
+                g.world.shots.push(Shot { x: 22 * CELL, y: 8 * CELL, dx: 0, dy: -CELL })
+                g.world.lives = if dead_idx == 1 { 0 } else { 1 }
+                for _ in 0..80 { g.tick() }
+                assert g.world.campaign_won && g.world.acts_cleared == 1
+                if dead_idx == 1 { assert g.world.lives == 0 && g.last_shot_win() }
+                else { assert g.world.lives >= 1 }
+                scores[dead_idx] = g.world.score
+            }
+            assert scores[0] == expected && scores[1] == expected
+        }
+
+        // Quitting before, during, and after the fanfare (including bomb-clear with zero extra ticks) agrees on score, medals and saved records.
+        for ticks_after in [0u64, 10, 60, 140] {
+            let path = "/state/settle_${ticks_after}.txt"
+            let g = Game.new(76, 46, 1)
+            let _ = g.on_event(terminal.Event.Key { code: ' ', mods: 0, kind: terminal.KEY_PRESS })
+            g.world.warp = 0
+            g.world.sector = TOTAL_LEVELS
+            g.world.boss_called = true
+            g.world.upg_blast = MAX_UPGRADE
+            g.world.foes.push(Foe { kind: .Boss, x: 10 * CELL, y: 0, dx: 0, dy: 0, home: 10 * CELL, hp: 5, full: 5, design: 5 })
+            assert g.bomb()
+            for _ in 0..ticks_after { g.tick() }
+            g.finish_run()
+            assert g.save(path)
+            let .Loaded(saved) = read_profile(path) else { assert false; return }
+            // Boss 20,000 + Campaign 50,000 + Flawless 10,000 = 80,000.
+            assert g.world.score == 80_000 && g.world.clean_sectors == 1 && saved.best_score == 80_000
+            assert saved.has(MEDAL_ARCHITECT) && saved.has(MEDAL_ACT) && saved.has(MEDAL_UNTOUCHABLE)
+        }
+
+        // Regular non-boss level clear settles Flawless immediately before the 36-tick fanfare.
+        let r_path = "/state/regular_clear.txt"
+        let g = Game.new(76, 46, 1)
+        let _ = g.on_event(terminal.Event.Key { code: ' ', mods: 0, kind: terminal.KEY_PRESS })
+        g.world.win_level()
+        g.finish_run()
+        assert g.save(r_path)
+        let .Loaded(saved) = read_profile(r_path) else { assert false; return }
+        assert g.world.clean_sectors == 1 && g.world.score == 200 && saved.has(MEDAL_UNTOUCHABLE)
+    }
 }

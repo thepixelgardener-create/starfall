@@ -1,0 +1,486 @@
+/// Canonical metadata and preview helpers for Starfall's interactive Asset Catalog
+/// (Ship & Upgrades, Enemies & Bosses, Procedural SFX Soundboard, and Live Soundtrack Jukebox).
+namespace starfall
+
+pub const CATALOG_TABS: i32 = 4
+pub const CATALOG_VISIBLE_ROWS: i32 = 8
+pub const CATALOG_SHIP_COUNT: i32 = 15
+pub const CATALOG_ENEMY_COUNT: i32 = 23
+pub const CATALOG_SOUND_COUNT: i32 = 24
+pub const CATALOG_TRACK_COUNT: i32 = 10
+
+pub fn catalog_tab_name(tab: i32) -> str {
+    match tab {
+        0 => "SHIP"
+        1 => "ENEMIES"
+        2 => "SOUNDS"
+        _ => "SOUNDTRACK"
+    }
+}
+
+pub fn catalog_count(tab: i32) -> i32 {
+    match tab {
+        0 => CATALOG_SHIP_COUNT
+        1 => CATALOG_ENEMY_COUNT
+        2 => CATALOG_SOUND_COUNT
+        _ => CATALOG_TRACK_COUNT
+    }
+}
+
+/// First visible index for an 8-row scrollable list keeping `selected` cleanly in view.
+pub fn catalog_window_start(selected: i32, count: i32) -> i32 {
+    if count <= CATALOG_VISIBLE_ROWS { return 0 }
+    let half = CATALOG_VISIBLE_ROWS / 2
+    std.num.clamp(selected - half, 0, count - CATALOG_VISIBLE_ROWS)
+}
+
+/// Builds a showcase `World` configured with the exact upgrade tiers for Ship tab item `idx`.
+pub fn catalog_ship_world(idx: i32) -> World {
+    let w = World.new(76, 46, 1987)
+    w.warp = 0
+    w.safe = 0
+    w.lives = 1
+    w.shield = 1
+    w.gun = 1
+    w.bombs = 1
+    match idx {
+        1 => { w.upg_fire = 1; w.gun = 2 }
+        2 => { w.upg_fire = 2; w.gun = 3 }
+        3 => { w.upg_fire = 4; w.gun = 4 }
+        4 => { w.upg_shield = 1; w.shield = 2 }
+        5 => { w.upg_shield = 4; w.shield = 4 }
+        6 => { w.upg_hull = 1; w.lives = 2 }
+        7 => { w.upg_hull = 4; w.lives = 5 }
+        8 => { w.upg_bombs = 4; w.bombs = 5 }
+        9 => { w.upg_blast = 4 }
+        10 => { w.upg_engine = 1 }
+        11 => { w.upg_engine = 4 }
+        12 => {
+            w.upg_fire = 4; w.upg_shield = 4; w.upg_hull = 4
+            w.upg_bombs = 4; w.upg_blast = 4; w.upg_engine = 4
+            w.gun = 4; w.shield = 4; w.lives = 5; w.bombs = 5
+        }
+        _ => {}
+    }
+    w
+}
+
+/// Returns `(mesh_id, showcase_scale, faction_id, preview_effect)` for Enemies tab item `idx`.
+/// `preview_effect`: 0 = standard, 1 = twin thruster, 2 = bulwark barrier, 3 = crystal rock pair, 4 = boss hull.
+pub fn catalog_enemy_visual(idx: i32) -> (f32, f32, i32, i32) {
+    match idx {
+        0 => (1.0, 2.55, 0, 1)    // Scout
+        1 => (2.0, 2.55, 1, 0)    // Weaver
+        2 => (3.0, 2.65, 0, 1)    // Dart
+        3 => (36.0, 2.45, 3, 1)   // Viper
+        4 => (13.0, 2.45, 2, 1)   // Striker
+        5 => (4.0, 2.35, 0, 1)    // Gunner
+        6 => (14.0, 2.05, 0, 1)   // Cruiser
+        7 => (37.0, 2.05, 0, 1)   // Bomber
+        8 => (22.0, 1.85, 2, 2)   // Bulwark
+        9 => (23.0, 1.85, 0, 1)   // Rocket Gunship
+        10 => (15.0, 2.35, 0, 0)  // Canyon Turret
+        11 => (38.0, 2.15, 0, 0)  // Asteroid Outpost
+        12 => (39.0, 2.15, 0, 0)  // Rocket Silo
+        13 => (40.0, 3.30, 0, 1)  // Homing Missile
+        14 => (19.0, 2.25, 2, 3)  // Asteroid & Crystal Ore
+        15 => (9.0, 0.92, 0, 4)   // Boss: Iron Warden
+        16 => (10.0, 0.90, 1, 4)  // Boss: Void Hive
+        17 => (11.0, 0.92, 0, 4)  // Boss: Dreadnought
+        18 => (16.0, 0.90, 0, 4)  // Boss: Foundry Lord
+        19 => (20.0, 0.90, 2, 4)  // Boss: Manta Carrier
+        20 => (21.0, 0.90, 3, 4)  // Boss: The Architect
+        21 => (17.0, 3.15, 0, 0)  // Boss Wing Turret
+        _ => (18.0, 3.15, 2, 0)   // Boss Shield / Plasma Pod
+    }
+}
+
+/// Optional `FoeKind` corresponding to Enemies tab item `idx` (used for Terminal ASCII sprite display).
+pub fn catalog_enemy_kind(idx: i32) -> (Option<FoeKind>, u64) {
+    match idx {
+        0 => (.Some(.Scout), 0)
+        1 => (.Some(.Weaver), 0)
+        2 => (.Some(.Dart), 0)
+        3 => (.Some(.Viper), 0)
+        4 => (.Some(.Striker), 0)
+        5 => (.Some(.Gunner), 0)
+        6 => (.Some(.Cruiser), 0)
+        7 => (.Some(.Bomber), 0)
+        8 => (.Some(.Bulwark), 0)
+        9 => (.Some(.Gunship), 0)
+        10 => (.Some(.Turret), 0)
+        11 => (.Some(.Outpost), 0)
+        12 => (.Some(.Silo), 0)
+        13 => (.Some(.Missile), 0)
+        14 => (.Some(.Rock), 0)
+        15 => (.Some(.Boss), 0)
+        16 => (.Some(.Boss), 1)
+        17 => (.Some(.Boss), 2)
+        18 => (.Some(.Boss), 3)
+        19 => (.Some(.Boss), 4)
+        20 => (.Some(.Boss), 5)
+        _ => (.None, 0)
+    }
+}
+
+/// Signature sound cue for testing an enemy entry in the catalog.
+pub fn catalog_enemy_cue(idx: i32) -> Cue {
+    if idx >= 15 && idx <= 20 { return .Warning }
+    if idx == 13 { return .Small }
+    if idx == 8 || idx == 9 || idx == 21 || idx == 22 { return .Large }
+    .Enemy
+}
+
+/// Maps Sounds tab index `0..23` directly to all 24 procedural cues in `CUES`.
+pub fn catalog_sound_cue(idx: i32) -> Cue {
+    match idx {
+        0 => .Gun
+        1 => .Hit
+        2 => .Small
+        3 => .Medium
+        4 => .Large
+        5 => .BossHit
+        6 => .Breakup
+        7 => .Bomb
+        8 => .Shield
+        9 => .Damage
+        10 => .Lost
+        11 => .GunUp
+        12 => .ShieldUp
+        13 => .BombUp
+        14 => .Extra
+        15 => .Enemy
+        16 => .Warning
+        17 => .Sector
+        18 => .Over
+        19 => .Launch
+        20 => .Graze
+        21 => .Overdrive
+        22 => .BossCharge
+        _ => .BossBeam
+    }
+}
+
+/// Returns `(ost, theme, sector, build)` for Soundtrack tab index `0..9`.
+pub fn catalog_track_spec(idx: i32) -> (u64, Theme, u64, u64) {
+    match idx {
+        0 => (0, .Title, 1, 0)
+        1 => (0, .Flight, 1, 0)
+        2 => (0, .Flight, 2, 1)
+        3 => (0, .Flight, 5, 1)
+        4 => (0, .Flight, 6, 2)
+        5 => (0, .Boss, 5, 2)
+        6 => (1, .Title, 1, 0)
+        7 => (1, .Flight, 1, 0)
+        8 => (1, .Flight, 6, 2)
+        _ => (1, .Boss, 5, 2)
+    }
+}
+
+pub fn catalog_item_title(tab: i32, idx: i32) -> str {
+    if tab == 0 {
+        return match idx {
+            0 => "VALKYRIE-IX STOCK MK.I"
+            1 => "WEAPONS LV1: RAIL-CANNONS"
+            2 => "WEAPONS LV2: QUAD + LANCE"
+            3 => "WEAPONS LV4: 5-WAY APEX"
+            4 => "SHIELD LV1: AEGIS FINS"
+            5 => "SHIELD LV4: AEGIS MATRIX"
+            6 => "HULL LV1: STEALTH CANARDS"
+            7 => "HULL LV4: ACE DREADNOUGHT"
+            8 => "NOVA STOCK: WING PODS"
+            9 => "NOVA BLAST: SUPERNOVA CORE"
+            10 => "THRUSTERS LV1: SHROUDS"
+            11 => "THRUSTERS LV4: 5-NOZZLE MACH"
+            12 => "VALKYRIE-IX APEX MK.V"
+            13 => "PICKUP: GUN CORE"
+            _ => "PICKUP: SHIELD + NOVA PODS"
+        }
+    }
+    if tab == 1 {
+        return match idx {
+            0 => "SCOUT"
+            1 => "WEAVER"
+            2 => "DART"
+            3 => "VIPER"
+            4 => "STRIKER"
+            5 => "GUNNER"
+            6 => "CRUISER"
+            7 => "BOMBER"
+            8 => "BULWARK"
+            9 => "ROCKET GUNSHIP"
+            10 => "CANYON TURRET"
+            11 => "ASTEROID OUTPOST"
+            12 => "ROCKET SILO"
+            13 => "HOMING MISSILE"
+            14 => "ASTEROID + CRYSTAL ORE"
+            15 => "BOSS: IRON WARDEN"
+            16 => "BOSS: VOID HIVE"
+            17 => "BOSS: DREADNOUGHT"
+            18 => "BOSS: FOUNDRY LORD"
+            19 => "BOSS: MANTA CARRIER"
+            20 => "BOSS: THE ARCHITECT"
+            21 => "BOSS WING TURRET"
+            _ => "BOSS SHIELD / PLASMA POD"
+        }
+    }
+    if tab == 2 {
+        return match idx {
+            0 => "PLAYER GUN"
+            1 => "ARMOR HIT"
+            2 => "SMALL BLAST"
+            3 => "MEDIUM BLAST"
+            4 => "LARGE BLAST"
+            5 => "BOSS HIT"
+            6 => "BOSS BREAKUP"
+            7 => "NOVA BOMB"
+            8 => "SHIELD ABSORB"
+            9 => "HULL DAMAGE"
+            10 => "SHIP LOST"
+            11 => "GUN UPGRADE"
+            12 => "SHIELD UPGRADE"
+            13 => "BOMB UPGRADE"
+            14 => "EXTRA / MEDAL"
+            15 => "ENEMY FIRE"
+            16 => "BOSS WARNING"
+            17 => "SECTOR CLEAR"
+            18 => "GAME OVER"
+            19 => "LAUNCH"
+            20 => "WINGTIP GRAZE"
+            21 => "OVERDRIVE BREAK"
+            22 => "BOSS CHARGE"
+            _ => "BOSS MEGA BEAM"
+        }
+    }
+    match idx {
+        0 => "AMIGA CRUISE // TITLE"
+        1 => "AMIGA CRUISE // CRUISE SECTOR"
+        2 => "AMIGA CRUISE // FOUNDRY DRIVE"
+        3 => "AMIGA CRUISE // CRYO DRIFT"
+        4 => "AMIGA CRUISE // HIGH INTENSITY"
+        5 => "AMIGA CRUISE // BOSS RED ALERT"
+        6 => "CHILLWAVE // TITLE"
+        7 => "CHILLWAVE // NEBULA FLIGHT"
+        8 => "CHILLWAVE // OVERDRIVE PULSE"
+        _ => "CHILLWAVE // BOSS RED ALERT"
+    }
+}
+
+pub fn catalog_item_subtitle(tab: i32, idx: i32) -> str {
+    if tab == 0 {
+        return match idx {
+            0 => "STARFIGHTER // BASE AIRFRAME (MESH 0)"
+            1 => "WEAPONS TIER 1 // MESH 26"
+            2 => "WEAPONS TIER 2 // MESHES 26 + 27"
+            3 => "WEAPONS TIER 4 // OVERCLOCKED PLASMA"
+            4 => "SHIELD TIER 1 // MESH 28"
+            5 => "SHIELD TIER 4 // MESHES 28 + 29 + CROWN"
+            6 => "HULL TIER 1 // MESH 30"
+            7 => "HULL TIER 4 // MESHES 30 + 31 + WINGLETS"
+            8 => "NOVA BAY TIER 4 // MESH 32 + WARHEADS"
+            9 => "NOVA BLAST TIER 4 // MESH 33 + RINGS"
+            10 => "THRUSTERS TIER 1 // MESH 34 (3 NOZZLES)"
+            11 => "THRUSTERS TIER 4 // MESHES 34 + 35 (5 NOZZLES)"
+            12 => "FULLY UPGRADED // ALL 10 3D MODULES"
+            13 => "FIELD PICKUP // MESH 12"
+            _ => "FIELD PICKUPS // MESHES 24 + 25"
+        }
+    }
+    if tab == 1 {
+        return match idx {
+            0 => "LIGHT FIGHTER // MESH 1"
+            1 => "FLANKER // MESH 2"
+            2 => "INTERCEPTOR // MESH 3"
+            3 => "CRESCENT FLANKER // MESH 36"
+            4 => "BLADE FIGHTER // MESH 13"
+            5 => "GUN PLATFORM // MESH 4"
+            6 => "HEAVY WARSHIP // MESH 14"
+            7 => "MISSILE CORVETTE // MESH 37"
+            8 => "SHIELD BLOCKADE // MESH 22"
+            9 => "HEAVY GUNSHIP // MESH 23"
+            10 => "PLANETARY DEFENSE // MESH 15"
+            11 => "ROCK GUN STATION // MESH 38"
+            12 => "ROCK MISSILE STATION // MESH 39"
+            13 => "DESTRUCTIBLE WARHEAD // MESH 40"
+            14 => "HAZARD + ORE // MESHES 5 + 19"
+            15 => "ACT I BOSS // MESH 9 (MACHINES)"
+            16 => "ACT II BOSS // MESH 10 (SPACE ALIENS)"
+            17 => "CITADEL BOSS // MESH 11"
+            18 => "ACT I FINALE L25 // MESH 16"
+            19 => "ACT III BOSS // MESH 20 (THE TAU)"
+            20 => "ACT IV FINALE L100 // MESH 21 (SPACE SI)"
+            21 => "DESTRUCTIBLE HARDPOINT // MESH 17"
+            _ => "DESTRUCTIBLE POD // MESH 18"
+        }
+    }
+    if tab == 2 {
+        return "PROCEDURAL SFX // CUE ${idx + 1}/24 (ZERO-ALLOC)"
+    }
+    if idx <= 5 { "OST 0 // 125 BPM CLASSIC AMIGA 500 GROOVE" } else { "OST 1 // 125 BPM MELLOW ANALOG SYNTHWAVE" }
+}
+
+pub fn catalog_item_spec1(tab: i32, idx: i32) -> str {
+    if tab == 0 {
+        return match idx {
+            0 => "START NORMAL: 1 HULL | 1 SHIELD | 1 GUN | 1 NOVA"
+            1 => "GUN CAP 2 | RELOAD 8 | COST 75 CR"
+            2 => "GUN CAP 3 | RELOAD 7 | COST 160 CR"
+            3 => "GUN CAP 4 | 5-WAY BARRAGE | RELOAD 4"
+            4 => "MAX SHIELD 2 | FULL REFILL | COST 75 CR"
+            5 => "MAX SHIELD 4 | +1 SHIELD EVERY CLEAR"
+            6 => "MAX HULL 2 | +1 REPAIR | COST 75 CR"
+            7 => "MAX HULL 5 | RESPAWN SHIELD + BOSS REPAIR"
+            8 => "MAX BOMBS 5 | COOLDOWN 8S -> 4S"
+            9 => "RADIUS 16C -> FULL-SCREEN | DMG 12 -> 28"
+            10 => "SPEED +12% | OVERDRIVE CHARGE +15%"
+            11 => "SPEED +48% | OVERDRIVE CHARGE +60%"
+            12 => "5 HULL | 4 SHIELD | 5-WAY GUN | FULL NOVA"
+            13 => "RAISES GUN RANK UP TO EARNED CAP (+60 CR FULL)"
+            _ => "RESTORES +1 SHIELD OR +1 NOVA BOMB (+60 CR FULL)"
+        }
+    }
+    if tab == 1 {
+        return match idx {
+            0 => "SIZE 5X2 | 10 PTS | 10 CR | BASE HP 1+"
+            1 => "SIZE 5X2 | 25 PTS | 18 CR | BASE HP 1+"
+            2 => "SIZE 3X2 | 40 PTS | 22 CR | BASE HP 1"
+            3 => "SIZE 6X3 | 55 PTS | 26 CR | BASE HP 2+"
+            4 => "SIZE 6X3 | 45 PTS | 28 CR | BASE HP 2+"
+            5 => "SIZE 7X3 | 60 PTS | 30 CR | BASE HP 3+"
+            6 => "SIZE 9X4 | 120 PTS | 52 CR | BASE HP 7+"
+            7 => "SIZE 8X4 | 135 PTS | 58 CR | BASE HP 6+"
+            8 => "SIZE 11X4 | 160 PTS | 70 CR | ARMORED SHIELD"
+            9 => "SIZE 9X5 | 180 PTS | 78 CR | BASE HP 9+"
+            10 => "SIZE 6X3 | 75 PTS | 34 CR | BASE HP 4+"
+            11 => "SIZE 8X4 | 95 PTS | 44 CR | BASE HP 6+"
+            12 => "SIZE 8X4 | 115 PTS | 50 CR | BASE HP 7+"
+            13 => "SIZE 3X2 | 15 PTS | 8 CR | HP 1 (SHOOTABLE)"
+            14 => "SIZE 7X4 | 30/105 PTS | 20/55 CR | SPLITS"
+            15 => "SIZE 25X7 | 1000 PTS | 260 CR | 3 PHASES"
+            16 => "SIZE 25X7 | 1000 PTS | 260 CR | 3 PHASES"
+            17 => "SIZE 25X7 | 1000 PTS | 260 CR | 3 PHASES"
+            18 => "SIZE 25X7 | ACT I FINALE | 260 CR | 3 PHASES"
+            19 => "SIZE 25X7 | ACT III BOSS | 260 CR | 3 PHASES"
+            20 => "SIZE 25X7 | LEVEL 100 FINALE | 50,000 BONUS"
+            21 => "SIZE 4X3 | 250 PTS | DESTRUCTIBLE FLANK GUN"
+            _ => "SIZE 4X3 | 250 PTS | STRIPS ARMOR / SHOCKS HULL"
+        }
+    }
+    if tab == 2 {
+        return match idx {
+            0 => "SYNTH: STEREO ALT-PAN PLASMA CHIRP"
+            1 => "SYNTH: TIGHT LOW-MID METALLIC THUD"
+            2 => "SYNTH: FAST NOISE CRACK + SUB DROP"
+            3 => "SYNTH: LAYERED SUB + BANDPASS BURN"
+            4 => "SYNTH: DEEP SUB WAVE + STEREO DEBRIS"
+            5 => "SYNTH: RESONANT ARMOR IMPACT PING"
+            6 => "SYNTH: 6-STAGE CASCADING CHAIN DETONATION"
+            7 => "SYNTH: MASSIVE SUB SHOCKWAVE + SWEEP"
+            8 => "SYNTH: FALLING DOUBLE-TONE BARRIER HIT"
+            9 => "SYNTH: HULL BREACH CRUNCH + ALARM DIP"
+            10 => "SYNTH: FULL FIGHTER EXPLOSION + FALL"
+            11 => "SYNTH: HARMONIC RISING WEAPON ARPEGGIO"
+            12 => "SYNTH: CRYSTALLINE AEGIS CHORD SWELL"
+            13 => "SYNTH: WARM ORDNANCE BAY LOCK CHIME"
+            14 => "SYNTH: BRIGHT HEROIC MEDAL FANFARE"
+            15 => "SYNTH: CRISP HOSTILE MUZZLE PULSE"
+            16 => "SYNTH: CLASSIC ARCADE BOSS KLAXON"
+            17 => "SYNTH: TRIUMPHANT LEVEL CLEAR CHORD"
+            18 => "SYNTH: DESCENDING RETRO GAME OVER CADENCE"
+            19 => "SYNTH: TURBINE AFTERBURNER IGNITION"
+            20 => "SYNTH: ASCENDING WINGTIP GRAZE SPARK"
+            21 => "SYNTH: SLIPSTREAM OVERDRIVE BREAK SURGE"
+            22 => "SYNTH: RISING BOSS SPECIAL ENERGY COIL"
+            _ => "SYNTH: TEARING HIGH-ENERGY MEGA BEAM"
+        }
+    }
+    match idx {
+        0 => "INSTRUMENTS: FM RHODES + PAULA LPF CHORDS"
+        1 => "INSTRUMENTS: KARPLUS BASS + FM KEYS + DRUMS"
+        2 => "INSTRUMENTS: FM ORGAN + PICKED BASS + ARPS"
+        3 => "INSTRUMENTS: AURORA PAD + FM MARIMBA + LPF"
+        4 => "INSTRUMENTS: FULL AMIGA TRACKER GROOVE"
+        5 => "INSTRUMENTS: RED-ALERT FM ALARM BRASS STABS"
+        6 => "INSTRUMENTS: CS-80 ANALOG PAD + MID LEAD"
+        7 => "INSTRUMENTS: JUNO POLY + REESE BASS + ARPS"
+        8 => "INSTRUMENTS: PEAK SYNTHWAVE ARPS + DRUMS"
+        _ => "INSTRUMENTS: DISSONANT ALARM BRASS + REESE"
+    }
+}
+
+pub fn catalog_item_spec2(tab: i32, idx: i32) -> str {
+    if tab == 0 {
+        return match idx {
+            0 => "LEAN STARTER FIGHTER - GROW THROUGH THE HANGAR"
+            1 => "BOLTS TWIN MID-WING RAIL-CANNONS ONTO AIRFRAME"
+            2 => "ADDS WINGTIP QUAD BLASTERS + TWIN NOSE LANCE"
+            3 => "ENERGIZED EMERALD COILS + 5-WAY NOSE SUPERCHARGER"
+            4 => "BOLTS SWEPT CYAN DORSAL AEGIS EMITTER FINS"
+            5 => "FULL LEADING-EDGE RAILS + DORSAL AEGIS CROWN"
+            6 => "BOLTS FORWARD STEALTH CANARDS + SHOULDER ARMOR"
+            7 => "ADDS TALL ACE V-TAILS + CANTED WINGTIP WINGLETS"
+            8 => "UNDERSLUNG GOLDEN PODS + QUAD WARHEAD BEACONS"
+            9 => "DORSAL FUSION CONTAINMENT CORE + SOLAR RINGS"
+            10 => "FLARED AFTERBURNER SHROUDS + DORSAL VERNIER"
+            11 => "OUTBOARD MACH NACELLES + 5-NOZZLE PLASMA DRIVE"
+            12 => "MAXIMUM VALKYRIE-IX CONFIGURATION IN FULL GLORY"
+            13 => "DROPPED BY SUPPLY CARRIERS AND CRYSTAL ROCKS"
+            _ => "GLOWING 3D SILHOUETTES CLEAR OF NEARBY BULLETS"
+        }
+    }
+    if tab == 1 {
+        return match idx {
+            0 => "FLIES IN PATROLS, V-FLIGHTS, WALLS + SQUADRONS"
+            1 => "WEAVES ACROSS LANES; FIRES AIMED SHOTS FROM LV2"
+            2 => "TELEGRAPHED WITH '!' BEFORE DIVING AT YOUR LANE"
+            3 => "BANKS ACROSS ARENA FIRING TWIN ANGLED PLASMA"
+            4 => "SWOOPS WIDE WITH SPREAD WING-BLADE VOLLEYS"
+            5 => "HOLDS POSITION AND LEADS SHOTS AHEAD OF FLIGHT"
+            6 => "ADAPTS SALVOS TO EACH OF THE 4 CAMPAIGN FACTIONS"
+            7 => "FIRES FLANK ORBS + DESTRUCTIBLE HOMING MISSILES"
+            8 => "FRONTAL BARRIER REPELS FLIGHT - FLANK OR SHATTER"
+            9 => "TWIN WING TURRETS + INDESTRUCTIBLE ROCKETS"
+            10 => "ANCHORED ALONG CANYON SURFACE; TELEGRAPHS SHOTS"
+            11 => "DRIFTING ROCK FORT WITH EMBEDDED TWIN BLASTERS"
+            12 => "DRIFTING ROCK SILO LAUNCHING TWIN HOMING MISSILES"
+            13 => "TRACKS YOUR FIGHTER - SHOOT DOWN FOR +8 CR"
+            14 => "SHATTERS INTO PEBBLES; CRYSTAL ORE DROPS LOOT"
+            15 => "CURTAIN SAFE LANES, ESCORTS + DESTRUCTIBLE GUNS"
+            16 => "SPORE SPIRALS, SWARM WAVES + ORGANIC HIVE PODS"
+            17 => "HEAVY MULTI-PHASE ARTILLERY + BEAM TELEGRAPHS"
+            18 => "ROCKET MELTDOWN SPECIAL + HEAVY ARMOR PLATING"
+            19 => "LOCKED RAILGUN COLUMNS + PULSE AEGIS DEFENSES"
+            20 => "SINGULARITY CORE + BULLET-TIME FINALE PATTERNS"
+            21 => "DESTROYING VAPORIZES NEARBY HOSTILE PROJECTILES"
+            _ => "SHIELD POD STRIPS ARMOR; PLASMA POD SHOCKS HULL"
+        }
+    }
+    if tab == 2 {
+        return "PRESS SPACE / CLICK PLAY TO AUDITION THIS CUE LIVE"
+    }
+    if idx == 5 || idx == 9 {
+        "URGENT MINOR-2ND / TRITONE BOSS KLAXON ATMOSPHERE"
+    } else if idx <= 5 {
+        "RELAXED YET COOL AMIGA 500 SOUNDTRACK - ZERO SHRILL"
+    } else {
+        "REWORKED WARM ANALOG SYNTHWAVE - CLEAN MID REGISTER"
+    }
+}
+
+pub fn catalog_item_action(tab: i32, idx: i32, default_ost: i32) -> str {
+    if tab == 0 {
+        return "SPACE / CLICK: TEST THRUSTERS + FIRE"
+    }
+    if tab == 1 {
+        return "SPACE / CLICK: PREVIEW ENEMY AUDIO"
+    }
+    if tab == 2 {
+        return "SPACE / CLICK: PLAY SOUND CUE"
+    }
+    let track_ost: i32 = if idx <= 5 { 0 } else { 1 }
+    if track_ost == default_ost {
+        "ACTIVE DEFAULT OST  //  [O] SWITCH DEFAULT"
+    } else {
+        "SPACE / CLICK: SET AS DEFAULT OST"
+    }
+}

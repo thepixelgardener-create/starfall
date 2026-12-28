@@ -362,6 +362,24 @@ void main() {
     vec2 warped_uv=uv+bend;
     vec2 p=(warped_uv-.5)*vec2(aspect,1.);
 
+    // Hangar Orbital Dry-Dock backdrop: calm deep-space blueprint bay with clean contrast for the 3D ship.
+    if(scene.w>1.5){
+        vec3 c=sky(p,vec3(.06,.16,.44),vec3(.04,.36,.74),t*.28,0.)*.50+starfield5(p,t*.25)*.45;
+        vec4 truss=orbital_truss(p,1.8,1.2,0.,.012,t,vec3(.03,.08,.16),vec3(.14,.62,.96),0.);
+        if(truss.a>.001) c=mix(c,truss.rgb,truss.a*.48);
+        vec2 g=abs(fract(p*vec2(7.0,7.0))-.5);
+        float grid_major=smoothstep(.476,.498,max(g.x,g.y));
+        float grid_minor=smoothstep(.482,.498,max(abs(fract(p.x*28.)-.5),abs(fract(p.y*28.)-.5)));
+        c+=vec3(.03,.20,.38)*(grid_major*.15+grid_minor*.035);
+        vec2 spot_c=aspect<1.15 ? vec2(0.,-.30) : vec2(-aspect*.268,-.04);
+        float sd=length((p-spot_c)*vec2(1.12,1.0));
+        c+=vec3(.04,.22,.42)*exp(-sd*sd*5.0);
+        c=grade_faction(c);
+        c*=1.-.36*dot(uv-.5,uv-.5);
+        color=vec4(c,1.);
+        return;
+    }
+
     // Sector 4 (index 3): Low-orbit planetary surface level.
     if(!title && sector==3){
         vec3 c=planet_surface(p,t,flight.x,beat);

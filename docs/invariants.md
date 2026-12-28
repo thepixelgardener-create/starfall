@@ -23,19 +23,17 @@ Edit each rule in its single owner; never duplicate.
 ## Core invariants
 
 - **Extend the owner; keep one canonical path.** Keep rules in `src/game/`,
-  rendering in `src/render/` or `gpu/`, terminal presentation in `src/terminal/`
-  and audio in `src/audio/`. Never mirror collision math, boss geometry, input
-  resolution or packet codecs across layers. Delete superseded wrappers in the
-  same edit.
-- **Deterministic 60 Hz integer simulation.** Gameplay steps at 120 integer
-  units per cell; use `cell_of` for negative coordinates. Gameplay draws use
-  `World.roll` (`rng`); cosmetic particles and stars use `fx` so visual changes
-  never alter gameplay or replays.
-- **Record inputs before applying them.** New gameplay actions must record in
-  `Recorder`, round-trip in `Replay` (`replay.blood`) and apply in
-  `Playback.advance`. Bump `VERSION` and fixtures when rules alter playback.
-  Keep `Profile` backward-readable, clamped by `bounded()` and saved atomically
-  via `std.sys.Fs.write_atomic`.
+  rendering in `src/render/` or `gpu/`, terminal views in `src/terminal/` and
+  audio in `src/audio/`. Never mirror collision math, boss geometry, input
+  resolution or packet codecs across layers; delete superseded wrappers.
+- **Deterministic 60 Hz integer simulation.** Steps use 120 integer units/cell
+  (`cell_of` for negative coords). Gameplay draws use `World.roll` (`rng`);
+  cosmetic particles and stars use `fx` so visuals never alter replays.
+- **Record inputs before applying them.** Record gameplay actions in `Recorder`,
+  round-trip in `Replay` (`replay.blood`) and apply in `Playback.advance`. Bump
+  `VERSION` and fixtures when rules change. Keep `Profile` backward-readable,
+  clamped by `bounded()`, merged under a sibling `.lock` (`with_lock`) and
+  saved via `write_atomic` without overwriting unreadable files.
 - **Borrow-safe simulation loops (Blood 0.0.19).**
   - Never shrink a `Vec` (e.g. `charge_overdrive` -> `foe_shots.retain`) inside
     an indexed loop over that `Vec`; accumulate state and shrink after.
@@ -54,12 +52,15 @@ Edit each rule in its single owner; never duplicate.
   - Reserve `armors_broken` for bosses (non-boss shields such as `Bulwark` use
     `shatter_bulwark`). Keep notices `<= 23` chars, `.Squadron` `>= 300` steps,
     boss parts `hp > 18`, and faction pools covering `.Dive`, `.Belt`, `.Wall`.
-  - Keep boss curtains fair: delay vertical swooping past `boss_alarm == 0`,
-    return the boss to `y = 0` for full-width curtain telegraphs/fires, hold
-    `design == 0` fans one charge window before curtains, and keep
+  - Keep boss curtains fair: delay vertical swoops past `boss_alarm == 0`,
+    return to `y = 0` for curtain telegraphs/fires, hold `design == 0` fans one
+    charge before curtains, keep escort fire out of active safe lanes, and keep
     `boss_phase == 0` on base cadence.
-  - Keep terminal and window cues aligned without overlapping HUD rows; respect
-    `reduced_motion` across shake, warp, flashes and parallax.
+  - Keep bullets and arenas honest: swept core hits (`shot_hits_core`), muzzle
+    birth-tick safety, immediate spent-shot retirement, immediate post-damage
+    victory settlement, and frozen logical run dimensions.
+  - Align terminal/window cues clear of HUD rows and live hazards, keep HUD text
+    7-bit ASCII, match bay hits to drawn card rects, and honor `reduced_motion`.
 - **GPU, C ABI and shader lockstep.**
   - Update Blood `@repr(C)` structs (`video.blood`), C layouts and
     `static_assert`s (`gpu/engine.h`), `sf_test_abi` (`gpu/window.c`,
@@ -74,14 +75,12 @@ Edit each rule in its single owner; never duplicate.
     passing `@budget(max_heap_allocs: 0)`, 256/800-frame invariance,
     `audio.analyze_qa` and `audio.analyze_critic`.
 - **Toolchain, lint and doc discipline.**
-  - Pin Blood **0.0.19** in `package.blood`; never run concurrent `./blood`
-    commands against one `.blood/` store; copy (never symlink) `.blood/pkgs`
-    into worktrees; leave `package.lock` unchanged and build artifacts untracked.
-  - Use explicit `catch { E => ... }` types, `pub`/`priv`, `.len()`, and no
-    needless `.clone()` on borrows.
-  - Query live symbols via `./blood map` / `./blood show` rather than copying
-    counts or `file:line` refs into Markdown (`AGENTS.md` and
-    `docs/invariants.md` `<= 8 KiB`, `docs/README.md` `<= 2 KiB`).
+  - Pin Blood **0.0.19**; never run concurrent `./blood` commands against one
+    `.blood/` store; copy (never symlink) `.blood/pkgs` into worktrees; keep
+    `package.lock` unchanged and build artifacts untracked.
+  - Use explicit `catch { E => ... }`, `pub`/`priv`, `.len()`, no needless
+    `.clone()`. Query symbols via `./blood map`/`show` (no counts or `file:line`
+    in Markdown; `AGENTS.md`/`invariants.md` `<= 8 KiB`, `README.md` `<= 2 KiB`).
 
 ## Canonical owners
 
@@ -96,11 +95,11 @@ Check before adding a helper; query signatures via `./blood map --sig` /
 | Campaign, waves, boss specials | `src/game/levels.blood` | `level_script`, `World.lay_out`, `boss_fire`, `step_special`, `unleash` |
 | Sprites, hitboxes, boss bitmasks | `src/game/sprites.blood` | `FoeKind.size`, `FoeKind.solid_at`, `BOSS_MASKS`, `ship_solid` |
 | Replays and autopilot | `src/game/replay.blood` | `Recorder`, `Replay.encode`, `Replay.decode`, `Playback.advance` |
-| Persistent profile and medals | `src/game/profile.blood` | `Profile.bounded`, `Profile.encode`, `Profile.decode`, `save_profile` |
+| Persistent profile and medals | `src/game/profile.blood` | `Profile.encode`, `Profile.decode`, `read_profile`, `Game.load`, `Game.save` |
 | Flight springs and 3D stance | `src/render/stance.blood` | `Flying.step`, `Flying.stance`, `Stance.at` |
 | 3D meshes and primitives | `src/render/models.blood`, `shapes.blood` | `Models.build`, `Model.hull`, `Model.spun` |
 | Window loop, frame pack, GPU FFI | `src/render/video.blood` | `fly`, `Game.native`, `Flight.render`, `geometry`, `Video` |
-| C ABI, SDL window, GL, HUD | `gpu/{engine.h,window.c,video.c,hud.c}` | `sf_open`, `sf_poll`, `sf_frame`, `sf_test_abi`, `sf_test_steer` |
+| C ABI, SDL window, GL, HUD | `gpu/{engine.h,window.c,video.c,hud.c}` | `sf_open`, `sf_poll`, `sf_frame`, `sf_hangar_slot`, `sf_test_abi`, `sf_test_steer` |
 | Embedded GLSL shaders | `gpu/shaders/` | `sky.frag`, `mesh.frag`, `blur.comp`, `cells.comp`, `finish.frag` |
 | Terminal stage & rendered ASCII | `src/terminal/{view,scene,canvas,glyphs,sky}.blood` | `Stage.draw`, `Stage.blit`, `Glyphs.ensure_built` |
 | Cues, wire codec, mixer process | `src/audio/{sound,sound_player}.blood`, `gpu/audio.c` | `CUES`, `Player.open`, `Player.pump`, `encode_tick`, `sf_audio_*` |

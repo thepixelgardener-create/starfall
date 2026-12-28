@@ -22,6 +22,10 @@ typedef struct {
     int part0, part1, part2, part3;
     // 4-faction campaign & Graze -> Overdrive telemetry.
     int faction, sky_theme, overdrive, overdrive_left, grazes, start_faction;
+    // Earned ship capacities, credits, tactical bomb state, 6-system bay ranks, and post-pickup delta flash.
+    int max_lives, max_shield, max_gun, max_bombs, credits, bomb_cd, bomb_radius;
+    int upgrades2, upg_afford, change_stat, change_left, sector_event;
+    int soundtrack, ost_notice;
     float time, progress, warp, flash, shake, pan, damage;
     // `time` stands still with the world; `clock` never does. `panel` is how far a menu has
     // opened, and `chain_left` what is left of the time to add to a chain, both from 0 to 1.
@@ -40,13 +44,13 @@ typedef struct {
 typedef struct {
     int key, down, x, y;
 } Input;
-static_assert(sizeof(FrameData) == 220 && sizeof(Instance) == 48 && sizeof(Particle) == 48 &&
+static_assert(sizeof(FrameData) == 276 && sizeof(Instance) == 48 && sizeof(Particle) == 48 &&
                   sizeof(Input) == 16 && sizeof(Marker) == 16,
               "Blood video ABI mismatch");
 typedef struct {
     int w, h;                          // physical drawable size
     float left, top, wide, tall, unit; // playable rectangle and pixels per world unit
-    int style, density, info, phase;
+    int style, density, info, phase, title_hover, cat_hover;
     Uint64 view_until; // tells of a change to the view until then
     float fps, gpu_ms;
 } Display;
@@ -55,7 +59,8 @@ extern bool diagnostic;
 bool renderer_open(void);
 void renderer_close(void);
 void draw_hud(int ring_slot, const FrameData *s, const char *sector, const char *wave, const char *notice,
-              const char *news, const Instance *objects, size_t count, const Marker *marks, size_t total);
+              const char *news, const char *change, const Instance *objects, size_t count, const Marker *marks,
+              size_t total);
 // Score, sector and gauges get a second line in narrow windows.
 static inline bool compact_hud(void) { return screen.w < 840 && screen.h * 3 > screen.w; }
 static inline float header_height(void) {
@@ -75,3 +80,6 @@ void pad_stop_rumble(void);
 void sf_set_display(int style, int density);
 void sf_get_display(int *style, int *density);
 int sf_play_width(void);
+int sf_hangar_slot(int w, int h, float px, float py);
+int sf_title_slot(int w, int h, float px, float py);
+int sf_catalog_slot(int w, int h, float px, float py);

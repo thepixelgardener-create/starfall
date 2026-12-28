@@ -1,7 +1,11 @@
 /// The sectors, their waves and the bosses' phases.
 namespace starfall
 
-priv const PATTERNS: [Pattern; 17] = [Pattern.Lull, .Patrol, .Vee, .Wall, .Weave, .Shower, .Swarm, .Dive, .Battery, .Supply, .Pincer, .Squadron, .Belt, .Canyon, .Armada, .Blockade, .Gunships]
+priv const PATTERNS: [Pattern; 25] = [
+    Pattern.Lull, .Patrol, .Vee, .Wall, .Weave, .Shower, .Swarm, .Dive, .Battery, .Supply, .Pincer, .Squadron,
+    .Belt, .Canyon, .Armada, .Blockade, .Gunships, .Crossfire, .Gauntlet, .Ambush, .Vortex, .Convoy,
+    .Outposts, .MissileRun, .ViperWing,
+]
 
 /// A world with no warp, no safety and no shield, at the start of its first wave.
 priv fn calm(width: i64, height: i64, seed: u64) -> World {
@@ -138,14 +142,15 @@ test "the HUD names the wave, the warp, regular level clear, and boss phase" {
         assert !name.is_empty()
         if !seen.contains(name) { seen.push(name) }
     }
-    assert seen.contains("V FLIGHT") && seen.contains("SCOUT WALL") && seen.contains("SUPPLY RUN") && seen.contains("LULL")
-    // Non-boss level 1 clears cleanly into level 2 without opening the hangar.
+    assert seen.contains("V FLIGHT") && seen.contains("FLANK RAID") && seen.contains("SCOUT WALL") && seen.contains("LULL")
+    // Non-boss level 1 opens the Ship Upgrade Bay right away so the rookie ship can bolt on its first upgrade!
     w.foes.clear()
     w.queue.clear()
     while w.sector == 1 && w.victory == 0 { w.advance(Steer {}) }
     assert w.victory > 0 && !w.boss_called
     while w.victory > 0 { w.advance(Steer {}) }
-    assert w.sector == 2 && !w.upgrade_pending
+    assert w.sector == 2 && w.upgrade_pending
+    w.leave_hangar()
 
     // Boss level 5 calls Iron Warden.
     w.sector = 5
@@ -176,7 +181,7 @@ test "a new wave is announced, unless a fresher message is showing" {
 
 test "darts and rocks are marked before they come" {
     let w = calm(96, 30, 4)
-    w.sector = 26
+    w.sector = 3
     w.lay_out()
     w.safe = 99999
     let dive = index_of(w, .Dive)
@@ -248,14 +253,18 @@ test "a cleared swarm leaves the pickup the ship needs" {
 
 test "a supply carrier always drops what the ship lacks" {
     let w = calm(96, 30, 8)
+    w.upg_fire = 1
+    w.upg_bombs = 1
+    w.upg_blast = MAX_UPGRADE
     let carrier = Foe { kind: .Gunner, x: 30 * CELL, y: 5 * CELL, dx: 0, dy: 0, home: 30 * CELL, hp: 1, full: 1, loot: true }
     w.foes.push(carrier)
     assert w.bomb()
     assert w.drops.len() == 1 && w.drops[0].kind == .Gun
-    w.gun = MAX_GUN
-    w.shield = MAX_SHIELD
+    w.gun = w.max_gun()
+    w.shield = w.max_shield()
     w.foes.push(carrier)
     w.bombs = 1
+    w.bomb_cd = 0
     assert w.bomb()
     assert w.drops.len() == 2 && w.drops[1].kind == .Bomb
 }
@@ -422,14 +431,15 @@ test "a bomb killing the boss and its escorts pays once and leaves the sky clear
     w.sector = 5
     w.lay_out()
     w.boss_called = true
+    w.upg_blast = MAX_UPGRADE
     w.foes.push(boss(10, 0))
     w.spawn(.Gunner, 16, 5)
     w.foes[1].loot = true
     w.spawn(.Rock, 27, 8)
     assert w.bomb()
-    // No pebbles from the rock either: they would only be in the way.
+    // No pebbles from the rock either: they would only be in the way. Flawless settles immediately.
     assert w.foes.is_empty() && w.victory == VICTORY_STEPS && w.drops.len() >= 1
-    assert w.score == 1000 + 60 + 30
+    assert w.score == 1000 + 500 + 60 + 30 && w.clean_sectors == 1
     w.drops.clear()
     for _ in 0..VICTORY_STEPS { w.advance(Steer {}); assert w.foes.is_empty() && w.queue.is_empty() }
     assert w.sector == 6 && w.upgrade_pending && w.score == 1000 + 500 + 60 + 30
@@ -636,6 +646,7 @@ test "each faction boss level comes with its own name, armor and parts, culminat
     w.sector = 100
     w.lay_out()
     w.boss_called = true
+    w.upg_blast = MAX_UPGRADE
     w.foes.push(boss(5, 5))
     assert w.bomb() && w.campaign_won && w.acts_cleared == 1
     for _ in 0..60 { w.advance(Steer {}) }
@@ -645,11 +656,14 @@ test "each faction boss level comes with its own name, armor and parts, culminat
 test "one bomb cannot destroy a fresh boss hardpoint even on Easy" {
     let w = calm(96, 30, 5)
     w.set_difficulty(0)
+    w.upg_blast = 1
     w.sector = 5
     w.call_boss()
     w.boss_alarm = 0
+    w.foes[0].y = 0
+    let dmg = w.bomb_damage()
     assert w.bomb() && w.live_parts() == 2
-    for p in w.parts { assert p.hp == p.full - 18 && p.hp > 0 }
+    for p in w.parts { assert p.hp == p.full - dmg && p.hp > 0 }
 }
 
 test "the pilot can destroy every hardpoint and clear all four Act finales with extra lives" {
@@ -782,4 +796,245 @@ test "every boss signature allows a simple dodge even after beam lock on both ar
             assert escaped
         }
     }
+}
+
+/// Ordinary directional input steering toward `target_col` without pointer teleportation or bombs.
+priv fn steer_toward_col(w: World, target_col: i64) -> Steer {
+    let cx = cell_of(w.ship_x) + 2
+    if cx < target_col { Steer { x: 1 } } else if cx > target_col { Steer { x: -1 } } else { Steer {} }
+}
+
+test "the marked boss safe lane stays free of escort fire through the trailing row and Bullet Time" {
+    // 1. Exact phase-three Warden reproduction on narrow and wide fields with Gunners alive, zero granted protection.
+    for size in [(MIN_WIDTH, MIN_HEIGHT), (76i64, 46i64), (96, 30)] {
+        let w = calm(size.0, size.1, 1)
+        w.lives = 5
+        w.sector = 5
+        w.lay_out()
+        w.sector_step = 1600
+        w.call_boss()
+        w.boss_alarm = 0
+        w.foes[0].y = 0
+        w.foes[0].age = 490
+        w.foes[0].hp = 54
+        w.boss_phase = 2
+        let saw_curtain = false
+        let saw_escorts = false
+        let hits_inside: u64 = 0
+        let in_lane_ticks: u64 = 0
+        for _ in 0..650 {
+            w.shots.clear()
+            if w.foes.len() > 1 { saw_escorts = true }
+            let active = w.lane_left > 0
+            if active {
+                saw_curtain = true
+                // Every non-curtain shot on screen must stay out of the marked corridor.
+                for s in w.foe_shots {
+                    if !s.curtain && s.guide == 0 {
+                        assert (cell_of(s.x) - w.lane).abs() > 4
+                    }
+                }
+            }
+            let steer = if active { steer_toward_col(w, w.lane) } else { Steer {} }
+            let hits_before = w.hits
+            w.advance(steer)
+            let inside = active && (cell_of(w.ship_x) + 2 - w.lane).abs() <= 4
+            if inside { in_lane_ticks += 1 }
+            if inside && w.hits > hits_before { hits_inside += 1 }
+            // Keep boss alive in phase 3 without granting player safety.
+            if !w.foes.is_empty() && w.foes[0].kind == .Boss { w.foes[0].hp = 54 }
+            if saw_curtain && !active && in_lane_ticks > 20 { break }
+        }
+        assert saw_escorts && saw_curtain && in_lane_ticks > 20 && hits_inside == 0
+    }
+
+    // 2. Act IV (Level 100 Architect) phase-3 curtain with escorts alive and Space SI Bullet Time active.
+    let bt = calm(76, 46, 3)
+    bt.lives = 5
+    bt.sector = 100
+    bt.lay_out()
+    bt.sector_step = 1600
+    bt.call_boss()
+    bt.boss_alarm = 0
+    bt.foes[0].y = 0
+    bt.foes[0].hp = 50
+    bt.boss_phase = 2
+    bt.overdrive_left = OVERDRIVE_STEPS
+    let saw_bt_curtain = false
+    let bt_hits_inside: u64 = 0
+    let bt_lane_ticks: u64 = 0
+    for _ in 0..700 {
+        bt.shots.clear()
+        bt.overdrive_left = OVERDRIVE_STEPS
+        let active = bt.lane_left > 0
+        if active {
+            saw_bt_curtain = true
+            for s in bt.foe_shots {
+                if !s.curtain && s.guide == 0 {
+                    assert (cell_of(s.x) - bt.lane).abs() > 4
+                }
+            }
+        }
+        let steer = if active { steer_toward_col(bt, bt.lane) } else { Steer {} }
+        let hits_before = bt.hits
+        bt.advance(steer)
+        let inside = active && (cell_of(bt.ship_x) + 2 - bt.lane).abs() <= 4
+        if inside { bt_lane_ticks += 1 }
+        if inside && bt.hits > hits_before { bt_hits_inside += 1 }
+        if !bt.foes.is_empty() && bt.foes[0].kind == .Boss { bt.foes[0].hp = 50 }
+        if saw_bt_curtain && !active && bt_lane_ticks > 20 { break }
+    }
+    assert saw_bt_curtain && bt_lane_ticks > 20 && bt_hits_inside == 0
+
+    // 3. A pilot staying OUTSIDE the gap during the curtain can still be hit.
+    let out = calm(76, 46, 1)
+    out.lives = 5
+    out.sector = 5
+    out.lay_out()
+    out.sector_step = 1600
+    out.call_boss()
+    out.boss_alarm = 0
+    out.foes[0].y = 0
+    out.foes[0].age = 490
+    out.foes[0].hp = 54
+    out.boss_phase = 2
+    let hit_outside = false
+    for _ in 0..600 {
+        out.shots.clear()
+        let active = out.lane_left > 0
+        let away = if active { if out.lane > 38 { 6i64 } else { 68i64 } } else { 38i64 }
+        let hits_before = out.hits
+        out.advance(steer_toward_col(out, away))
+        if active && (cell_of(out.ship_x) + 2 - out.lane).abs() > 4 && out.hits > hits_before {
+            hit_outside = true
+            break
+        }
+        if !out.foes.is_empty() && out.foes[0].kind == .Boss { out.foes[0].hp = 54 }
+    }
+    assert hit_outside
+}
+
+test "HUD shows LAST ENEMIES while survivors remain past the schedule, and CLEAR guarantees no further hits" {
+    // Direct reproduction of the level 3 late-damage case + synthetic survivor verification.
+    let w = World.new(76, 46, 1)
+    let saw_last_enemies = false
+    let cleared = false
+    let hits_at_clear: u64 = 0
+    let reached_l3 = false
+    for _ in 0..12_000 {
+        if w.is_over() { break }
+        if w.upgrade_pending {
+            for slot in [2u64, 0, 1] { let _ = w.buy_upgrade(slot) }
+            w.leave_hangar()
+        }
+        if w.sector == 3 { reached_l3 = true }
+        let steer = if w.sector == 3 && w.sector_step >= 700 { Steer { x: -1 } } else { autopilot(w) }
+        w.advance(steer)
+        w.sounds.clear()
+        if w.sector == 3 {
+            let label = wave_name(w)
+            if w.sector_step >= level_steps(3) && (!w.foes.is_empty() || !w.queue.is_empty()) {
+                assert label == "LAST ENEMIES"
+                saw_last_enemies = true
+            }
+            if label == "CLEAR" {
+                if !cleared { cleared = true; hits_at_clear = w.hits }
+                assert w.victory > 0 && w.hits == hits_at_clear
+            }
+        }
+        if w.sector > 3 { break }
+    }
+    assert reached_l3 && saw_last_enemies
+    // Also guarantee both transitions deterministically on a focused level-3 survivor fixture.
+    let f = calm(76, 46, 1)
+    f.sector = 3
+    f.lay_out()
+    f.sector_step = level_steps(3) + 5
+    f.foes.push(Foe { kind: .Scout, x: 20 * CELL, y: 10 * CELL, dx: 0, dy: 0, home: 20 * CELL, hp: 5, full: 5 })
+    assert wave_name(f) == "LAST ENEMIES"
+    f.foes.clear()
+    assert wave_name(f) == "LAST ENEMIES"
+    f.advance(Steer {})
+    assert f.victory > 0 && wave_name(f) == "CLEAR"
+    let before = f.hits
+    f.foe_shots.push(Shot { x: f.ship_x + 2 * CELL, y: f.ship_y, dx: 0, dy: 0 })
+    f.advance(Steer {})
+    assert f.hits == before && wave_name(f) == "CLEAR"
+}
+
+test "new variety patterns, sector combat twists, and non-repeating Act schedules all run cleanly" {
+    // 1. Every new wave pattern (including Rock Stations, Missile Salvo & Viper Wing) spawns live foes cleanly.
+    for p in [Pattern.Crossfire, .Gauntlet, .Ambush, .Vortex, .Convoy, .Outposts, .MissileRun, .ViperWing] {
+        let w = calm(76, 46, 7)
+        w.plan = [Wave { pattern: p, steps: 300, flip: false }, Wave { pattern: .Lull, steps: 120, flip: false }]
+        w.tallies = [Tally {}, Tally {}]
+        let saw_foe = false
+        let saw_station = false
+        let saw_bomber = false
+        let saw_viper = false
+        for _ in 0..260 {
+            w.safe = 10
+            w.advance(Steer {})
+            if !w.foes.is_empty() { saw_foe = true }
+            for f in w.foes {
+                if f.kind == .Outpost || f.kind == .Silo { saw_station = true }
+                if f.kind == .Bomber { saw_bomber = true }
+                if f.kind == .Viper { saw_viper = true }
+            }
+        }
+        assert saw_foe
+        if p == .Outposts { assert saw_station }
+        if p == .MissileRun { assert saw_bomber }
+        if p == .ViperWing { assert saw_viper }
+    }
+
+    // 2. Within every 25-level Act, no two regular levels repeat an identical wave sequence.
+    for act in 0..4u64 {
+        let start = act * 25 + 1
+        let sigs: Vec<str> = []
+        for lv in start..start + 25 {
+            if is_boss_level(lv) { continue }
+            let plan = level_script(lv)
+            let sig = ""
+            for wv in plan { sig.push("${wv.pattern.name()}:${wv.steps}:${if wv.flip { "1" } else { "0" }}|") }
+            assert !sigs.contains(sig)
+            sigs.push(sig)
+        }
+    }
+
+    // 3. Sector twists (BountyHunt, MeteorStorm, IonSurge) trigger deterministically and Bounty pays +180 CR.
+    let b = calm(76, 46, 3)
+    b.sector = 2
+    b.lay_out()
+    assert b.sector_event == .BountyHunt
+    b.sector_step = 479
+    b.advance(Steer {})
+    assert b.bounty_sent && b.queue.len() >= 1
+    let saw_bounty = false
+    for _ in 0..60 {
+        b.safe = 10
+        b.advance(Steer {})
+        for i in 0..b.foes.len() {
+            if b.foes[i].bounty {
+                saw_bounty = true
+                let cr0 = b.credits
+                b.damage(i, 999)
+                b.clear_dead()
+                assert b.credits >= cr0 + 180 && b.change_text == "BOUNTY CLAIMED +180 CR"
+                break
+            }
+        }
+        if saw_bounty { break }
+    }
+    assert saw_bounty
+
+    // IonSurge boosts graze overdrive charge and shot speed cleanly.
+    let ion = calm(76, 46, 5)
+    ion.sector = 4
+    ion.lay_out()
+    assert ion.sector_event == .IonSurge
+    let base = calm(76, 46, 5)
+    base.sector = 1
+    base.lay_out()
+    assert ion.foe_shot_speed() > base.foe_shot_speed()
 }

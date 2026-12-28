@@ -34,7 +34,7 @@ static const char quad[] = "#version 450 core\n"
 
 enum { SKY, MESH, FX, CELLS, BLUR, FINISH, PROGRAMS };
 enum { IMAGE, GLOW, HALO, GRID, GRAIN, LETTERS, STROKES, WARP, TEXTURES };
-enum { MODELS = 26 };
+enum { MODELS = 41 };
 enum { MAX_INSTANCES = 1024, MAX_PARTICLES = 8192, MAX_LAMPS = 64 };
 enum { WARP_W = 64, WARP_H = 36 };
 
@@ -732,18 +732,19 @@ static void finish(const FrameData *s) {
     glBindTextureUnit(2, tex[LETTERS]);
     glBindTextureUnit(3, tex[HALO]);
     glUniform2f(0, (float)cols, (float)rows);
-    if (s->phase == 0)
+    if (s->phase == 0 || s->phase == 4 || s->phase == 6)
         glUniform4f(1, 0.f, 0.f, 1.f, 1.f);
     else
         glUniform4f(1, screen.left / screen.w, screen.top / screen.h,
                     (screen.left + screen.wide) / screen.w, (screen.top + screen.tall) / screen.h);
     float v_flash = s->reduced_motion ? s->flash * 0.25f : s->flash;
     float v_damage = s->reduced_motion ? s->damage * 0.40f : s->damage;
-    glUniform4f(2, (float)screen.style, v_flash, 1.f - .6f * SDL_clamp(s->panel, 0.f, 1.f), v_damage);
+    float dim = (s->phase == 4 || s->phase == 6) ? 1.f : (1.f - .6f * SDL_clamp(s->panel, 0.f, 1.f));
+    glUniform4f(2, (float)screen.style, v_flash, dim, v_damage);
     float alarm_pulse = (s->phase == 1 && s->boss == 2)
                             ? (s->reduced_motion ? 0.45f : (.5f + .5f * sinf(s->time * 11.5f)))
                             : 0.f;
-    float low_hull = (s->phase == 1 && s->lives == 1)
+    float low_hull = (s->phase == 1 && s->lives == 1 && s->max_lives > 1)
                          ? (s->reduced_motion ? 0.35f : (.5f + .5f * sinf(s->time * 7.5f)))
                          : 0.f;
     glUniform2f(3, alarm_pulse, low_hull);
@@ -778,12 +779,15 @@ static void ring_mark(void) {
 
 int sf_frame(const FrameData *s, const Instance *objects, size_t n, const Particle *fx, size_t count,
              size_t behind, const Marker *marks, size_t total, const uint8_t *name, size_t n1,
-             const uint8_t *wave, size_t n2, const uint8_t *text, size_t n3, const uint8_t *news, size_t n4) {
+             const uint8_t *wave, size_t n2, const uint8_t *text, size_t n3, const uint8_t *news, size_t n4,
+             const uint8_t *change, size_t n5) {
     if (!bake_meshes() || !fit(s) || behind > count)
         return 0;
 
     // A demo takes the same buttons as the title behind it.
     screen.phase = s->demo ? 0 : s->phase;
+    if (screen.phase != 0) screen.title_hover = 0;
+    if (screen.phase != 6) screen.cat_hover = -1;
     // A final-shot victory with no ships left offers the usual retry controls.
     if (s->phase == 5 && s->lives == 0) screen.phase = 3;
     ring_wait();
@@ -825,14 +829,15 @@ int sf_frame(const FrameData *s, const Instance *objects, size_t n, const Partic
     glUseProgram(prog[SKY]);
     glBindTextureUnit(0, tex[GRAIN]);
     glBindTextureUnit(1, tex[WARP]);
-    glUniform4f(0, s->time, screen.w / (float)screen.h, (float)(s->sky_theme % 6), s->phase == 0 ? 1.f : 0.f);
+    glUniform4f(0, s->time, screen.w / (float)screen.h, (float)(s->sky_theme % 6),
+                (s->phase == 4 || s->phase == 6) ? 2.f : (s->phase == 0 ? 1.f : 0.f));
     glUniform1f(1, s->boss ? 1.f : s->progress);
     glUniform3f(2, s->warp, s->reduced_motion ? s->pan * 0.35f : s->pan, s->dust_offset);
     glUniform2f(3, beat, warp_active ? 1.f : 0.f);
     glUniform1f(4, (float)s->faction);
     triangle();
 
-    if (s->phase != 0) {
+    if (s->phase != 0 && s->phase != 4 && s->phase != 6) {
         int sx = (int)floorf(screen.left * sw / screen.w);
         int sy = (int)floorf(screen.top * sh / screen.h);
         int sx1 = (int)ceilf((screen.left + screen.wide) * sw / screen.w);
@@ -848,12 +853,13 @@ int sf_frame(const FrameData *s, const Instance *objects, size_t n, const Partic
 
     finish(s);
 
-    char a[64], b[64], c[64], d[64];
+    char a[64], b[64], c[64], d[64], e[64];
     label(a, name, n1);
     label(b, wave, n2);
     label(c, text, n3);
     label(d, news, n4);
-    draw_hud(ring_slot, s, a, b, c, d, objects, n, marks, total);
+    label(e, change, n5);
+    draw_hud(ring_slot, s, a, b, c, d, e, objects, n, marks, total);
 
     if (gpu_query[ring_slot] && gpu_query_armed[ring_slot])
         glEndQuery(GL_TIME_ELAPSED);

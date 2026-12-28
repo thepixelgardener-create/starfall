@@ -1,6 +1,6 @@
 Package {
     name: "starfall"
-    version: "0.2.0"
+    version: "0.22"
     entry: "starfall.main"
     // SDL3/OpenGL host, terminal services and Linux audio child process.
     ffi: Ffi { symbols: ["socketpair", "setsockopt", "send", "recv", "open", "close", "dup2", "fork", "getpid", "getppid", "prctl", "execlp", "_exit", "kill", "waitpid", "sf_*"]

@@ -91,15 +91,23 @@ test "everything on screen is ASCII, through two sectors and a boss" {
         let r = Rig.new(100, 50)
         let _ = r.press(' ')
         let bosses: u64 = 0
-        for i in 0..9000u64 {
+        let bays: u64 = 0
+        for i in 0..14000u64 {
             r.game.world.lives = 3
             r.game.tick()
+            if r.game.upgrading && r.game.hangar_ready() {
+                r.draw()
+                for c in r.stage.text.chars { assert c >= 32 && c < 127 }
+                bays += 1
+                let _ = r.press('1')
+                let _ = r.press('l')
+            }
             if i % 40 != 0 { continue }
             if r.game.world.boss_called { bosses += 1 }
             r.draw()
             for c in r.stage.text.chars { assert c >= 32 && c < 127 }
         }
-        assert bosses > 0
+        assert bosses > 0 && bays > 0
     }
 }
 
@@ -109,7 +117,7 @@ test "the title, a game, a pause and game over each show" {
         assert r.shows("SPACE to launch") && r.shows("SCORE 000000") && r.shows("####")
         let _ = r.press(' ')
         r.draw()
-        assert r.game.phase == .Playing && r.shows("<=A=>") && r.shows("LV 1/100") && r.shows("SHIPS A A A")
+        assert r.game.phase == .Playing && r.shows("<=A=>") && r.shows("LV 1/100") && r.shows("HP 1/1")
         let _ = r.press('p')
         let step = r.game.world.step
         for _ in 0..5 { r.game.tick() }
@@ -125,7 +133,7 @@ test "the title, a game, a pause and game over each show" {
         assert r.game.phase == .Over && r.shows("GAME OVER")
         for _ in 0..200 { r.game.tick() }
         let _ = r.press(' ')
-        assert r.game.phase == .Playing && r.game.world.lives == 3
+        assert r.game.phase == .Playing && r.game.world.lives == 1
     }
 }
 
@@ -182,16 +190,27 @@ test "q and ctrl-c quit, and escape pauses before it quits" {
 
 test "a small window pauses and asks for more room, and any size draws" {
     provide { std.tasks.PoolTasks } {
-        let r = Rig.new(90, 40)
+        // Launch at the minimum size (58x18 frozen field): any >= 60x22 draws it, smaller pauses.
+        let r = Rig.new(60, 22)
         let _ = r.press(' ')
         for size in [(200i64, 70i64), (60, 22), (61, 25), (40, 10), (80, 24)] {
             r.cols = size.0
             r.rows = size.1
             r.draw()
             assert r.shows("bigger window") == (size.0 < 60)
-            if size.0 >= 60 { assert r.shows("SCORE") && r.shows("+---") && r.shows("BOMBS 2") }
+            if size.0 >= 60 { assert r.shows("SCORE") && r.shows("+---") && r.shows("NOVA 1/1") }
         }
-        assert r.game.phase == .Paused
+        assert r.game.phase == .Paused && r.game.world.width == 58 && r.game.world.height == 18
+
+        // Launching at a larger size freezes it: shrinking below that field pauses without moving anything.
+        let big = Rig.new(90, 40)
+        let _ = big.press(' ')
+        let (w0, h0, sx0, sy0) = (big.game.world.width, big.game.world.height, big.game.world.ship_x, big.game.world.ship_y)
+        big.cols = 80
+        big.rows = 24
+        big.draw()
+        assert big.game.phase == .Paused && big.shows("bigger window")
+        assert big.game.world.width == w0 && big.game.world.height == h0 && big.game.world.ship_x == sx0 && big.game.world.ship_y == sy0
     }
 }
 
@@ -212,6 +231,7 @@ test "the rendered look draws a whole game in ASCII, and lights what it draws" {
         r.game.world.sector = 5
         r.game.world.lay_out()
         r.game.world.sector_step = level_steps(5) - 200
+        r.game.world.upg_hull = 2
         let bosses: u64 = 0
         for i in 0..2400u64 {
             r.game.world.lives = 3
@@ -220,7 +240,7 @@ test "the rendered look draws a whole game in ASCII, and lights what it draws" {
             if i % 40 != 0 { continue }
             if r.game.world.boss_called { bosses += 1 }
             r.draw()
-            assert r.shows("SCORE") && r.shows("SHIPS A A A")
+            assert r.shows("SCORE") && r.shows("HP 3/3")
             let cells: u64 = 0
             let bright: u64 = 0
             for strip in r.stage.scene.canvas.strips {
@@ -246,10 +266,10 @@ test "the window picks the look until the player does" {
         r.cols = 160
         r.rows = 50
         r.draw()
-        assert !r.game.classic && r.shows("V: plain look")
+        assert !r.game.classic && r.shows("V: plain")
         let _ = r.press('V')
         r.draw()
-        assert r.game.classic && r.shows("V: rendered look")
+        assert r.game.classic && r.shows("V: rendered")
         let _ = r.press('v')
         r.cols = 80
         r.rows = 24
@@ -330,10 +350,20 @@ test "a full screen of small characters gets big letters and a wider, closer pla
     }
 }
 
-test "M goes through the sound settings and says which one is on" {
+test "M goes through the sound settings and O toggles between Amiga Cruise and Chillwave" {
     provide { std.tasks.PoolTasks } {
         let r = Rig.new(100, 40)
+        assert r.game.soundtrack == 0 && r.shows("O: AMIGA CRUISE")
+        let _ = r.press('o')
+        let _ = r.send('o', terminal.KEY_REPEAT)
+        assert r.game.soundtrack == 1 && r.game.unsaved
+        r.draw()
+        assert r.shows("OST: CHILLWAVE") && r.shows("O: CHILLWAVE")
         let _ = r.press(' ')
+        let _ = r.press('O')
+        assert r.game.soundtrack == 0
+        r.draw()
+        assert r.shows("OST: AMIGA CRUISE")
         for text in ["SOUND: EFFECTS ONLY", "SOUND: OFF", "SOUND: ALL"] {
             let _ = r.press('m')
             r.draw()
@@ -341,7 +371,7 @@ test "M goes through the sound settings and says which one is on" {
         }
         for _ in 0..400 { r.game.tick() }
         r.draw()
-        assert !r.shows("SOUND:")
+        assert !r.shows("SOUND:") && !r.shows("OST:")
     }
 }
 
@@ -418,7 +448,7 @@ test "bombs from the keys go through the recording" {
         let r = Rig.new(80, 30)
         let _ = r.press(' ')
         for _ in 0..10 { r.game.tick() }
-        r.game.world.foe_shots.push(Shot { x: CELL, y: CELL, dx: 0, dy: 0 })
+        r.game.world.foe_shots.push(Shot { x: r.game.world.ship_x + 2 * CELL, y: r.game.world.ship_y - 2 * CELL, dx: 0, dy: 0 })
         let bombs = r.game.world.bombs
         let _ = r.press(' ')
         let tape = r.game.replay()
@@ -432,11 +462,12 @@ test "stage upgrade hangar handles keys, repeat, arrows, pause, mute, mouse, and
         let r = Rig.new(96, 34)
         let _ = r.press(' ')
         r.game.world.boss_called = true
+        r.game.world.upg_blast = MAX_UPGRADE
         r.game.world.foes.push(Foe { kind: .Boss, x: 30 * CELL, y: 2 * CELL, dx: 0, dy: 0, home: 30 * CELL, hp: 5, full: 5 })
         assert r.game.bomb()
-        // The boss blows up first, and the hangar opens on the way to the next sector.
+        // The boss blows up first, and the hangar opens on the way to the next sector with earned boss Credits.
         for _ in 0..VICTORY_STEPS { assert !r.game.world.upgrade_pending; r.game.tick() }
-        assert r.game.world.upgrade_pending && r.game.world.warp == 150 && !r.game.upgrading
+        assert r.game.world.upgrade_pending && r.game.world.warp == 150 && !r.game.upgrading && r.game.world.credits >= 240
         r.game.tick()
         assert r.game.upgrading && r.game.upgrade_pick == 0
 
@@ -444,13 +475,13 @@ test "stage upgrade hangar handles keys, repeat, arrows, pause, mute, mouse, and
         for _ in 0..100 { r.game.tick() }
         assert r.game.upgrading && r.game.world.warp == 150
 
-        // Key repeats are ignored; arrows/WASD navigate; M toggles sound; P pauses and resumes cleanly.
+        // Key repeats are ignored; arrows/WASD navigate 2x3 + Launch; M toggles sound; P pauses and resumes cleanly.
         let _ = r.send('1', terminal.KEY_REPEAT)
         assert r.game.upgrading && r.game.world.upg_fire == 0
         let _ = r.press(terminal.KEY_DOWN)
-        assert r.game.upgrade_pick == 1
-        let _ = r.press('d')
         assert r.game.upgrade_pick == 2
+        let _ = r.press('d')
+        assert r.game.upgrade_pick == 3
         let _ = r.press('m')
         assert r.game.sound == .Effects && r.game.upgrading
         let _ = r.press('p')
@@ -459,14 +490,25 @@ test "stage upgrade hangar handles keys, repeat, arrows, pause, mute, mouse, and
         assert r.game.phase == .Playing && r.game.upgrading
 
         r.draw()
-        assert r.shows("SHIP UPGRADE") && r.shows("> [3] THRUSTERS")
+        assert r.shows("UPGRADE BAY") && r.shows("> [4] NOVA STOCK")
         for c in r.stage.text.chars { assert c >= 32 && c < 127 }
 
-        // Clicking the mouse in terminal hangar selects & installs a card, never wasting a bomb.
+        // Clicking empty space does nothing; clicking row 0 buys WEAPONS and stays in bay; clicking Launch (6) departs!
         let bombs_before = r.game.world.bombs
-        let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 5, row: 10, mods: 0 })
-        assert !r.game.upgrading && r.game.world.upg_fire == 1 && r.game.world.bombs == bombs_before
-        assert r.game.world.warp == 150
+        let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 2, row: 3, mods: 0 })
+        assert r.game.upgrading && r.game.upgrade_pick == 3 && r.game.world.upg_fire == 0 && r.game.world.bombs == bombs_before
+        let rects = terminal_hangar_rects(r.game, r.cols, r.rows)
+        let _ = r.game.on_event(terminal.Event.Mouse {
+            kind: terminal.MOUSE_PRESS, button: 0,
+            col: (rects[0].x + rects[0].w / 2).to_u32(), row: rects[0].y.to_u32(), mods: 0,
+        })
+        assert r.game.upgrading && r.game.world.upg_fire == 1 && r.game.world.bombs == bombs_before
+        let rects2 = terminal_hangar_rects(r.game, r.cols, r.rows)
+        let _ = r.game.on_event(terminal.Event.Mouse {
+            kind: terminal.MOUSE_PRESS, button: 0,
+            col: (rects2[6].x + rects2[6].w / 2).to_u32(), row: rects2[6].y.to_u32(), mods: 0,
+        })
+        assert !r.game.upgrading && r.game.world.warp == 150
     }
 }
 
@@ -481,7 +523,7 @@ test "difficulty cycles on title and game over and persists across retries" {
         r.draw()
         assert r.shows("difficulty: HARD")
         let _ = r.press(' ')
-        assert r.game.phase == .Playing && r.game.world.difficulty == 2 && r.game.world.lives == 2 && r.game.world.bombs == 1
+        assert r.game.phase == .Playing && r.game.world.difficulty == 2 && r.game.world.lives == 1 && r.game.world.shield == 0 && r.game.world.bombs == 1
 
         // Die and switch to Easy on Game Over before retrying.
         r.game.world.lives = 0
@@ -490,13 +532,14 @@ test "difficulty cycles on title and game over and persists across retries" {
         let _ = r.press('g')
         assert r.game.difficulty == 0
         let _ = r.press(' ')
-        assert r.game.phase == .Playing && r.game.world.difficulty == 0 && r.game.world.lives == MAX_LIVES && r.game.world.bombs == 3
+        assert r.game.phase == .Playing && r.game.world.difficulty == 0 && r.game.world.lives == 2 && r.game.world.shield == 2 && r.game.world.gun == 2 && r.game.world.bombs == 1
     }
 }
 
 /// Beats a boss that is all but dead and waits for the hangar to open.
 priv fn Rig.open_hangar(mut r: Rig) {
     r.game.world.boss_called = true
+    r.game.world.upg_blast = MAX_UPGRADE
     r.game.world.foes.push(Foe { kind: .Boss, x: 30 * CELL, y: 2 * CELL, dx: 0, dy: 0, home: 30 * CELL, hp: 5, full: 5 })
     let _ = r.game.bomb()
     while !r.game.upgrading { r.game.tick() }
@@ -510,18 +553,20 @@ test "the hangar takes no choice at first, so the last bomb of a fight installs 
         // Long enough for a finger that was already on its way.
         assert HANGAR_LOCK >= STEPS_PER_SECOND / 4
         let bombs = r.game.world.bombs
-        let keys: [u32; 4] = [' ', terminal.KEY_ENTER, '1', '3']
+        let keys: [u32; 5] = [' ', terminal.KEY_ENTER, '1', '4', 'l']
         for _ in 1..HANGAR_LOCK {
             for key in keys { let _ = r.press(key) }
             let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 50, row: 10, mods: 0 })
             r.game.tick()
         }
         assert r.game.upgrading && !r.game.hangar_ready() && r.game.world.bombs == bombs
-        assert r.game.world.upg_fire + r.game.world.upg_hull + r.game.world.upg_engine == 0
+        assert r.game.world.upg_fire + r.game.world.upg_hull + r.game.world.upg_bombs == 0
         r.game.tick()
         assert r.game.hangar_ready()
-        let _ = r.press('3')
-        assert !r.game.upgrading && r.game.world.upg_engine == 1 && r.game.world.bombs == bombs + 2
+        let _ = r.press('4')
+        assert r.game.upgrading && r.game.world.upg_bombs == 1 && r.game.world.bombs == bombs + 1
+        let _ = r.press('l')
+        assert !r.game.upgrading
     }
 }
 
@@ -536,6 +581,7 @@ test "a key held through the hangar still steers after it, and one let go there 
             if let_go { let _ = r.send(terminal.KEY_LEFT, terminal.KEY_RELEASE) }
             for _ in 0..HANGAR_LOCK { r.game.tick() }
             let _ = r.press('1')
+            let _ = r.press('l')
             assert !r.game.upgrading && r.game.steer().x == (if let_go { 0 } else { -1 })
         }
         // One that goes down in the hangar picks a card there, and steers if it is still down later.
@@ -547,7 +593,9 @@ test "a key held through the hangar still steers after it, and one let go there 
         let _ = r.press(terminal.KEY_RIGHT)
         assert r.game.upgrade_pick == 1
         let _ = r.press(' ')
-        assert r.game.world.upg_hull == 1 && r.game.steer().x == 1
+        assert r.game.world.upg_shield == 1
+        let _ = r.press('l')
+        assert !r.game.upgrading && r.game.steer().x == 1
     }
 }
 
@@ -596,7 +644,7 @@ test "the news of a medal waits behind a pause and the hangar" {
         r.game.tick()
         for _ in 0..500 { r.game.tick() }
         assert r.game.upgrading && r.game.toast_until - r.game.clock == left - 1
-        let _ = r.press('1')
+        let _ = r.press('l')
         for _ in 0..left { r.game.world.safe = 9; r.game.tick() }
         assert r.game.clock > r.game.toast_until
     }
@@ -735,6 +783,7 @@ test "a boss goes down in silence, but for the blast" {
         let r = Rig.new(96, 34)
         let _ = r.press(' ')
         r.game.world.boss_called = true
+        r.game.world.upg_blast = MAX_UPGRADE
         assert score_state(r.game).theme == .Boss
         r.game.world.foes.push(Foe { kind: .Boss, x: 30 * CELL, y: 2 * CELL, dx: 0, dy: 0, home: 30 * CELL, hp: 5, full: 5 })
         assert r.game.bomb() && score_state(r.game).theme == .End
@@ -931,12 +980,13 @@ test "the Architect's defeat banks milestones, then one press opens the next loo
                 assert r.game.upgrading && !r.game.summary && !r.game.hangar_ready()
                 assert r.game.replay() == tape && r.game.world.score == score
                 r.draw()
-                assert r.shows("SHIP UPGRADE") && r.shows("LV 1/100")
+                assert r.shows("UPGRADE BAY") && r.shows("LV 1/100")
                 for _ in 0..HANGAR_LOCK { r.game.tick() }
-                let _ = r.press('3')
-                assert !r.game.upgrading && r.game.world.upg_engine == 1
-                assert r.game.world.sector == 101 && r.game.world.warp == 150
-                assert r.game.replay().events.len() == tape.events.len() + 1
+                let _ = r.press('6')
+                assert r.game.upgrading && r.game.world.upg_engine == 1
+                let _ = r.press('l')
+                assert !r.game.upgrading && r.game.world.sector == 101 && r.game.world.warp == 150
+                assert r.game.replay().events.len() == tape.events.len() + 2
                 r.game.world.lives = 0
                 r.game.tick()
                 r.draw()
@@ -1021,5 +1071,315 @@ test "the wing drill cue and confirmed payout reach both terminal displays" {
             r.draw()
             assert r.game.world.grazes == 2 && r.shows("GRAZE +24%")
         }
+    }
+}
+
+test "switching views and resizing mid-run never changes logical dimensions, ship, foes or lane" {
+    provide { std.tasks.PoolTasks } {
+        // 1. At 100x50 classic (96x46 field), set gap at column 80 and switch to rendered view with V.
+        let r = Rig.new(100, 50)
+        let _ = r.press(' ')
+        assert r.game.world.width == 96 && r.game.world.height == 46
+        r.game.world.warp = 0
+        r.game.world.lane = 80
+        r.game.world.lane_left = 60
+        r.game.world.queue.push(Pending { kind: .Dart, x: 78, at: 100 })
+        r.game.world.foes.push(Foe { kind: .Scout, x: 85 * CELL, y: 8 * CELL, dx: 0, dy: CELL / 4, home: 85 * CELL, hp: 1, full: 1 })
+        let (sx0, sy0, fx0, fy0, qx0) = (r.game.world.ship_x, r.game.world.ship_y, r.game.world.foes[0].x, r.game.world.foes[0].y, r.game.world.queue[0].x)
+
+        let _ = r.press('v')
+        r.draw()
+        assert !r.game.classic && r.game.phase == .Playing
+        assert r.game.world.width == 96 && r.game.world.height == 46 && r.game.world.lane == 80
+        assert r.game.world.ship_x == sx0 && r.game.world.ship_y == sy0
+        assert r.game.world.foes[0].x == fx0 && r.game.world.foes[0].y == fy0 && r.game.world.queue[0].x == qx0
+        assert r.shows("^GAP^")
+
+        // Pointer mapping follows the fitted rendered frame back to column 80.
+        let col80 = (r.game.frame.left + 80.5 * r.game.frame.zoom).to_i64()
+        let row_ship = (r.game.frame.top + (cell_of(r.game.world.ship_y).to_f32() + 1.5) * r.game.frame.zoom).to_i64()
+        let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_MOVE, button: 0, col: col80.to_u32(), row: row_ship.to_u32(), mods: 0 })
+        let .Some(target) = r.game.mouse else { assert false; return }
+        assert (cell_of(target.0) - 80).abs() <= 1
+
+        // 2. Grow and shrink during a dive and a wall: growing keeps entities frozen, too-small pauses.
+        r.cols = 130
+        r.rows = 60
+        r.draw()
+        assert r.game.phase == .Playing && r.game.world.width == 96 && r.game.world.height == 46 && r.game.world.lane == 80
+        assert r.game.world.ship_x == sx0 && r.game.world.foes[0].x == fx0 && r.game.world.queue[0].x == qx0
+
+        r.cols = 70
+        r.rows = 30
+        r.draw()
+        assert r.game.phase == .Paused && r.shows("bigger window")
+        assert r.game.world.width == 96 && r.game.world.height == 46 && r.game.world.lane == 80
+        assert r.game.world.ship_x == sx0 && r.game.world.foes[0].x == fx0 && r.game.world.queue[0].x == qx0
+    }
+}
+
+test "terminal hangar hover and clicks use exact visible rectangles across both looks and sizes" {
+    provide { std.tasks.PoolTasks } {
+        // 1. At 80x24 classic, clicking each of the 6 system rows (rows 9..14) installs that exact upgrade, and row 16 launches.
+        let picked_counts: [u64; 6] = [0; 6]
+        for slot in 0..6u64 {
+            let r = Rig.new(80, 24)
+            let _ = r.press(' ')
+            r.open_hangar()
+            r.game.world.credits = 500
+            r.draw()
+            let rects = terminal_hangar_rects(r.game, r.cols, r.rows)
+            let row = rects[slot].y.to_u32()
+            // Lock still blocks clicks during HANGAR_LOCK.
+            let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 40, row, mods: 0 })
+            assert r.game.upgrading && r.game.world.upgrade_rank(slot) == (if slot == 4 { MAX_UPGRADE } else { 0 })
+            for _ in 0..HANGAR_LOCK { r.game.tick() }
+            if slot == 4 { r.game.world.upg_blast = 0 }
+            // Empty space (above row 0, gap between slot 5 and Launch, far left/right) does nothing.
+            for empty in [(40u32, (rects[0].y - 1).to_u32()), (40, (rects[5].y + 1).to_u32()), (1, row), (78, row)] {
+                let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: empty.0, row: empty.1, mods: 0 })
+                assert r.game.upgrading
+            }
+            let events_before = r.game.replay().events.len()
+            let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 40, row, mods: 0 })
+            assert r.game.upgrading && r.game.replay().events.len() == events_before + 1
+            picked_counts[slot] += r.game.world.upgrade_rank(slot)
+            let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 40, row: rects[6].y.to_u32(), mods: 0 })
+            assert !r.game.upgrading && r.game.replay().events.len() == events_before + 2
+        }
+        assert picked_counts == [1, 1, 1, 1, 1, 1]
+
+        // 2. Check centers, corners, gaps and empty space for all 7 rows in classic, normal rendered and big rendered terminals.
+        for cfg in [(80i64, 24i64, true), (120, 40, false), (320, 90, false)] {
+            let r = Rig.new(cfg.0, cfg.1)
+            r.game.classic = cfg.2
+            r.game.picked = true
+            r.draw()
+            let _ = r.press(' ')
+            r.open_hangar()
+            r.draw()
+            let rects = terminal_hangar_rects(r.game, r.cols, r.rows)
+            for slot in 0..7u64 {
+                let rect = rects[slot]
+                // Center and all four corners hit the exact slot.
+                for pt in [(rect.x, rect.y), (rect.x + rect.w - 1, rect.y),
+                    (rect.x, rect.y + rect.h - 1), (rect.x + rect.w - 1, rect.y + rect.h - 1),
+                    (rect.x + rect.w / 2, rect.y + rect.h / 2)] {
+                    assert terminal_hangar_hit(r.game, r.cols, r.rows, pt.0, pt.1) == .Some(slot.to_i32())
+                }
+                // Outside left and right edges return None.
+                assert terminal_hangar_hit(r.game, r.cols, r.rows, rect.x - 1, rect.y) is .None
+                assert terminal_hangar_hit(r.game, r.cols, r.rows, rect.x + rect.w, rect.y) is .None
+            }
+            // Big rendered view has a 1-row gap between big rows that must return None.
+            if !cfg.2 && cfg.0 >= 300 {
+                let gap01 = rects[0].y + rects[0].h
+                assert gap01 < rects[1].y && terminal_hangar_hit(r.game, r.cols, r.rows, rects[0].x + rects[0].w / 2, gap01) is .None
+                let gap56 = rects[5].y + rects[5].h
+                assert gap56 < rects[6].y && terminal_hangar_hit(r.game, r.cols, r.rows, rects[5].x + rects[5].w / 2, gap56) is .None
+            }
+        }
+
+        // 3. Rendered terminal omits floating GUN/SHLD/BOMB pickup text labels and shows post-pickup delta instead.
+        let rr = Rig.new(120, 40)
+        rr.game.classic = false
+        rr.game.picked = true
+        rr.draw()
+        let _ = rr.press(' ')
+        rr.game.world.drops.push(Drop { kind: .Shield, x: 30 * CELL, y: 12 * CELL })
+        rr.draw()
+        assert !rr.shows("SHLD")
+        rr.game.world.upg_shield = 1
+        rr.game.world.drops[0] = Drop { kind: .Shield, x: rr.game.world.ship_x, y: rr.game.world.ship_y }
+        rr.game.tick()
+        rr.draw()
+        assert rr.shows("SHIELD 2/2")
+    }
+}
+
+test "medal toast and graze readout stay clear of the ship at 80x24 and live bullets draw on top of prizes" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(80, 24)
+        let _ = r.press(' ')
+        r.game.world.safe = 0
+        r.game.world.graze_flash = 30
+        r.game.world.graze_gain = 12
+        r.game.toast = "Full Wave Sweep"
+        r.game.toast_until = r.game.clock + 100
+        // Put a floating prize directly under a live red enemy bullet.
+        r.game.world.prizes.push(Prize { x: 20 * CELL, y: 10 * CELL, points: 250 })
+        r.game.world.foe_shots.push(Shot { x: 20 * CELL, y: 10 * CELL, dx: 0, dy: 0 })
+        r.draw()
+        assert r.shows("MEDAL: Full Wave Sweep") && r.shows("GRAZE +12%")
+        // Ship nose at row 17 (frame.top 2 + ship_y 15) must remain visible, never erased by the medal toast.
+        let nose_x = r.game.frame.left.to_i64() + cell_of(r.game.world.ship_x) + 2
+        let nose_y = r.game.frame.top.to_i64() + cell_of(r.game.world.ship_y)
+        assert nose_y == 17 && r.stage.text.chars[(nose_y * r.cols + nose_x).to_u64()] == '^'
+        // Live enemy bullet draws over the floating prize.
+        let bx = r.game.frame.left.to_i64() + 20
+        let by = r.game.frame.top.to_i64() + 10
+        let ch = r.stage.text.chars[(by * r.cols + bx).to_u64()]
+        assert ch == 'O' || ch == 'o'
+    }
+}
+
+test "quick directional taps move once on release-capable inputs, clear on pause/focus loss, and Space+Enter spends one bomb" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(80, 30)
+        r.game.has_releases = true
+        let _ = r.press(' ')
+        let x0 = r.game.world.ship_x
+        // Press and release 'd' between simulation steps: must still move once on the next tick, then stop.
+        let _ = r.press('d')
+        let _ = r.send('d', terminal.KEY_RELEASE)
+        r.game.tick()
+        let x1 = r.game.world.ship_x
+        assert x1 > x0
+        r.game.tick()
+        assert r.game.world.ship_x == x1
+
+        // Pause clears pending taps so resuming does not drift.
+        let _ = r.press('a')
+        let _ = r.send('a', terminal.KEY_RELEASE)
+        let _ = r.press('p')
+        let _ = r.press('p')
+        r.game.tick()
+        assert r.game.world.ship_x == x1
+
+        // Focus loss also clears pending taps.
+        let _ = r.press('d')
+        let _ = r.send('d', terminal.KEY_RELEASE)
+        let _ = r.game.on_event(terminal.Event.Focus { gained: false })
+        let _ = r.press('p')
+        r.game.tick()
+        assert r.game.world.ship_x == x1
+
+        // Space and Enter pressed together against a fresh boss spend exactly one bomb; after cooldown expires, Enter spends another.
+        r.game.world.boss_called = true
+        r.game.world.upg_blast = MAX_UPGRADE
+        r.game.world.upg_bombs = 2
+        r.game.world.bombs = 3
+        r.game.world.foes.push(Foe { kind: .Boss, x: 25 * CELL, y: 2 * CELL, dx: 0, dy: 0, home: 25 * CELL, hp: 200, full: 200 })
+        let _ = r.press(' ')
+        let _ = r.press(terminal.KEY_ENTER)
+        assert r.game.world.bombs == 2 && r.game.world.bomb_cd > 0
+        // Next tick while still cooling down spends zero bombs.
+        r.game.tick()
+        let _ = r.press(terminal.KEY_ENTER)
+        assert r.game.world.bombs == 2
+        // Once cooldown clears, Enter spends the next bomb.
+        r.game.world.bomb_cd = 0
+        r.game.tick()
+        let _ = r.press(terminal.KEY_ENTER)
+        assert r.game.world.bombs == 1
+    }
+}
+
+test "defeat report explains the final hazard and unused bombs while posthumous wins keep the victory report" {
+    provide { std.tasks.PoolTasks } {
+        // 1. Killed by a guided missile with 2 bombs remaining.
+        let r = Rig.new(96, 34)
+        let _ = r.press(' ')
+        r.game.world.safe = 0
+        r.game.world.shield = 0
+        r.game.world.lives = 1
+        r.game.world.bombs = 2
+        r.game.world.foe_shots.push(Shot { x: r.game.world.ship_x + 2 * CELL, y: r.game.world.ship_y, dx: 0, dy: 24, kind: 3 })
+        r.game.tick()
+        assert r.game.phase == .Over && r.game.world.last_hazard == .Missile && r.game.world.last_hit_bombs == 2
+        r.draw()
+        assert r.shows("GAME OVER") && r.shows("HIT BY GUIDED MISSILE  //  2 BOMBS UNUSED")
+
+        // 2. Killed by a Dart collision with 0 bombs remaining.
+        let r2 = Rig.new(96, 34)
+        let _ = r2.press(' ')
+        r2.game.world.safe = 0
+        r2.game.world.shield = 0
+        r2.game.world.lives = 1
+        r2.game.world.bombs = 0
+        r2.game.world.foes.push(Foe { kind: .Dart, x: r2.game.world.ship_x + CELL, y: r2.game.world.ship_y, dx: 0, dy: 0, home: r2.game.world.ship_x + CELL, hp: 1, full: 1 })
+        r2.game.tick()
+        assert r2.game.phase == .Over && r2.game.world.last_hazard == .Collision(.Dart)
+        r2.draw()
+        assert r2.shows("HIT BY DART DIVE") && !r2.shows("UNUSED")
+
+        // 3. Killed by a rail lance on Level 100, then an in-flight shot kills The Architect -> victory report wins!
+        let r3 = Rig.new(96, 34)
+        let _ = r3.press(' ')
+        r3.game.world.sector = TOTAL_LEVELS
+        r3.game.world.boss_called = true
+        r3.game.world.safe = 0
+        r3.game.world.shield = 0
+        r3.game.world.lives = 1
+        r3.game.world.foes.push(Foe { kind: .Boss, x: 10 * CELL, y: 0, dx: 0, dy: 0, home: 10 * CELL, hp: 1, full: 1, design: 5 })
+        r3.game.world.shots.push(Shot { x: 22 * CELL, y: 8 * CELL, dx: 0, dy: -CELL })
+        r3.game.world.foe_shots.push(Shot { x: r3.game.world.ship_x + 2 * CELL, y: r3.game.world.ship_y, dx: 0, dy: 0, kind: 1 })
+        r3.game.tick()
+        r3.game.tick()
+        assert r3.game.last_shot_win() && r3.game.world.last_hazard == .RailLance
+        r3.draw()
+        assert r3.shows("THE ARCHITECT FALLS") && !r3.shows("HIT BY RAIL LANCE")
+    }
+}
+
+test "asset catalog opens from title, browses ship, enemies, sounds and soundtrack, and renders pure ASCII" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(100, 36)
+        r.draw()
+        assert r.shows("asset catalog")
+
+        // Open catalog from Title with K.
+        let _ = r.press('k')
+        assert r.game.phase == .Catalog && r.game.cat_tab == 0 && r.game.cat_index == 0
+        assert catalog_tab_name(0) == "SHIP" && catalog_tab_name(1) == "ENEMIES" && catalog_tab_name(2) == "SOUNDS" && catalog_tab_name(3) == "SOUNDTRACK"
+
+        // Verify all 4 tabs render pure 7-bit ASCII and every entry has valid metadata.
+        for tab in 0..CATALOG_TABS {
+            let key1: u32 = '1'
+            let _ = r.press(key1 + tab.to_u32())
+            assert r.game.cat_tab == tab
+            let count = catalog_count(tab)
+            assert count > 0
+            for idx in 0..count {
+                let title = catalog_item_title(tab, idx)
+                let sub = catalog_item_subtitle(tab, idx)
+                let s1 = catalog_item_spec1(tab, idx)
+                let s2 = catalog_item_spec2(tab, idx)
+                let act = catalog_item_action(tab, idx, r.game.soundtrack)
+                assert !title.is_empty() && !sub.is_empty() && !s1.is_empty() && !s2.is_empty() && !act.is_empty()
+            }
+            r.draw()
+            assert r.shows("ASSET CATALOG")
+            for c in r.stage.text.chars { assert c >= 32 && c < 127 }
+        }
+
+        // Sounds tab (3): silences background music for clean audition and triggers all 24 live SFX cues!
+        let _ = r.press('3')
+        assert r.game.cat_tab == 2 && score_state(r.game).theme == .End
+        for idx in 0..CATALOG_SOUND_COUNT {
+            r.game.cat_index = idx
+            r.game.world.sounds.clear()
+            let _ = r.press(' ')
+            assert r.game.world.sounds.len() == 1 && r.game.world.sounds[0].cue == catalog_sound_cue(idx)
+        }
+
+        // Soundtrack tab (4): auditions Amiga Cruise Boss Red Alert & Chillwave live, and sets default OST on Space.
+        let _ = r.press('4')
+        r.game.cat_index = 5
+        let st_amiga_boss = score_state(r.game)
+        assert st_amiga_boss.ost == 0 && st_amiga_boss.theme == .Boss
+        r.game.cat_index = 9
+        let st_wave_boss = score_state(r.game)
+        assert st_wave_boss.ost == 1 && st_wave_boss.theme == .Boss
+        let _ = r.press(' ')
+        assert r.game.soundtrack == 1
+
+        // Down/Up wrap-around and Esc returns cleanly to Title.
+        let _ = r.press(terminal.KEY_DOWN)
+        assert r.game.cat_index == 0
+        let _ = r.press(terminal.KEY_UP)
+        assert r.game.cat_index == CATALOG_TRACK_COUNT - 1
+        let _ = r.press(terminal.KEY_ESCAPE)
+        assert r.game.phase == .Title && score_state(r.game).theme == .Title
     }
 }

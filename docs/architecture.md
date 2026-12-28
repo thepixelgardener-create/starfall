@@ -27,19 +27,26 @@ falls back to the terminal when both stdin and stdout are TTYs.
   through `Video`. [`window.c`](../gpu/window.c) tracks independent physical
   source bitmasks per direction (`WASD`, arrows, gamepad D-pad, radial-hysteresis
   analog stick) so releasing one source or disconnecting a pad never cancels
-  another held control. `Game.native` handles focus loss and pointer input,
-  routing keys into `Game.on_event`. A fixed-step accumulator drives
-  `Flight.tick` at 60 Hz and feeds leftover fraction into visual interpolation.
+  another held control. `Game.native` handles focus loss, hangar card hit
+  testing (`sf_hangar_slot`) and pointer input, routing keys into
+  `Game.on_event`. A fixed-step accumulator drives `Flight.tick` at 60 Hz and
+  feeds leftover fraction into visual interpolation.
 - **Terminal.** `play` in [`main.blood`](../src/main.blood) polls the TUI host
-  until the next tick. When a terminal cannot report key releases, steering
-  expires after a short glide. Both loops cap catch-up after a stall.
+  until the next tick. When a terminal reports key releases, brief directional
+  taps buffer in `Taps` so they apply on the next simulation step and clear on
+  pause or focus loss; terminals without release events glide briefly. Both
+  loops cap catch-up after a stall and coalesce simultaneous bomb bindings on
+  the same step.
 
 `Game.tick` in [`game.blood`](../src/game/game.blood) advances the menu clock
 even while paused. `P` and `Esc` route through `Game.pause()`, clearing held
-steering and ignoring steering latches while `.Paused`. The hangar overlays play
-and freezes the world during its input lock. Title demo mode runs an `autopilot`
-session across the faction fronts. After game over, shots already in flight can
-still score.
+steering and pending taps while ignoring latches in `.Paused`. Active runs
+freeze their logical arena dimensions at launch so view switches or window
+resizes never shift gameplay geometry (pausing automatically if a terminal can
+no longer fit the field). The hangar overlays play, freezes the world during its
+input lock, and hit-tests clicks against the drawn card rectangles in both
+displays. Title demo mode runs an `autopilot` session across the faction fronts.
+After game over, shots already in flight can still score.
 
 ## One simulation step
 
@@ -54,14 +61,20 @@ during play by pickups, ship hits/wingtip grazes and sector direction.
 - Coordinates use 120 integer units per cell; use `cell_of` for positions above
   or left of the playfield.
 - Sprite silhouettes in [`sprites.blood`](../src/game/sprites.blood) drive
-  collision in both displays across `FoeKind` and `BOSS_MASKS`.
+  collision in both displays across `FoeKind` and `BOSS_MASKS`. Ship-vs-shot
+  hits use exact integer swept-time core checks (`shot_hits_core`) across actual
+  step displacement so fast dodges cannot skip bullets, muzzle spawns suppress
+  birth-tick core hits, spent shots retire immediately before the next bomb
+  request, and fatal impacts record the offending `Hazard` for the defeat
+  debrief.
 - `World.roll` consumes gameplay randomness (`rng`); cosmetic effects use `fx`.
 - **Graze -> Slipstream Overdrive.** Outer wing columns (`x + 1`, `x + 3`) graze
-  shots provisionally. A clean pass beyond the tail retires the shot, sustains
-  `combo_left` and charges `overdrive`. All payouts settle before ignition can
-  remove nearby shots. The [opening drill](decisions/0007-flight-feedback.md)
-  uses the same path for the cyan training pairs. At full charge, Slipstream Overdrive Break cancels nearby fire,
-  accelerates reload, doubles boss/part damage and multiplier ceiling, and
+  shots provisionally; a core crossing wins over a provisional wing pass. A clean
+  pass beyond the tail retires the shot, sustains `combo_left` and charges
+  `overdrive`. All payouts settle before ignition can remove nearby shots. The
+  [opening drill](decisions/0007-flight-feedback.md) uses the same path for the
+  cyan training pairs. At full charge, Slipstream Overdrive Break cancels nearby
+  fire, accelerates reload, doubles boss/part damage and multiplier ceiling, and
   triggers the active faction's Resonance. See
   [ADR 0006](decisions/0006-campaign-overdrive-direction.md).
 
@@ -70,46 +83,62 @@ during play by pickups, ship hits/wingtip grazes and sector direction.
 [`levels.blood`](../src/game/levels.blood) organizes the 100-level campaign into
 four 25-level faction Acts (`The Machines`, `The Space Aliens`, `The Tau`,
 `The Space SI`) across 20 named zones and 20 named bosses. `World.lay_out`
-builds each level from `level_script(level)` using faction wave pools
-(including `Blockade` shield-wall and `Gunships` rocket-wing waves), with every
-fifth level calling a three-phase dreadnought and Act Finales culminating in
-*The Architect*.
+builds non-repeating wave scripts from `level_script(level)` across 12-pattern
+faction pools (including `Crossfire`, `Gauntlet`, `Ambush`, `Vortex`, `Convoy`,
+`Blockade` and `Gunships`) plus rotating `SectorEvent` twists (`BountyHunt`,
+`MeteorStorm`, `IonSurge`, `Siege`, `SwarmRush`), with every fifth level calling
+a three-phase dreadnought and Act Finales culminating in *The Architect*.
 
 Boss attack choreography (`boss_fire`, `step_special`, `unleash`, beam lock-on
 sightlines) and hardpoint placement live in
-[`levels.blood`](../src/game/levels.blood). Hardpoint damage, bullet-clearing
+[`levels.blood`](../src/game/levels.blood), with `emit_foe_shot` keeping escort
+fire out of active boss safe-lane corridors. Hardpoint damage, bullet-clearing
 part shatters, armor, `boss_expose` (`2x` hull damage punish windows), Bulwark
-repulsion and victory countdown live in [`world.blood`](../src/game/world.blood).
-Each named boss pairs one of six hulls with a distinct barrage. The hull owns
-regular volleys and lock geometry. The barrage schedules the special attack.
-After a boss celebration, `World.next_sector` prepares the hangar
-(`upgrade_pending`). At a loop boundary, `Game.summary` holds the world still
-before the upgrade choice. Displayed level numbers wrap while simulation
-levels continue to increase.
+repulsion, tactical localized Nova Bombs (`bomb_radius`, `bomb_damage`,
+`bomb_cd`), throttled drops (`DROP_COOLDOWN`), earned Credit Ship Upgrade Bay
+progression (`buy_upgrade`, `leave_hangar`), post-pickup change readouts
+(`note_change`) and immediate victory settlement (`settle_victory`, keeping the
+victory countdown purely for presentation) live in
+[`world.blood`](../src/game/world.blood). Each named boss pairs one of six hulls
+with a distinct barrage. The hull owns regular volleys and lock geometry. The
+barrage schedules the special attack. After milestone regular levels (`2`, `4`,
+`7`, `9`, ...) and boss celebrations, `World.next_sector` docks the Ship Upgrade
+Bay (`upgrade_pending`) where players spend Credits across six systems before
+launching. At a loop boundary, `Game.summary` holds the world still before the
+bay opens. Displayed level numbers wrap while simulation levels continue to
+increase.
 
 ## Replays and profiles
 
-[`replay.blood`](../src/game/replay.blood) records runs in memory (`SFR5`,
-carrying optional difficulty and starting-Act tags). `Recorder` records steering
-changes, bombs, resizes and upgrades before they mutate `World`, and
+[`replay.blood`](../src/game/replay.blood) records runs in memory (`SFR7`,
+carrying optional difficulty and starting-Act tags with fixed launch
+dimensions). `Recorder` records steering changes, bombs, multi-purchase bay
+upgrades (`0..=5`) and bay launches before they mutate `World`, and
 `Playback.advance` replays events in step order. See
 [ADR 0002](decisions/0002-fixed-step-replays.md).
 
 [`profile.blood`](../src/game/profile.blood) persists bounded settings
 (including `reduced_motion`), medals and records by starting Act and difficulty.
-The victory summary banks milestones. `Game.finish_run` uses
-`counted` to record each run once, including mid-run quits. `Game.save` syncs
-display settings and writes atomically to `$XDG_STATE_HOME/starfall/profile.txt`
-(or `~/.local/state/starfall/profile.txt`). Benchmark mode skips profile I/O.
+`Game.load` distinguishes missing profiles from unreadable files, preserving
+unreadable files and raising a nonblocking warning. The victory summary banks
+milestones. `Game.finish_run` uses `counted` to record each run once, including
+mid-run quits. `Game.save` skips unchanged sessions and otherwise locks a stable
+sibling `profile.txt.lock` file across reread, delta merge (unsaved run/boss
+totals, category max records, medal union and locally changed preferences), and
+atomic replacement to `$XDG_STATE_HOME/starfall/profile.txt` (or
+`~/.local/state/starfall/profile.txt`), retrying failed writes with exponential
+backoff. Benchmark mode skips profile I/O.
 
 ## Drawing a frame
 
 **Window.** `geometry` uploads procedural 3D meshes from
 [`models.blood`](../src/render/models.blood) (fleet hulls, faction dreadnoughts,
 `Bulwark`, `Gunship`, and distinct Gun/Shield/Bomb power-up capsules) and glyph
-strokes once. `Flight.render` packs `VideoFrame`, instances, particles and
-markers (safe corridors and boss beam sightlines) for `sf_frame` in
-[`video.c`](../gpu/video.c). Shaders are embedded at build time via C23 `#embed`:
+strokes once. `Flight.render` packs `VideoFrame`, instances (interpolating enemy
+shots by actual step displacement `went_x`/`went_y` so held Bullet Time shots
+stay still between frames), particles and markers (safe corridors and boss beam
+sightlines) for `sf_frame` in [`video.c`](../gpu/video.c). Shaders are embedded
+at build time via C23 `#embed`:
 
 - [`sky.frag`](../gpu/shaders/sky.frag) renders 3D spherical lit planets
   (ringed gas giant with eclipse shadows, volcanic forge world, glacial ice
@@ -121,9 +150,13 @@ markers (safe corridors and boss beam sightlines) for `sf_frame` in
   [`cells.comp`](../gpu/shaders/cells.comp) and
   [`finish.frag`](../gpu/shaders/finish.frag) run HDR bloom, ASCII cell shading,
   reduced-motion damping and post-fx.
-- [`hud.c`](../gpu/hud.c) draws the header, Overdrive/Graze card, right-wing
-  Boss Parts panel, Core Exposed banner, open power-up reticles, beam sightlines
-  and non-stalling `GL_TIME_ELAPSED` GPU telemetry (`F3`).
+- [`hud.c`](../gpu/hud.c) draws the header, Overdrive card with off-playfield
+  Graze badge, Credits & Nova cooldown gauges, right-wing Boss Parts panel and
+  `BackOut`-eased post-pickup change pill, Core Exposed banner, bracket-free 3D
+  pickups, beam sightlines, the full-window 3D Ship Upgrade Bay
+  (`Flight.hangar_bay` + `sf_hangar_slot` `0..=6` across portrait and
+  landscape), defeat-cause debriefs and non-stalling `GL_TIME_ELAPSED` GPU
+  telemetry (`F3`).
 
 Every `@repr(C)` record boundary (`FrameData`, `Instance`, `Particle`, `Marker`,
 `Input`) is checked by compile-time `static_assert`s in
@@ -132,9 +165,12 @@ Every `@repr(C)` record boundary (`FrameData`, `Instance`, `Particle`, `Marker`,
 [ADR 0003](decisions/0003-opengl-host.md).
 
 **Terminal.** `Stage.draw` in [`view.blood`](../src/terminal/view.blood) fits
-the arena to the terminal grid and mirrors window combat cues (chain,
-Overdrive/Graze, boss armor, exposed core, boss warning, beam sightlines, steady
-curtain brackets). Classic mode draws ASCII directly; rendered mode rasterizes
+the arena to the terminal grid (freezing logical dimensions mid-run and pausing
+if the field cannot fit) and mirrors window combat cues (chain, Overdrive with
+tucked Graze readout, top-band medal toasts clear of hazards, boss armor,
+exposed core, boss warning, beam sightlines, steady curtain brackets, clickable
+Hangar cards and defeat-cause debriefs). Classic mode draws ASCII directly
+(drawing live hazards and ship over pickups); rendered mode rasterizes
 [`scene.blood`](../src/terminal/scene.blood) onto a `Canvas` sharing
 [`models.blood`](../src/render/models.blood) and
 [`stance.blood`](../src/render/stance.blood).

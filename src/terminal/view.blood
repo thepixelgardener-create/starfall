@@ -60,6 +60,91 @@ pub fn frame_for(cols: i64, rows: i64, classic: bool) -> Option<Frame> {
     .Some(Frame { zoom, width, height, left: (cols.to_f32() - width.to_f32() * zoom) * 0.5, top: edge.to_f32() + (tall - height.to_f32() * zoom) * 0.5 })
 }
 
+/// Fits a frozen playfield `(width, height)` into a terminal of `cols` by `rows`, or `.None` when
+/// the terminal cannot display it at 1x or larger scale.
+pub fn frame_for_world(cols: i64, rows: i64, classic: bool, width: i64, height: i64) -> Option<Frame> {
+    if cols < MIN_COLS || rows < MIN_ROWS { return .None }
+    if classic {
+        if cols < width + EXTRA_COLS || rows < height + EXTRA_ROWS { return .None }
+        return .Some(Frame {
+            zoom: 1.0, width, height,
+            left: ((cols - width) / 2).to_f32(),
+            top: ((rows - height) / 2).to_f32(),
+        })
+    }
+    let big = is_big(cols, rows)
+    let edge: i64 = if big { BIG_ROWS } else { 1 }
+    let tall = (rows - 2 * edge).to_f32()
+    if cols < width || tall < height.to_f32() { return .None }
+    let zoom = std.f32.min(cols.to_f32() / width.to_f32(), tall / height.to_f32())
+    .Some(Frame {
+        zoom, width, height,
+        left: (cols.to_f32() - width.to_f32() * zoom) * 0.5,
+        top: edge.to_f32() + (tall - height.to_f32() * zoom) * 0.5,
+    })
+}
+
+/// A visible screen rectangle in zero-based terminal coordinates `[x, x + w) x [y, y + h)`.
+@derive(Copy, Eq)
+pub struct TermRect { x: i64 = 0, y: i64 = 0, w: i64 = 0, h: i64 = 0 }
+
+pub fn TermRect.contains(r: TermRect, col: i64, row: i64) -> bool {
+    col >= r.x && col < r.x + r.w && row >= r.y && row < r.y + r.h
+}
+
+/// Exact row label drawn for terminal Ship Upgrade Bay slot (`0..=5` systems, `6` = Launch).
+pub fn hangar_row_text(w: World, slot: u64, selected: bool) -> str {
+    let prefix = if selected { "> " } else { "  " }
+    if slot >= UPGRADE_COUNT {
+        return "${prefix}[SPACE] LAUNCH SECTOR ${level_number(w.sector)} >>>"
+    }
+    let names: [str; 6] = ["WEAPONS", "SHIELD", "HULL", "NOVA STOCK", "NOVA BLAST", "THRUSTERS"]
+    let lv = upgrade_level(w.upgrade_rank(slot))
+    let cost = w.upgrade_cost(slot)
+    let price = if cost > 0 { "${cost}CR" } else { "MAX" }
+    let delta = w.upgrade_delta_text(slot)
+    "$prefix[${slot + 1}] ${names[slot]} ($lv) $price - $delta"
+}
+
+priv fn hangar_row_offset(slot: u64) -> i64 {
+    if slot >= UPGRADE_COUNT { 4 } else { slot.to_i64() - 3 }
+}
+
+/// Visible screen rectangles for the six Ship Upgrade Bay rows plus the Launch row (`0..=6`).
+pub fn terminal_hangar_rects(g: Game, cols: i64, rows: i64) -> [TermRect; 7] {
+    let big = !g.classic && is_big(cols, rows)
+    let (sw, sh, ox, oy) = if g.classic {
+        (g.frame.width, g.frame.height, g.frame.left.to_i64(), g.frame.top.to_i64())
+    } else {
+        (cols, rows, 0i64, 0i64)
+    }
+    let rects: [TermRect; 7] = [TermRect {}; 7]
+    for i in 0..7u64 {
+        let text = hangar_row_text(g.world, i, g.upgrade_pick == i.to_i32())
+        let at = hangar_row_offset(i)
+        if !big {
+            let size = text.len().to_i64()
+            let left = (sw - size) / 2
+            rects[i] = TermRect { x: ox + left - 1, y: oy + sh / 2 + at, w: size + 2, h: 1 }
+        } else {
+            let size = text.len().to_i64() * BIG_COLS
+            let left = (sw - size) / 2
+            let top = sh / 2 + at * (BIG_ROWS + 1) - 6
+            rects[i] = TermRect { x: ox + left - 2, y: oy + top, w: size + 3, h: BIG_ROWS }
+        }
+    }
+    rects
+}
+
+/// Which Ship Upgrade Bay row (`0..=5` systems, `6` Launch) lies under zero-based `(col, row)`, or `.None`.
+pub fn terminal_hangar_hit(g: Game, cols: i64, rows: i64, col: i64, row: i64) -> Option<i32> {
+    let rects = terminal_hangar_rects(g, cols, rows)
+    for i in 0..7u64 {
+        if rects[i].contains(col, row) { return .Some(i.to_i32()) }
+    }
+    .None
+}
+
 /// Whether the rendered look has room for big letters.
 priv fn is_big(cols: i64, rows: i64) -> bool { cols >= BIG_WINDOW_COLS && rows >= BIG_WINDOW_ROWS }
 
@@ -99,6 +184,9 @@ priv fn draw_foe(mut s: Screen, f: Foe, w: World) {
         .Gunner => { s.put(x + 1, y - 1, flame, 0xFF7A3C); s.put(x + 5, y - 1, flame, 0xFF7A3C) }
         .Striker => { s.put(x + 1, y - 1, flame, 0x48D0FF); s.put(x + 4, y - 1, flame, 0x48D0FF) }
         .Cruiser => { s.put(x + 1, y - 1, flame, 0xFF9442); s.put(x + 7, y - 1, flame, 0xFF9442) }
+        .Viper => { s.put(x + 1, y - 1, flame, 0xFF9042); s.put(x + 4, y - 1, flame, 0xFF9042) }
+        .Bomber => { s.put(x + 1, y - 1, flame, 0xFF8832); s.put(x + 6, y - 1, flame, 0xFF8832) }
+        .Missile => s.put(x + 1, y - 1, flame, 0xFFAE38)
         _ => {}
     }
     for row in 0..rows.len() {
@@ -243,32 +331,7 @@ priv fn draw_beams(mut s: Screen, w: World, left: f32, top: f32, zoom: f32) {
     }
 }
 
-priv fn draw_world(mut s: Screen, w: World, reduced_motion: bool) {
-    if is_surface(w.sector) {
-        draw_nebula(mut s, w)
-        draw_canyon(mut s, w)
-    } else {
-        draw_sky(mut s, w, reduced_motion)
-    }
-    draw_lane_classic(mut s, w)
-    draw_beams(mut s, w, 0.0, 0.0, 1.0)
-    for d in w.drops {
-        let (glyph, ink) = match d.kind { .Gun => ("^", GREEN), .Shield => ("+", ICE), .Bomb => ("*", GOLD) }
-        let x = cell_of(d.x)
-        let y = cell_of(d.y)
-        let open = w.step / 8 % 2 == 0
-        s.put(x, y, if open { '<' } else { '[' }, ink)
-        s.write(x + 1, y, glyph, WHITE)
-        s.put(x + 2, y, if open { '>' } else { ']' }, ink)
-    }
-    for f in w.foes { draw_foe(mut s, f, w) }
-    for shot in w.shots {
-        let char: u8 = if shot.dx < 0 { '\\' } else if shot.dx > 0 { '/' } else { '|' }
-        s.put(cell_of(shot.x), cell_of(shot.y) + 1, ':', 0x5A9A4A)
-        s.put(cell_of(shot.x), cell_of(shot.y), char, 0xD8FFB0)
-    }
-    for spark in w.sparks { draw_spark(mut s, spark) }
-    draw_ship(mut s, w)
+priv fn draw_foe_shots(mut s: Screen, w: World, reduced_motion: bool) {
     let fac_ink: u32 = match level_faction(w.sector) {
         .Machines => GOLD
         .SpaceAliens => GREEN
@@ -293,9 +356,39 @@ priv fn draw_world(mut s: Screen, w: World, reduced_motion: bool) {
             s.put(cell_of(shot.x), cell_of(shot.y), if hot { 'O' } else { 'o' }, if hot { 0xFFD0D8 } else { RED })
         }
     }
+}
+
+priv fn draw_world(mut s: Screen, w: World, reduced_motion: bool) {
+    if is_surface(w.sector) {
+        draw_nebula(mut s, w)
+        draw_canyon(mut s, w)
+    } else {
+        draw_sky(mut s, w, reduced_motion)
+    }
+    draw_lane_classic(mut s, w)
+    draw_beams(mut s, w, 0.0, 0.0, 1.0)
+    for d in w.drops {
+        let (glyph, ink) = match d.kind { .Gun => ("^", GREEN), .Shield => ("+", ICE), .Bomb => ("*", GOLD) }
+        let x = cell_of(d.x)
+        let y = cell_of(d.y)
+        let pulse = w.step / 8 % 2 == 0
+        let glow: u8 = if pulse { '.' } else { ' ' }
+        s.put(x, y, glow, ink)
+        s.write(x + 1, y, glyph, if pulse { WHITE } else { ink })
+        s.put(x + 2, y, glow, ink)
+    }
+    for f in w.foes { draw_foe(mut s, f, w) }
+    for shot in w.shots {
+        let char: u8 = if shot.dx < 0 { '\\' } else if shot.dx > 0 { '/' } else { '|' }
+        s.put(cell_of(shot.x), cell_of(shot.y) + 1, ':', 0x5A9A4A)
+        s.put(cell_of(shot.x), cell_of(shot.y), char, 0xD8FFB0)
+    }
+    for spark in w.sparks { draw_spark(mut s, spark) }
     for p in w.prizes {
         s.write(cell_of(p.x), cell_of(p.y), "+${p.points}", dim(GOLD, 100 - p.age.to_i64() * 3 / 2))
     }
+    draw_ship(mut s, w)
+    draw_foe_shots(mut s, w, reduced_motion)
 }
 
 /// `####----` with `full` of `size` filled in.
@@ -336,10 +429,19 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
         let lines = if big { BIG_ROWS + 1 } else { 1 }
         s.message(big, s.height * 2 / 5 / lines, state, ICE)
     }
+    if g.clock < g.ost_until {
+        let ost = if g.soundtrack == 0 { "OST: AMIGA CRUISE" } else { "OST: CHILLWAVE" }
+        let lines = if big { BIG_ROWS + 1 } else { 1 }
+        s.message(big, s.height * 2 / 5 / lines + 1, ost, GOLD)
+    }
     if g.clock < g.motion_until {
         let state = if g.reduced_motion { "MOTION: REDUCED" } else { "MOTION: FULL" }
         let lines = if big { BIG_ROWS + 1 } else { 1 }
         s.message(big, s.height * 2 / 5 / lines - 1, state, if g.reduced_motion { GOLD } else { ICE })
+    }
+    if g.clock < g.save_warn_until && !g.save_warning.is_empty() {
+        let lines = if big { BIG_ROWS + 1 } else { 1 }
+        s.message(big, s.height * 2 / 5 / lines - 2, g.save_warning, RED)
     }
     match g.phase {
         .Title => {
@@ -356,14 +458,52 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
             s.message(big, -1, "steer: WASD/arrows/mouse   bomb: space   pause: P", TEXT)
             s.message(big, 0, "graze bullets on your wings to ignite OVERDRIVE", GREEN)
             s.difficulty(big, 1, g.difficulty)
-            s.message(big, 2, "catch  <^> gun  <+> shield  <*> bomb", GREEN)
-            s.message(big, 3, if g.classic { "M: sound   R: motion   V: rendered look" } else { "M: sound   R: motion   V: plain look" }, FAINT)
-            s.message(big, 5, "[ press SPACE to launch ]", if blink { ICE } else { FAINT })
+            s.message(big, 2, "earn CREDITS in flight to upgrade your VALKYRIE-IX", GREEN)
+            let ost = if g.soundtrack == 0 { "AMIGA CRUISE" } else { "CHILLWAVE" }
+            s.message(big, 3, if g.classic { "K: catalog   M: sound   O: $ost   R: motion   V: rendered" } else { "K: catalog   M: sound   O: $ost   R: motion   V: plain" }, FAINT)
+            s.message(big, 5, "[ press SPACE to launch   |   K: asset catalog ]", if blink { ICE } else { FAINT })
             if g.classic { s.message(big, 7, g.profile.next_goal(g.clock / (6 * STEPS_PER_SECOND)), FAINT) }
         }
+        .Catalog => {
+            let tab = g.cat_tab
+            let idx = g.cat_index
+            let count = catalog_count(tab)
+            let accent: u32 = match tab { 0 => ICE, 1 => RED, 2 => GREEN, _ => GOLD }
+            let tabs_line = "${if tab == 0 { ">[1]SHIP<" } else { " [1]SHIP " }} ${if tab == 1 { ">[2]ENEMIES<" } else { " [2]ENEMIES " }} ${if tab == 2 { ">[3]SOUNDS<" } else { " [3]SOUNDS " }} ${if tab == 3 { ">[4]OST<" } else { " [4]OST " }}"
+            s.message(big, -7, "=== STARFALL ASSET CATALOG // ${catalog_tab_name(tab)} ===", GOLD)
+            s.message(big, -6, tabs_line, accent)
+            if !big {
+                if tab == 0 {
+                    let spr: Vec<str> = if idx == 13 { [" .^. "] } else if idx == 14 { [" .+.   .*. "] } else { ship_sprite(0) }
+                    let top_y = s.height / 2 - 4
+                    for r in 0..spr.len() { s.center(top_y + r.to_i64(), spr[r], ICE) }
+                } else if tab == 1 {
+                    let (mk, design) = catalog_enemy_kind(idx)
+                    let spr: Vec<str> = if mk is .Some(kind) { kind.sprite(0, design) }
+                        else if idx == 21 { PartKind.LeftTurret.sprite(true) }
+                        else { PartKind.ShieldPod.sprite(true) }
+                    let max_r = std.num.min(spr.len(), 5)
+                    let top_y = s.height / 2 - 4
+                    for r in 0..max_r { s.center(top_y + r.to_i64(), spr[r], RED) }
+                } else if tab == 2 {
+                    let lvl = (g.cat_pulse * 16 / 42).to_i64()
+                    s.center(s.height / 2 - 3, "AUDIO PULSE [${bar(lvl, 16)}]", GREEN)
+                } else {
+                    let beat = if g.reduced_motion { 8i64 } else { 4 + ((g.clock / 6) % 12).to_i64() }
+                    s.center(s.height / 2 - 3, "LIVE STREAM [${bar(beat, 16)}]", GOLD)
+                }
+            }
+            s.message(big, 1, "[${idx + 1}/$count] ${catalog_item_title(tab, idx)}", WHITE)
+            s.message(big, 2, catalog_item_subtitle(tab, idx), accent)
+            s.message(big, 3, catalog_item_spec1(tab, idx), TEXT)
+            s.message(big, 4, catalog_item_spec2(tab, idx), FAINT)
+            s.message(big, 5, catalog_item_action(tab, idx, g.soundtrack), GREEN)
+            s.message(big, 6, "1-4/A/D: TAB  |  W/S: BROWSE  |  SPACE: PREVIEW  |  ESC/K: TITLE", FAINT)
+        }
         .Paused => {
+            let ost = if g.soundtrack == 0 { "AMIGA CRUISE" } else { "CHILLWAVE" }
             s.message(big, -2, "= PAUSED =", GOLD)
-            s.message(big, -1, "1 2 music    3 4 effects", FAINT)
+            s.message(big, -1, "1 2 music   3 4 effects   O: OST [$ost]", FAINT)
             s.message(big, 0, if g.reduced_motion { "R: reduced motion [ON]" } else { "R: reduced motion [OFF]" }, if g.reduced_motion { GOLD } else { FAINT })
             s.message(big, 1, "P to go on, T for the title, Q to quit", TEXT)
         }
@@ -371,6 +511,10 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
             let won = g.last_shot_win()
             s.message(big, -4, if won { "===  THE ARCHITECT FALLS  ===" } else { "=== GAME OVER ===" }, if won { GOLD } else { RED })
             s.result(g, big)
+            if !won {
+                let cause = w.last_hit_summary()
+                if !cause.is_empty() { s.message(big, 0, cause, RED) }
+            }
             s.message(big, 1, if won { g.run_summary() } else { g.retry_goal() }, GREEN)
             let retry = faction_from_id(g.start_faction)
             s.message(big, 3, "retry [C]: ACT ${retry.act_roman()} ${retry.name()}", ICE)
@@ -387,18 +531,25 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
                 return
             }
             if g.upgrading {
-                s.message(big, -3, "=== STAGE CLEAR: SHIP UPGRADE ===", GOLD)
-                let p0 = if g.upgrade_pick == 0 { "> " } else { "  " }
-                let p1 = if g.upgrade_pick == 1 { "> " } else { "  " }
-                let p2 = if g.upgrade_pick == 2 { "> " } else { "  " }
-                let l0 = upgrade_level(w.upg_fire)
-                let l1 = upgrade_level(w.upg_hull)
-                let l2 = upgrade_level(w.upg_engine)
-                let fire = if w.upg_fire == MAX_UPGRADE - 1 { "5-WAY GUN" } else { "FASTER FIRE + GUN" }
-                s.message(big, -1, "$p0[1] RAPID FIRE ($l0)  - $fire", if g.upgrade_pick == 0 { WHITE } else { GREEN })
-                s.message(big, 0, "$p1[2] AEGIS HULL ($l1) - +1 HULL + FULL SHIELD", if g.upgrade_pick == 1 { WHITE } else { ICE })
-                s.message(big, 1, "$p2[3] THRUSTERS ($l2)  - +SPEED + 2 BOMBS", if g.upgrade_pick == 2 { WHITE } else { GOLD })
-                s.message(big, 3, "PRESS 1/2/3 OR ARROWS + SPACE TO INSTALL", if g.hangar_ready() { WHITE } else { FAINT })
+                s.message(big, -6, "=== VALKYRIE-IX UPGRADE BAY  |  ${w.credits} CR ===", GOLD)
+                let cd_s = w.bomb_cooldown_steps() / STEPS_PER_SECOND
+                let rad = if w.upg_blast >= MAX_UPGRADE { "FULL" } else { "${w.bomb_radius()}C" }
+                s.message(big, -5, "HP ${w.lives}/${w.max_lives()}  SHD ${w.shield}/${w.max_shield()}  GUN ${w.gun}/${w.max_gun()}  NOVA ${w.bombs}/${w.max_bombs()} ($rad/${cd_s}S)", ICE)
+                let colors: [u32; 6] = [GREEN, ICE, RED, GOLD, GOLD, BLUE]
+                for i in 0..UPGRADE_COUNT {
+                    let sel = g.upgrade_pick == i.to_i32()
+                    let can = w.can_buy_upgrade(i)
+                    let ink = if sel { WHITE } else if can { colors[i] } else { FAINT }
+                    s.message(big, hangar_row_offset(i), hangar_row_text(w, i, sel), ink)
+                }
+                let lsel = g.upgrade_pick == HANGAR_LAUNCH
+                s.message(big, hangar_row_offset(UPGRADE_COUNT), hangar_row_text(w, UPGRADE_COUNT, lsel),
+                          if !g.hangar_ready() { FAINT } else if lsel { GOLD } else { ICE })
+                if w.change_left > 0 && !w.change_text.is_empty() {
+                    s.message(big, 5, "INSTALLED: ${w.change_text}", GREEN)
+                } else {
+                    s.message(big, 5, "1-6 / CLICK INSTALL  |  ENTER / SPACE CONFIRM  |  L LAUNCH", FAINT)
+                }
                 return
             }
             let zoom = if g.classic { 1.0 } else { g.frame.zoom }
@@ -409,15 +560,6 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
                 let x = left + (cell_of(shot.x).to_f32() + 0.5 + 2.0 * shot.guide.to_f32()) * zoom
                 let y = top + (cell_of(shot.y).to_f32() + 0.5) * zoom
                 s.put(x.to_i64(), y.to_i64(), if shot.guide < 0 { '>' } else { '<' }, ICE)
-            }
-            if w.graze_flash > 0 {
-                let tag = if w.graze_gain > 0 { "GRAZE +${w.graze_gain}%" } else { "GRAZE" }
-                let x = (left + (cell_of(w.ship_x) + 2).to_f32() * zoom).to_i64()
-                let y = (top + (cell_of(w.ship_y) + 1).to_f32() * zoom).to_i64()
-                let pad = (5.0 * zoom).to_i64()
-                let ox = if x < s.width / 2 { x + pad } else { x - pad - tag.len().to_i64() }
-                s.clear_box(ox, y, tag.len().to_i64(), 1)
-                s.write(ox, y, tag, ICE)
             }
             // Live Overdrive & Graze readout (right side) + Chain readout (left side).
             let oy: i64 = if big { BIG_ROWS + 1 } else if g.classic || s.width >= 120 { 2 } else { 3 }
@@ -433,6 +575,22 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
                 let ox = std.num.max(s.width - tag.len().to_i64() - 1, 1)
                 s.clear_box(ox - 1, oy, tag.len().to_i64() + 2, 1)
                 s.write(ox, oy, tag, if w.overdrive >= 75 { GOLD } else { ICE })
+            }
+            // Keep confirmed graze feedback tucked beneath the Drive readout, never over the ship or live shots.
+            if w.graze_flash > 0 {
+                let tag = if w.graze_gain > 0 { "GRAZE +${w.graze_gain}%" } else { "GRAZE" }
+                let ox = std.num.max(s.width - tag.len().to_i64() - 1, 1)
+                let gy = oy + 1
+                s.clear_box(ox - 1, gy, tag.len().to_i64() + 2, 1)
+                s.write(ox, gy, tag, ICE)
+            }
+            // Post-pickup / stat-change confirmation tucked cleanly at top-left, clear of the ship & threats.
+            if w.change_left > 0 && !w.change_text.is_empty() {
+                let c_ink: u32 = match w.change_stat { 1 => GREEN, 2 => ICE, 3 => RED, 4 | 5 | 7 => GOLD, _ => WHITE }
+                let cy = oy + 1
+                let cx: i64 = if g.classic { 1 } else { g.frame.left.to_i64() + 1 }
+                s.clear_box(cx - 1, cy, w.change_text.len().to_i64() + 2, 1)
+                s.write(cx, cy, w.change_text, c_ink)
             }
             // Live chain multiplier readout matching the OpenGL window's chain meter.
             if w.combo >= 2 {
@@ -460,7 +618,11 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
                 let hint = w.notice == "SKIM SHOTS WITH WINGS" || w.notice == "FOLLOW THE GAP"
                 s.message(big, -(s.height / 6 / lines), w.notice, if danger { RED } else if hint { ICE } else if w.notice.starts_with("*") { GREEN } else { GOLD })
             }
-            if g.clock < g.toast_until { s.message(big, if big { 3 } else { s.height / 4 }, "MEDAL: ${g.toast}", GOLD) }
+            // Keep medal toast above the ship's highest flight row so it never obscures the nose at 80x24.
+            if g.clock < g.toast_until {
+                if big { s.message(true, -5, "MEDAL: ${g.toast}", GOLD) }
+                else { s.center(if g.classic { 4 } else { 5 }, "MEDAL: ${g.toast}", GOLD) }
+            }
             for f in w.foes {
                 if f.kind != .Boss { continue }
                 if big {
@@ -585,12 +747,17 @@ priv fn draw_big_gauges(mut s: Screen, g: Game, left: i64, width: i64, low: i64)
         s.write(x + i * 4, low + 1, "/A\\", ICE)
         s.write(x + i * 4, low + 2, "V V", BLUE)
     }
-    let x = s.big_label(x + w.lives.to_i64() * 4 + 4, low, "SHIELD", MAX_SHIELD.to_i64() * 5)
-    s.big_bar(x, low, w.shield.to_i64(), MAX_SHIELD.to_i64(), 4, BLUE)
-    let x = s.big_label(x + MAX_SHIELD.to_i64() * 5 + 4, low, "GUN", MAX_GUN.to_i64() * 5)
-    s.big_bar(x, low, w.gun.to_i64(), MAX_GUN.to_i64(), 4, GREEN)
-    let x = s.big_label(x + MAX_GUN.to_i64() * 5 + 4, low, "BOMBS", 8)
-    s.write_big(x, low, "${w.bombs}", GOLD)
+    let sh_cap = w.max_shield().to_i64()
+    let sh_ink = if w.change_left > 0 && w.change_stat == 2 { WHITE } else { BLUE }
+    let x = s.big_label(x + w.lives.to_i64() * 4 + 4, low, "SHIELD", sh_cap * 5)
+    s.big_bar(x, low, w.shield.to_i64(), sh_cap, 4, sh_ink)
+    let gn_cap = w.max_gun().to_i64()
+    let gn_ink = if w.change_left > 0 && w.change_stat == 1 { WHITE } else { GREEN }
+    let x = s.big_label(x + sh_cap * 5 + 4, low, "GUN", gn_cap * 5)
+    s.big_bar(x, low, w.gun.to_i64(), gn_cap, 4, gn_ink)
+    let x = s.big_label(x + gn_cap * 5 + 4, low, "NOVA", 14)
+    let nova_txt = if w.bomb_cd > 0 { "${w.bombs}/${w.max_bombs()} CD" } else { "${w.bombs}/${w.max_bombs()}" }
+    s.write_big(x, low, nova_txt, if w.change_left > 0 && w.change_stat == 4 { WHITE } else if w.bomb_cd > 0 { FAINT } else { GOLD })
 }
 
 /// The gauges above and below the playfield.
@@ -606,10 +773,17 @@ priv fn draw_gauges(mut s: Screen, g: Game, left: i64, width: i64, top: i64, low
     if left + width - progress.len().to_i64() - label.len().to_i64() - 1 < after_best { label = level }
     let _ = gauge(mut s, left + width - progress.len().to_i64() - label.len().to_i64() - 1, top, label, progress, GOLD)
 
-    let x = gauge(mut s, left, low, "SHIPS", repeat("A ", w.lives), ICE)
-    let x = gauge(mut s, x, low, "SHIELD", "[${bar(w.shield.to_i64(), MAX_SHIELD.to_i64())}]", BLUE)
-    let x = gauge(mut s, x, low, "GUN", "[${bar(w.gun.to_i64(), MAX_GUN.to_i64())}]", GREEN)
-    let _ = gauge(mut s, x, low, "BOMBS", "${w.bombs}", GOLD)
+    let hp_ink = if w.change_left > 0 && w.change_stat == 3 { WHITE } else { ICE }
+    let sh_ink = if w.change_left > 0 && w.change_stat == 2 { WHITE } else { BLUE }
+    let gn_ink = if w.change_left > 0 && w.change_stat == 1 { WHITE } else { GREEN }
+    let bm_ink = if w.change_left > 0 && (w.change_stat == 4 || w.change_stat == 5) { WHITE } else if w.bomb_cd > 0 { FAINT } else { GOLD }
+    let cr_ink = if w.change_left > 0 && w.change_stat == 7 { WHITE } else { GOLD }
+    let x = gauge(mut s, left, low, "HP", "${w.lives}/${w.max_lives()}", hp_ink)
+    let x = gauge(mut s, x, low, "SHD", "[${bar(w.shield.to_i64(), w.max_shield().to_i64())}]", sh_ink)
+    let x = gauge(mut s, x, low, "GUN", "[${bar(w.gun.to_i64(), w.max_gun().to_i64())}]", gn_ink)
+    let nova = if w.bomb_cd > 0 { "${w.bombs}/${w.max_bombs()}(${(w.bomb_cd + 59) / 60}s)" } else { "${w.bombs}/${w.max_bombs()}" }
+    let x = gauge(mut s, x, low, "NOVA", nova, bm_ink)
+    let _ = gauge(mut s, x, low, "CR", "${w.credits}", cr_ink)
 }
 
 /// Everything a frame is drawn on.
@@ -627,13 +801,27 @@ pub fn Stage.new() -> Stage { Stage { text: Screen.new(), field: Screen.new(), s
 
 /// Draws everything for a window of `cols` by `rows`.
 pub fn Stage.draw(mut s: Stage, mut g: Game, cols: i64, rows: i64) needs { std.tasks.Tasks } {
-    if !g.picked { g.classic = cols < RENDER_COLS || rows < RENDER_ROWS }
-    let .Some(frame) = frame_for(cols, rows, g.classic) else {
+    g.term_cols = cols
+    g.term_rows = rows
+    let frozen = g.phase != .Title && g.phase != .Catalog
+    if !g.picked && !frozen { g.classic = cols < RENDER_COLS || rows < RENDER_ROWS }
+    let maybe = if frozen {
+        frame_for_world(cols, rows, g.classic, g.world.width, g.world.height)
+    } else {
+        frame_for(cols, rows, g.classic)
+    }
+    let .Some(frame) = maybe else {
         g.pause()
         s.plain = true
         s.text.reset(cols, rows)
+        let need_cols = if !frozen { MIN_COLS }
+            else if g.classic { std.num.max(MIN_COLS, g.world.width + EXTRA_COLS) }
+            else { std.num.max(MIN_COLS, g.world.width) }
+        let need_rows = if !frozen { MIN_ROWS }
+            else if g.classic { std.num.max(MIN_ROWS, g.world.height + EXTRA_ROWS) }
+            else { std.num.max(MIN_ROWS, g.world.height + 2) }
         s.text.center(rows / 2 - 1, "Starfall needs a bigger window:", TEXT)
-        s.text.center(rows / 2, "at least $MIN_COLS by $MIN_ROWS, this is $cols by $rows", TEXT)
+        s.text.center(rows / 2, "at least $need_cols by $need_rows, this is $cols by $rows", TEXT)
         return
     }
     g.fit(frame)
@@ -670,12 +858,6 @@ priv fn Stage.draw_rendered(mut s: Stage, g: Game, cols: i64, rows: i64) needs {
         let y = f.top + p.y.to_f32() / CELL.to_f32() * f.zoom
         let ink = dim(GOLD, 100 - p.age.to_i64() * 3 / 2)
         if big { s.text.write_big(x.to_i64(), y.to_i64(), "+${p.points}", ink) } else { s.text.write(x.to_i64(), y.to_i64(), "+${p.points}", ink) }
-    }
-    for d in w.drops {
-        let (tag, ink) = match d.kind { .Gun => ("GUN", GREEN), .Shield => ("SHLD", ICE), .Bomb => ("BOMB", GOLD) }
-        let x = (f.left + (d.x.to_f32() / CELL.to_f32() + 1.5) * f.zoom).to_i64() - tag.len().to_i64() / 2
-        let y = (f.top + (d.y.to_f32() / CELL.to_f32() + 2.0) * f.zoom).to_i64()
-        s.text.write(x, y, tag, ink)
     }
     draw_messages(mut s.text, g, big)
     let (left, width) = (f.left.to_i64() + 1, (f.width.to_f32() * f.zoom).to_i64() - 2)

@@ -1,0 +1,349 @@
+/// Starfall Binary Mesh (`.sfbm` v1) loader for the Blender -> Starfall 3D asset pipeline.
+///
+/// Format (little-endian):
+///   - Header (12 bytes): magic "SFBM", version u16 = 1, mat_count u16, vert_count u16, face_count u16
+///   - Materials (mat_count * 6 bytes): r u8, g u8, b u8, pad u8, shine_q8 u16 (shine = shine_q8 / 256.0)
+///   - Vertices (vert_count * 6 bytes): x_q9 i16, y_q9 i16, z_q9 i16 (coord = q9 / 512.0)
+///   - Faces (face_count * 8 bytes): i0 u16, i1 u16, i2 u16, mat_idx u16 (outward right-handed winding)
+namespace starfall
+
+/// Canonical slot names for all 41 meshes rendered by Starfall (GPU + Terminal).
+pub const MODEL_SLOTS: [str; 41] = [
+    "ship", "scout", "weaver", "dart", "gunner",
+    "rock_1", "rock_2", "rock_3", "rock_4",
+    "boss_warden", "boss_hive", "boss_dreadnought", "drop_gun",
+    "striker", "cruiser", "turret", "boss_foundry",
+    "boss_turret", "boss_shield", "crystal_rock", "boss_manta", "boss_architect",
+    "bulwark", "gunship", "drop_shield", "drop_bomb",
+    "ship_guns_1", "ship_guns_2", "ship_shield_1", "ship_shield_2",
+    "ship_hull_1", "ship_hull_2", "ship_nova_1", "ship_nova_2",
+    "ship_thrust_1", "ship_thrust_2",
+    "viper", "bomber", "outpost", "silo", "missile",
+]
+
+priv const SFBM_VERSION: u64 = 1
+priv const MAX_SFBM_MATS: u64 = 256
+priv const MAX_SFBM_VERTS: u64 = 16384
+priv const MAX_SFBM_FACES: u64 = 16384
+
+@inline
+priv fn read_u16_le(bytes: [u8], at: u64) -> u64 {
+    bytes[at].to_u64() | (bytes[at + 1].to_u64() << 8)
+}
+
+@inline
+priv fn read_i16_le(bytes: [u8], at: u64) -> i64 {
+    let raw = read_u16_le(bytes, at).to_i64()
+    if raw >= 32768 { raw - 65536 } else { raw }
+}
+
+/// Decodes a validated `.sfbm` v1 mesh into a `Model` ready for both OpenGL and Terminal renderers.
+pub fn decode_sfbm(bytes: [u8]) -> Option<Model> {
+    if bytes.len() < 12 { return .None }
+    if bytes[0] != 'S' || bytes[1] != 'F' || bytes[2] != 'B' || bytes[3] != 'M' { return .None }
+    let ver = read_u16_le(bytes, 4)
+    if ver != SFBM_VERSION { return .None }
+    let mat_count = read_u16_le(bytes, 6)
+    let vert_count = read_u16_le(bytes, 8)
+    let face_count = read_u16_le(bytes, 10)
+    if mat_count == 0 || mat_count > MAX_SFBM_MATS { return .None }
+    if vert_count < 3 || vert_count > MAX_SFBM_VERTS { return .None }
+    if face_count == 0 || face_count > MAX_SFBM_FACES { return .None }
+    let expected = 12 + mat_count * 6 + vert_count * 6 + face_count * 8
+    if bytes.len() != expected { return .None }
+
+    let mat_ink: Vec<Rgb> = Vec.with_capacity<Rgb>(mat_count)
+    let mat_shine: Vec<f32> = Vec.with_capacity<f32>(mat_count)
+    let cursor: u64 = 12
+    for _ in 0..mat_count {
+        let r = bytes[cursor].to_f32() / 255.0
+        let g = bytes[cursor + 1].to_f32() / 255.0
+        let b = bytes[cursor + 2].to_f32() / 255.0
+        let shine = read_u16_le(bytes, cursor + 4).to_f32() / 256.0
+        mat_ink.push(Rgb { r, g, b })
+        mat_shine.push(shine)
+        cursor += 6
+    }
+
+    let verts: Vec<V3> = Vec.with_capacity<V3>(vert_count)
+    for _ in 0..vert_count {
+        let x = read_i16_le(bytes, cursor).to_f32() / 512.0
+        let y = read_i16_le(bytes, cursor + 2).to_f32() / 512.0
+        let z = read_i16_le(bytes, cursor + 4).to_f32() / 512.0
+        verts.push(v3(x, y, z))
+        cursor += 6
+    }
+
+    let faces: Vec<Face> = Vec.with_capacity<Face>(face_count)
+    for _ in 0..face_count {
+        let i0 = read_u16_le(bytes, cursor)
+        let i1 = read_u16_le(bytes, cursor + 2)
+        let i2 = read_u16_le(bytes, cursor + 4)
+        let mid = read_u16_le(bytes, cursor + 6)
+        cursor += 8
+        if i0 >= vert_count || i1 >= vert_count || i2 >= vert_count || mid >= mat_count { return .None }
+        let a = verts[i0]
+        let b = verts[i1]
+        let c = verts[i2]
+        let raw_n = b.minus(a).cross(c.minus(a))
+        if raw_n.dot(raw_n) < 0.000000000001 { continue }
+        faces.push(Face { a, b, c, normal: raw_n.unit(), ink: mat_ink[mid], shine: mat_shine[mid] })
+    }
+    if faces.is_empty() { return .None }
+    .Some(Model { faces })
+}
+
+priv fn b64_val(ch: u8) -> i32 {
+    if ch >= 'A' && ch <= 'Z' { return (ch - 'A').to_i32() }
+    if ch >= 'a' && ch <= 'z' { return (ch - 'a').to_i32() + 26 }
+    if ch >= '0' && ch <= '9' { return (ch - '0').to_i32() + 52 }
+    if ch == '+' { return 62 }
+    if ch == '/' { return 63 }
+    -1
+}
+
+/// Decodes standard RFC 4648 base64 (ignoring ASCII whitespace) for baked `.sfbm` payloads.
+pub fn decode_base64(text: str) -> Option<Vec<u8>> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(text.len() * 3 / 4 + 4)
+    let buf: u32 = 0
+    let bits: u32 = 0
+    let padded = false
+    for i in 0..text.len() {
+        let ch = text.byte(i)
+        if ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t' { continue }
+        if ch == '=' {
+            padded = true
+            continue
+        }
+        if padded { return .None }
+        let v = b64_val(ch)
+        if v < 0 { return .None }
+        buf = (buf << 6) | v.to_u32()
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.push(((buf >> bits) & 0xFFu32).to_u8())
+        }
+    }
+    .Some(out)
+}
+
+/// Replaces one named slot in `Models` with a custom `Model`. Returns `false` for unknown slot names.
+pub fn Models.apply_override(mut m: Models, name: str, move model: Model) -> bool {
+    if name == "ship" { m.ship = move model; return true }
+    if name == "scout" { m.scout = move model; return true }
+    if name == "weaver" { m.weaver = move model; return true }
+    if name == "dart" { m.dart = move model; return true }
+    if name == "gunner" { m.gunner = move model; return true }
+    if name == "rock_1" && m.rocks.len() > 0 { m.rocks[0] = move model; return true }
+    if name == "rock_2" && m.rocks.len() > 1 { m.rocks[1] = move model; return true }
+    if name == "rock_3" && m.rocks.len() > 2 { m.rocks[2] = move model; return true }
+    if name == "rock_4" && m.rocks.len() > 3 { m.rocks[3] = move model; return true }
+    if name == "boss_warden" && m.bosses.len() > 0 { m.bosses[0] = move model; return true }
+    if name == "boss_hive" && m.bosses.len() > 1 { m.bosses[1] = move model; return true }
+    if name == "boss_dreadnought" && m.bosses.len() > 2 { m.bosses[2] = move model; return true }
+    if name == "drop_gun" { m.crystal = move model; return true }
+    if name == "striker" { m.striker = move model; return true }
+    if name == "cruiser" { m.cruiser = move model; return true }
+    if name == "turret" { m.turret = move model; return true }
+    if name == "boss_foundry" && m.bosses.len() > 3 { m.bosses[3] = move model; return true }
+    if name == "boss_turret" { m.boss_turret = move model; return true }
+    if name == "boss_shield" { m.boss_shield = move model; return true }
+    if name == "crystal_rock" { m.crystal_rock = move model; return true }
+    if name == "boss_manta" && m.bosses.len() > 4 { m.bosses[4] = move model; return true }
+    if name == "boss_architect" && m.bosses.len() > 5 { m.bosses[5] = move model; return true }
+    if name == "bulwark" { m.bulwark = move model; return true }
+    if name == "gunship" { m.gunship = move model; return true }
+    if name == "drop_shield" { m.drop_shield = move model; return true }
+    if name == "drop_bomb" { m.drop_bomb = move model; return true }
+    if name == "ship_guns_1" { m.ship_guns_1 = move model; return true }
+    if name == "ship_guns_2" { m.ship_guns_2 = move model; return true }
+    if name == "ship_shield_1" { m.ship_shield_1 = move model; return true }
+    if name == "ship_shield_2" { m.ship_shield_2 = move model; return true }
+    if name == "ship_hull_1" { m.ship_hull_1 = move model; return true }
+    if name == "ship_hull_2" { m.ship_hull_2 = move model; return true }
+    if name == "ship_nova_1" { m.ship_nova_1 = move model; return true }
+    if name == "ship_nova_2" { m.ship_nova_2 = move model; return true }
+    if name == "ship_thrust_1" { m.ship_thrust_1 = move model; return true }
+    if name == "ship_thrust_2" { m.ship_thrust_2 = move model; return true }
+    if name == "viper" { m.viper = move model; return true }
+    if name == "bomber" { m.bomber = move model; return true }
+    if name == "outpost" { m.outpost = move model; return true }
+    if name == "silo" { m.silo = move model; return true }
+    if name == "missile" { m.missile = move model; return true }
+    false
+}
+
+/// Applies all compile-time baked Blender overrides generated into `custom_models.blood`.
+pub fn Models.apply_baked(mut m: Models) {
+    for entry in baked_models() {
+        if decode_base64(entry.1) is .Some(raw) {
+            if decode_sfbm(raw.view_of()) is .Some(model) {
+                let _ = m.apply_override(entry.0, move model)
+            }
+        }
+    }
+}
+
+/// Loads any `<dir>/<slot>.sfbm` files on disk for zero-recompile live preview from Blender.
+pub fn Models.load_dir(mut m: Models, dir: str) -> u64 needs { std.sys.Fs } {
+    if dir.is_empty() { return 0 }
+    let loaded: u64 = 0
+    for slot in MODEL_SLOTS {
+        let path = std.path.join(dir, "${slot}.sfbm")
+        let raw = std.sys.Fs.read(path) catch { std.sys.IoError => continue }
+        if decode_sfbm(raw.view_of()) is .Some(model) {
+            if m.apply_override(slot, move model) { loaded += 1 }
+        }
+    }
+    loaded
+}
+
+/// Loads live `.sfbm` overrides from `$STARFALL_MODELS_DIR` when set.
+pub fn Models.load_env(mut m: Models) -> u64 needs { std.sys.Env, std.sys.Fs } {
+    let .Some(dir) = std.sys.Env.var("STARFALL_MODELS_DIR") else { return 0 }
+    m.load_dir(dir)
+}
+
+@inline
+priv fn quantize_q9(v: f32) -> i64 {
+    std.num.clamp((v * 512.0).round().to_i64(), -32768, 32767)
+}
+
+@inline
+priv fn push_i16_le(mut b: std.bytes.Bytes, v: i64) {
+    let u: u16 = if v < 0 { (v + 65536).to_u16() } else { v.to_u16() }
+    b.push_u16_le(u)
+}
+
+@inline
+priv fn rgb_u8(v: f32) -> u8 {
+    std.num.clamp((v * 255.0).round().to_i64(), 0, 255).to_u8()
+}
+
+/// Encodes a Starfall `Model` into `.sfbm` v1 bytes with consistent outward right-handed winding
+/// (ready for round-tripping into Blender via `scripts/blender/import_sfbm.py`).
+pub fn encode_sfbm(m: Model) -> Vec<u8> {
+    let mats: Vec<(u8, u8, u8, u64)> = []
+    let verts: Vec<(i64, i64, i64)> = []
+    let tris: Vec<(u64, u64, u64, u64)> = []
+    for f in m.faces {
+        let r = rgb_u8(f.ink.r)
+        let g = rgb_u8(f.ink.g)
+        let bl = rgb_u8(f.ink.b)
+        let sh = std.num.clamp((f.shine * 256.0).round().to_i64(), 0, 65535).to_u64()
+        let mid: u64 = mats.len()
+        for j in 0..mats.len() {
+            if mats[j].0 == r && mats[j].1 == g && mats[j].2 == bl && mats[j].3 == sh { mid = j; break }
+        }
+        if mid == mats.len() {
+            if mats.len() >= MAX_SFBM_MATS { mid = mats.len() - 1 }
+            else { mats.push((r, g, bl, sh)) }
+        }
+        let qa = (quantize_q9(f.a.x), quantize_q9(f.a.y), quantize_q9(f.a.z))
+        let qb = (quantize_q9(f.b.x), quantize_q9(f.b.y), quantize_q9(f.b.z))
+        let qc = (quantize_q9(f.c.x), quantize_q9(f.c.y), quantize_q9(f.c.z))
+        if qa == qb || qb == qc || qc == qa { continue }
+        let idx: [u64; 3] = [0; 3]
+        let pts: [(i64, i64, i64); 3] = [qa, qb, qc]
+        for k in 0..3u64 {
+            let found = verts.len()
+            for j in 0..verts.len() {
+                if verts[j].0 == pts[k].0 && verts[j].1 == pts[k].1 && verts[j].2 == pts[k].2 { found = j; break }
+            }
+            if found == verts.len() {
+                if verts.len() >= MAX_SFBM_VERTS { break }
+                verts.push(pts[k])
+            }
+            idx[k] = found
+        }
+        if idx[0] >= verts.len() || idx[1] >= verts.len() || idx[2] >= verts.len() { continue }
+        if tris.len() >= MAX_SFBM_FACES { break }
+        // Procedural `Model.face` may flip `f.normal` without swapping vertices; align geometric winding!
+        let geom = f.b.minus(f.a).cross(f.c.minus(f.a))
+        if geom.dot(f.normal) < 0.0 {
+            tris.push((idx[0], idx[2], idx[1], mid))
+        } else {
+            tris.push((idx[0], idx[1], idx[2], mid))
+        }
+    }
+    let b = std.bytes.Bytes.with_capacity(12 + mats.len() * 6 + verts.len() * 6 + tris.len() * 8)
+    b.push_str("SFBM")
+    b.push_u16_le(SFBM_VERSION.to_u16())
+    b.push_u16_le(mats.len().to_u16())
+    b.push_u16_le(verts.len().to_u16())
+    b.push_u16_le(tris.len().to_u16())
+    for mat in mats {
+        b.push_byte(mat.0)
+        b.push_byte(mat.1)
+        b.push_byte(mat.2)
+        b.push_byte(0)
+        b.push_u16_le(mat.3.to_u16())
+    }
+    for v in verts {
+        push_i16_le(mut b, v.0)
+        push_i16_le(mut b, v.1)
+        push_i16_le(mut b, v.2)
+    }
+    for t in tris {
+        b.push_u16_le(t.0.to_u16())
+        b.push_u16_le(t.1.to_u16())
+        b.push_u16_le(t.2.to_u16())
+        b.push_u16_le(t.3.to_u16())
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn write_slot(dir: str, name: str, model: Model) -> bool needs { std.sys.Fs } {
+    let raw = encode_sfbm(model)
+    try { std.sys.Fs.write(std.path.join(dir, "${name}.sfbm"), raw)?; true } catch { std.sys.IoError => false }
+}
+
+/// Exports all 41 built-in (or active) Starfall 3D models to `<dir>/<slot>.sfbm` for editing in Blender.
+pub fn Models.export_dir(m: Models, dir: str) -> u64 needs { std.sys.Fs } {
+    if dir.is_empty() { return 0 }
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError => return 0 }
+    let n: u64 = 0
+    if write_slot(dir, "ship", m.ship) { n += 1 }
+    if write_slot(dir, "scout", m.scout) { n += 1 }
+    if write_slot(dir, "weaver", m.weaver) { n += 1 }
+    if write_slot(dir, "dart", m.dart) { n += 1 }
+    if write_slot(dir, "gunner", m.gunner) { n += 1 }
+    if m.rocks.len() > 0 && write_slot(dir, "rock_1", m.rocks[0]) { n += 1 }
+    if m.rocks.len() > 1 && write_slot(dir, "rock_2", m.rocks[1]) { n += 1 }
+    if m.rocks.len() > 2 && write_slot(dir, "rock_3", m.rocks[2]) { n += 1 }
+    if m.rocks.len() > 3 && write_slot(dir, "rock_4", m.rocks[3]) { n += 1 }
+    if m.bosses.len() > 0 && write_slot(dir, "boss_warden", m.bosses[0]) { n += 1 }
+    if m.bosses.len() > 1 && write_slot(dir, "boss_hive", m.bosses[1]) { n += 1 }
+    if m.bosses.len() > 2 && write_slot(dir, "boss_dreadnought", m.bosses[2]) { n += 1 }
+    if write_slot(dir, "drop_gun", m.crystal) { n += 1 }
+    if write_slot(dir, "striker", m.striker) { n += 1 }
+    if write_slot(dir, "cruiser", m.cruiser) { n += 1 }
+    if write_slot(dir, "turret", m.turret) { n += 1 }
+    if m.bosses.len() > 3 && write_slot(dir, "boss_foundry", m.bosses[3]) { n += 1 }
+    if write_slot(dir, "boss_turret", m.boss_turret) { n += 1 }
+    if write_slot(dir, "boss_shield", m.boss_shield) { n += 1 }
+    if write_slot(dir, "crystal_rock", m.crystal_rock) { n += 1 }
+    if m.bosses.len() > 4 && write_slot(dir, "boss_manta", m.bosses[4]) { n += 1 }
+    if m.bosses.len() > 5 && write_slot(dir, "boss_architect", m.bosses[5]) { n += 1 }
+    if write_slot(dir, "bulwark", m.bulwark) { n += 1 }
+    if write_slot(dir, "gunship", m.gunship) { n += 1 }
+    if write_slot(dir, "drop_shield", m.drop_shield) { n += 1 }
+    if write_slot(dir, "drop_bomb", m.drop_bomb) { n += 1 }
+    if write_slot(dir, "ship_guns_1", m.ship_guns_1) { n += 1 }
+    if write_slot(dir, "ship_guns_2", m.ship_guns_2) { n += 1 }
+    if write_slot(dir, "ship_shield_1", m.ship_shield_1) { n += 1 }
+    if write_slot(dir, "ship_shield_2", m.ship_shield_2) { n += 1 }
+    if write_slot(dir, "ship_hull_1", m.ship_hull_1) { n += 1 }
+    if write_slot(dir, "ship_hull_2", m.ship_hull_2) { n += 1 }
+    if write_slot(dir, "ship_nova_1", m.ship_nova_1) { n += 1 }
+    if write_slot(dir, "ship_nova_2", m.ship_nova_2) { n += 1 }
+    if write_slot(dir, "ship_thrust_1", m.ship_thrust_1) { n += 1 }
+    if write_slot(dir, "ship_thrust_2", m.ship_thrust_2) { n += 1 }
+    if write_slot(dir, "viper", m.viper) { n += 1 }
+    if write_slot(dir, "bomber", m.bomber) { n += 1 }
+    if write_slot(dir, "outpost", m.outpost) { n += 1 }
+    if write_slot(dir, "silo", m.silo) { n += 1 }
+    if write_slot(dir, "missile", m.missile) { n += 1 }
+    n
+}
