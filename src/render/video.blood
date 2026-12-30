@@ -16,9 +16,10 @@ pub struct VideoFrame {
     reduced_motion: i32 = 0, motion_notice: i32 = 0, toast_seq: i32 = 0,
     part0: i32 = 0, part1: i32 = 0, part2: i32 = 0, part3: i32 = 0,
     faction: i32 = 0, sky_theme: i32 = 0, overdrive: i32 = 0, overdrive_left: i32 = 0, grazes: i32 = 0, start_faction: i32 = 0,
-    max_lives: i32 = 3, max_shield: i32 = 1, max_gun: i32 = 2, max_bombs: i32 = 1, credits: i32 = 0, bomb_cd: i32 = 0, bomb_radius: i32 = 16,
+    max_lives: i32 = 1, max_shield: i32 = 0, max_gun: i32 = 5, max_bombs: i32 = 0, credits: i32 = 0, bomb_cd: i32 = 0, bomb_radius: i32 = 16,
     upgrades2: i32 = 0, upg_afford: i32 = 0, change_stat: i32 = 0, change_left: i32 = 0, sector_event: i32 = 0,
-    soundtrack: i32 = 0, ost_notice: i32 = 0,
+    soundtrack: i32 = 0, ost_notice: i32 = 0, gun_boost: i32 = 0, hangar_used: i32 = 0,
+    run_mode: i32 = 0, over_flags: i32 = 0, replay_total: i32 = 0, replay_meta: i32 = 0,
     time: f32, progress: f32, warp: f32, flash: f32, shake: f32, pan: f32, damage: f32,
     clock: f32 = 0.0, panel: f32 = 0.0, chain_left: f32 = 0.0, dust_offset: f32 = 0.0,
 }
@@ -52,6 +53,8 @@ pub extern service Video {
     fn open(mode: i32, version: [u8]) -> i32 = "sf_open";
     fn close() = "sf_close";
     fn width() -> i32 = "sf_width";
+    fn bay_size(mut w: i32, mut h: i32) -> i32 = "sf_bay_size";
+    fn reset_rumble() = "sf_reset_rumble";
     fn play_width() -> i32 = "sf_play_width";
     fn poll(mut event: NativeInput, paused: i32) -> i32 = "sf_poll";
     fn mesh(id: i32, vertices: [f32]) = "sf_mesh";
@@ -62,9 +65,16 @@ pub extern service Video {
     fn set_display(style: i32, density: i32) = "sf_set_display";
     fn get_display(mut style: i32, mut density: i32) = "sf_get_display";
     fn hangar_slot(w: i32, h: i32, px: f32, py: f32) -> i32 = "sf_hangar_slot";
+    fn hangar_is_portrait(w: i32, h: i32) -> i32 = "sf_hangar_is_portrait";
+    fn test_part_box(w: i32, h: i32, slot: i32, mut box: NativeInput) -> i32 = "sf_test_part_box";
     fn title_slot(w: i32, h: i32, px: f32, py: f32) -> i32 = "sf_title_slot";
+    fn over_slot(w: i32, h: i32, px: f32, py: f32) -> i32 = "sf_over_slot";
+    fn replay_slot(w: i32, h: i32, px: f32, py: f32) -> i32 = "sf_replay_slot";
+    fn replay_scrub(w: i32, h: i32, px: f32) -> i32 = "sf_replay_scrub";
+    fn test_actions(ready: i32, flags: i32, demo: i32) = "sf_test_actions";
     fn catalog_slot(w: i32, h: i32, px: f32, py: f32) -> i32 = "sf_catalog_slot";
     fn test_steer(op: i32, dir: i32, src: i32, down: i32, mut event: NativeInput) -> i32 = "sf_test_steer";
+    fn test_pad_guard(op: i32, value: f32) -> i32 = "sf_test_pad_guard";
     fn test_abi(mut data: VideoFrame, mut obj: Instance, mut fx: Particle, mut mark: Marker, mut input: NativeInput) -> i32 = "sf_test_abi";
 }
 
@@ -125,19 +135,25 @@ priv fn geometry() needs { Video, std.sys.Env, std.sys.Fs } {
     Video.strokes(glyphs.known.view_of())
 }
 
-/// Takes what the window reports: a key, -1 for focus lost, -2 for the mouse in playfield units,
-/// -3 for a view change, and -4 for a hit-tested hangar bay pointer event (`x` = 0..6 or -1).
+/// Native keys, focus loss (-1), motion (-2), click or view change (-3), and hit-tested
+/// Hangar (-4), Catalog (-5) and Replay Theater (-6) pointer events.
 /// Returns `false` when the player wants to quit.
 pub fn Game.native(mut g: Game, ev: NativeInput) -> bool {
     if ev.key == -1 { g.pause(); return true }
-    if ev.key == -3 { g.stirred = g.clock; return true }
+    if ev.key == -3 && ev.down == 0 { g.stirred = g.clock; return true }
+    if ev.key == -6 {
+        g.stirred = g.clock
+        return ev.down != 1 || !g.replay_slot_action(ev.x)
+    }
     if ev.key == -4 {
         g.stirred = g.clock
         if g.phase == .Playing && g.upgrading {
             if g.summary {
                 if ev.down == 1 && g.hangar_ready() { g.choose_upgrade(0) }
-            } else if ev.x >= 0 && ev.x <= HANGAR_LAUNCH {
-                g.upgrade_pick = ev.x
+            } else if ev.x >= 0 && ev.x <= HANGAR_CANCEL {
+                if ev.x != HANGAR_CANCEL || g.world.can_cancel_upgrade() {
+                    g.upgrade_pick = ev.x
+                }
                 if ev.down == 1 && g.hangar_ready() { g.choose_upgrade(ev.x.to_u64()) }
             }
         }
@@ -174,16 +190,19 @@ pub fn Game.native(mut g: Game, ev: NativeInput) -> bool {
         }
         return true
     }
-    if ev.key == -2 {
+    let pointer = ev.key == -2 || ev.key == -3
+    if pointer {
         g.stirred = g.clock
         if g.phase == .Playing && g.upgrading {
             if g.summary && ev.down == 1 && g.hangar_ready() { g.choose_upgrade(0) }
             return true
         }
-        if g.phase == .Playing { g.mouse = .Some((ev.x.to_i64(), ev.y.to_i64())) }
+        if g.phase == .Playing && (ev.down == 0 || g.mouse is .Some(_)) {
+            g.mouse = .Some((ev.x.to_i64(), ev.y.to_i64()))
+        }
         if ev.down == 0 { return true }
     }
-    let code: u32 = if ev.key == -2 { ' ' } else if ev.key == 27 { terminal.KEY_ESCAPE } else { ev.key.to_u32() }
+    let code: u32 = if pointer { ' ' } else if ev.key == 27 { terminal.KEY_ESCAPE } else { ev.key.to_u32() }
     let kind = if ev.down == 1 { terminal.KEY_PRESS } else { terminal.KEY_RELEASE }
     g.on_event(terminal.Event.Key { code, kind, mods: 0 }) != .Quit
 }
@@ -212,14 +231,17 @@ pub struct Flight {
     dust_offset: f32 = 0.0,
     /// How far a menu has opened over the game, from 0 to 1.
     panel: f32 = 0.0,
-    /// The world it follows, by its seed.
-    seen: u64 = 0,
+    /// Seeks and practice can replace the world without changing the seed.
+    seen: u64 = 0, epoch_seen: u64 = 0, reset_rumble: bool = false,
 }
 
 /// Notes where the ship is, and starts afresh when it is another one's.
-priv fn Flight.follow(mut f: Flight, w: World) {
-    if f.seen != w.seed {
+priv fn Flight.follow(mut f: Flight, w: World, epoch: u64) -> (u64, u64, u64) {
+    if f.seen != w.seed || f.epoch_seen != epoch {
         f.seen = w.seed
+        f.epoch_seen = epoch
+        f.reset_rumble = true
+        f.panel = 0.0
         f.flying = Flying {}
         f.damage = 0.0
         f.trail_head = 0
@@ -231,43 +253,50 @@ priv fn Flight.follow(mut f: Flight, w: World) {
     f.flying.rest()
     f.old_x = w.ship_x
     f.old_y = w.ship_y
+    (w.step, w.hits, w.lives)
 }
 
 /// Moves the game on by one step, and with it what only the window shows.
 pub fn Flight.tick(mut f: Flight, mut g: Game) {
-    f.follow(g.world)
-    let before = g.world.step
-    let (shield, lives) = (g.world.shield, g.world.lives)
+    let prev = if g.replay_deck is .Some(deck) {
+        f.follow(deck.world, g.world_epoch)
+    } else { f.follow(g.world, g.world_epoch) }
     g.tick()
+    if g.replay_deck is .Some(deck) {
+        f.track(g, deck.world, prev)
+    } else { f.track(g, g.world, prev) }
+    let open = match g.phase { .Paused | .Catalog => true, .Over => g.clock > g.ended + OVER_WAIT, .Playing => g.upgrading, .Title | .Replay => false }
+    f.panel = std.f32.clamp(f.panel + (if open { 1.0 } else { -1.0 }) / PANEL_STEPS, 0.0, 1.0)
+}
+
+priv fn Flight.track(mut f: Flight, g: Game, w: World, prev: (u64, u64, u64)) {
+    let (before, hits_before, lives) = prev
     if f.hitstop > 0 { f.hitstop -= 1 }
-    if f.seen != g.world.seed {
+    if f.seen != w.seed || f.epoch_seen != g.world_epoch {
         // A demo began or ended.
-        f.follow(g.world)
-    } else if g.phase == .Playing || g.phase == .Over || g.attract {
-        if !g.reduced_motion && g.world.step != before {
-            f.dust_offset += std.f32.min(g.world.warp.to_f32() * 0.01, 0.55) * (0.85 / 60.0)
+        let _ = f.follow(w, g.world_epoch)
+    } else if g.phase == .Playing || g.phase == .Over || g.attract || (g.phase == .Replay && w.step != before) {
+        if !g.reduced_motion && w.step != before {
+            f.dust_offset += std.f32.min(w.warp.to_f32() * 0.01, 0.55) * (0.85 / 60.0)
         }
-        let breaks = g.world.parts_broken + g.world.armors_broken
+        let breaks = w.parts_broken + w.armors_broken
         if breaks > f.last_breaks {
             f.last_breaks = breaks
             if !g.reduced_motion { f.hitstop = 3 }
         }
         f.damage *= 0.935
         if f.damage.abs() < 0.0005 { f.damage = 0.0 }
-        if g.world.shield < shield { f.damage = -1.0 }
-        if g.world.lives < lives { f.damage = 1.0 }
-        f.flying.step(units(g.world.ship_x - f.old_x), units(f.old_y - g.world.ship_y))
-        if !g.world.is_over() && !g.upgrading {
-            f.trail_x[f.trail_head] = units(g.world.ship_x) + 2.5
-            f.trail_y[f.trail_head] = units(g.world.ship_y) * 2.0 + 3.0
+        if w.hits > hits_before { f.damage = if w.lives < lives { 1.0 } else { -1.0 } }
+        f.flying.step(units(w.ship_x - f.old_x), units(f.old_y - w.ship_y))
+        if !w.is_over() && !g.upgrading {
+            f.trail_x[f.trail_head] = units(w.ship_x) + 2.5
+            f.trail_y[f.trail_head] = units(w.ship_y) * 2.0 + 3.0
             f.trail_head = (f.trail_head + 1) % TRAIL_CAP
             if f.trail_len < TRAIL_CAP { f.trail_len += 1 }
-        } else if g.world.is_over() {
+        } else if w.is_over() {
             f.trail_len = 0
         }
     }
-    let open = match g.phase { .Paused | .Catalog => true, .Over => g.clock > g.ended + OVER_WAIT, .Playing => g.upgrading, .Title => false }
-    f.panel = std.f32.clamp(f.panel + (if open { 1.0 } else { -1.0 }) / PANEL_STEPS, 0.0, 1.0)
 }
 
 priv fn Flight.fx(mut f: Flight, kind: f32, x: f32, y: f32, w: f32, h: f32, color: u32, power: f32,
@@ -312,21 +341,27 @@ priv fn Flight.title(mut f: Flight, width: f32, t: f32) {
 
 /// Emits installed modular 3D ship upgrade meshes (26..35), plus optional Hangar holographic blueprint preview & callout.
 priv fn Flight.ship_attachments(mut f: Flight, w: World, ship: Stance, depth_off: f32, hit: f32,
-    r: f32, g: f32, b: f32, glow: f32, preview_slot: i32, t: f32, reduced_motion: bool) {
+    r: f32, g: f32, b: f32, glow: f32, preview_slot: i32, installed_slot: i32, t: f32, reduced_motion: bool) {
     let pulse = if reduced_motion { 0.88 } else { 0.74 + 0.26 * std.f32.sin(t * 7.5) }
-    let focus_hit = if reduced_motion { 0.18 } else { 0.14 + 0.16 * std.f32.sin(t * 8.0) }
+    let focus_hit = if reduced_motion { 0.26 } else { 0.20 + 0.20 * std.f32.sin(t * 8.0) }
+    let overclock_holo = -(0.62 + 0.28 * pulse)
+    let is_installed_focus = preview_slot >= 0 && preview_slot == installed_slot
     let base = Instance { x: ship.x, y: ship.y, scale: ship.scale, yaw: ship.yaw, pitch: ship.pitch, roll: ship.roll, hit, mesh: depth_off, r, g, b, glow }
 
     // Installed physical upgrade modules bolted straight onto the Valkyrie-IX airframe.
     let k = ship.scale
     let glow_pulse = if reduced_motion { 0.85 } else { 0.72 + 0.28 * std.f32.sin(t * 9.0) }
     if w.upg_fire >= 1 {
-        let hi = preview_slot == 0 && w.upg_fire >= 2
-        f.objects.push(Instance { mesh: 26.0 + depth_off, hit: if hi { focus_hit } else { hit }, glow: glow * (if w.upg_fire >= 3 { 1.32 } else { 1.08 }), ..base })
+        let hi_inst = is_installed_focus && preview_slot == 0
+        let hi_oc = !is_installed_focus && preview_slot == 0 && w.upg_fire >= 2 && w.upg_fire < MAX_UPGRADE
+        let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
+        f.objects.push(Instance { mesh: 26.0 + depth_off, hit: h_val, r: if hi_oc { 0.55 } else { r }, g: if hi_oc { 2.35 } else { g }, b: if hi_oc { 0.95 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_fire >= 3 { 1.48 } else { 1.08 }), ..base })
     }
     if w.upg_fire >= 2 {
-        let hi = preview_slot == 0
-        f.objects.push(Instance { mesh: 27.0 + depth_off, hit: if hi { focus_hit } else { hit }, glow: glow * (if w.upg_fire >= 3 { 1.38 } else { 1.14 }), ..base })
+        let hi_inst = is_installed_focus && preview_slot == 0
+        let hi_oc = !is_installed_focus && preview_slot == 0 && w.upg_fire < MAX_UPGRADE
+        let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
+        f.objects.push(Instance { mesh: 27.0 + depth_off, hit: h_val, r: if hi_oc { 0.55 } else { r }, g: if hi_oc { 2.35 } else { g }, b: if hi_oc { 0.95 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_fire >= 3 { 1.54 } else { 1.14 }), ..base })
     }
     // Weapons Tier 3 & 4 visible plasma barrel coils + 5-way apex nose supercharger!
     if w.upg_fire >= 3 {
@@ -346,12 +381,16 @@ priv fn Flight.ship_attachments(mut f: Flight, w: World, ship: Stance, depth_off
     }
 
     if w.upg_shield >= 1 {
-        let hi = preview_slot == 1 && w.upg_shield >= 2
-        f.objects.push(Instance { mesh: 28.0 + depth_off, hit: if hi { focus_hit } else { hit }, glow: glow * (if w.upg_shield >= 3 { 1.32 } else { 1.08 }), ..base })
+        let hi_inst = is_installed_focus && preview_slot == 1
+        let hi_oc = !is_installed_focus && preview_slot == 1 && w.upg_shield >= 2 && w.upg_shield < MAX_UPGRADE
+        let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
+        f.objects.push(Instance { mesh: 28.0 + depth_off, hit: h_val, r: if hi_oc { 0.35 } else { r }, g: if hi_oc { 2.15 } else { g }, b: if hi_oc { 2.55 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_shield >= 3 { 1.48 } else { 1.08 }), ..base })
     }
     if w.upg_shield >= 2 {
-        let hi = preview_slot == 1
-        f.objects.push(Instance { mesh: 29.0 + depth_off, hit: if hi { focus_hit } else { hit }, glow: glow * (if w.upg_shield >= 3 { 1.38 } else { 1.14 }), ..base })
+        let hi_inst = is_installed_focus && preview_slot == 1
+        let hi_oc = !is_installed_focus && preview_slot == 1 && w.upg_shield < MAX_UPGRADE
+        let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
+        f.objects.push(Instance { mesh: 29.0 + depth_off, hit: h_val, r: if hi_oc { 0.35 } else { r }, g: if hi_oc { 2.15 } else { g }, b: if hi_oc { 2.55 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_shield >= 3 { 1.54 } else { 1.14 }), ..base })
     }
     // Shield Tier 3 & 4 visible wingtip Aegis arc nodes + dorsal crown halo!
     if w.upg_shield >= 3 {
@@ -367,12 +406,16 @@ priv fn Flight.ship_attachments(mut f: Flight, w: World, ship: Stance, depth_off
     }
 
     if w.upg_hull >= 1 {
-        let hi = preview_slot == 2 && w.upg_hull >= 2
-        f.objects.push(Instance { mesh: 30.0 + depth_off, hit: if hi { focus_hit } else { hit }, glow: glow * (if w.upg_hull >= 3 { 1.24 } else { 1.04 }), ..base })
+        let hi_inst = is_installed_focus && preview_slot == 2
+        let hi_oc = !is_installed_focus && preview_slot == 2 && w.upg_hull >= 2 && w.upg_hull < MAX_UPGRADE
+        let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
+        f.objects.push(Instance { mesh: 30.0 + depth_off, hit: h_val, r: if hi_oc { 2.45 } else { r }, g: if hi_oc { 0.45 } else { g }, b: if hi_oc { 0.85 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_hull >= 3 { 1.44 } else { 1.04 }), ..base })
     }
     if w.upg_hull >= 2 {
-        let hi = preview_slot == 2
-        f.objects.push(Instance { mesh: 31.0 + depth_off, hit: if hi { focus_hit } else { hit }, glow: glow * (if w.upg_hull >= 3 { 1.30 } else { 1.08 }), ..base })
+        let hi_inst = is_installed_focus && preview_slot == 2
+        let hi_oc = !is_installed_focus && preview_slot == 2 && w.upg_hull < MAX_UPGRADE
+        let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
+        f.objects.push(Instance { mesh: 31.0 + depth_off, hit: h_val, r: if hi_oc { 2.45 } else { r }, g: if hi_oc { 0.45 } else { g }, b: if hi_oc { 0.85 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_hull >= 3 { 1.50 } else { 1.08 }), ..base })
     }
     // Hull Tier 3 & 4 visible Ace V-tail beacon tips + Apex dreadnought winglet strobes!
     if w.upg_hull >= 3 {
@@ -389,8 +432,10 @@ priv fn Flight.ship_attachments(mut f: Flight, w: World, ship: Stance, depth_off
     }
 
     if w.upg_bombs >= 1 {
-        let hi = preview_slot == 3
-        f.objects.push(Instance { mesh: 32.0 + depth_off, hit: if hi { focus_hit } else { hit }, glow: glow * (if w.upg_bombs >= 2 { 1.30 } else { 1.08 }), ..base })
+        let hi_inst = is_installed_focus && preview_slot == 3
+        let hi_oc = !is_installed_focus && preview_slot == 3 && w.upg_bombs < MAX_UPGRADE
+        let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
+        f.objects.push(Instance { mesh: 32.0 + depth_off, hit: h_val, r: if hi_oc { 2.55 } else { r }, g: if hi_oc { 1.75 } else { g }, b: if hi_oc { 0.35 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_bombs >= 2 { 1.48 } else { 1.08 }), ..base })
     }
     // Nova Stock Tier 2, 3 & 4 visible golden ordnance warhead readiness beacons along the wings!
     if w.upg_bombs >= 2 {
@@ -413,8 +458,10 @@ priv fn Flight.ship_attachments(mut f: Flight, w: World, ship: Stance, depth_off
     }
 
     if w.upg_blast >= 1 {
-        let hi = preview_slot == 4
-        f.objects.push(Instance { mesh: 33.0 + depth_off, hit: if hi { focus_hit } else { hit }, glow: glow * (if w.upg_blast >= 2 { 1.34 } else { 1.12 }), ..base })
+        let hi_inst = is_installed_focus && preview_slot == 4
+        let hi_oc = !is_installed_focus && preview_slot == 4 && w.upg_blast < MAX_UPGRADE
+        let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
+        f.objects.push(Instance { mesh: 33.0 + depth_off, hit: h_val, r: if hi_oc { 2.55 } else { r }, g: if hi_oc { 1.10 } else { g }, b: if hi_oc { 0.32 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_blast >= 2 { 1.52 } else { 1.12 }), ..base })
     }
     // Nova Blast Tier 2, 3 & 4 visible growing dorsal Supernova containment rings & solar core!
     if w.upg_blast >= 2 {
@@ -433,12 +480,16 @@ priv fn Flight.ship_attachments(mut f: Flight, w: World, ship: Stance, depth_off
     }
 
     if w.upg_engine >= 1 {
-        let hi = preview_slot == 5 && w.upg_engine >= 2
-        f.objects.push(Instance { mesh: 34.0 + depth_off, hit: if hi { focus_hit } else { hit }, glow: glow * (if w.upg_engine >= 3 { 1.30 } else { 1.08 }), ..base })
+        let hi_inst = is_installed_focus && preview_slot == 5
+        let hi_oc = !is_installed_focus && preview_slot == 5 && w.upg_engine >= 2 && w.upg_engine < MAX_UPGRADE
+        let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
+        f.objects.push(Instance { mesh: 34.0 + depth_off, hit: h_val, r: if hi_oc { 0.55 } else { r }, g: if hi_oc { 1.65 } else { g }, b: if hi_oc { 2.65 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_engine >= 3 { 1.48 } else { 1.08 }), ..base })
     }
     if w.upg_engine >= 2 {
-        let hi = preview_slot == 5
-        f.objects.push(Instance { mesh: 35.0 + depth_off, hit: if hi { focus_hit } else { hit }, glow: glow * (if w.upg_engine >= 3 { 1.36 } else { 1.14 }), ..base })
+        let hi_inst = is_installed_focus && preview_slot == 5
+        let hi_oc = !is_installed_focus && preview_slot == 5 && w.upg_engine < MAX_UPGRADE
+        let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
+        f.objects.push(Instance { mesh: 35.0 + depth_off, hit: h_val, r: if hi_oc { 0.55 } else { r }, g: if hi_oc { 1.65 } else { g }, b: if hi_oc { 2.65 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_engine >= 3 { 1.54 } else { 1.14 }), ..base })
     }
     // Thrusters Tier 3 & 4 visible Mach overdrive nozzle rings!
     if w.upg_engine >= 3 {
@@ -454,67 +505,75 @@ priv fn Flight.ship_attachments(mut f: Flight, w: World, ship: Stance, depth_off
 
     // Hangar holographic blueprint preview + exact projected 3D hardpoint callout marker (kind 7) across ALL 4 ranks!
     if preview_slot < 0 || preview_slot >= 6 { return }
-    let holo = -(0.82 + 0.28 * pulse)
+    let holo = -(0.86 + 0.28 * pulse)
+    let rank_view = if is_installed_focus && w.upgrade_rank(preview_slot.to_u64()) > 0 {
+        w.upgrade_rank(preview_slot.to_u64()) - 1
+    } else {
+        w.upgrade_rank(preview_slot.to_u64())
+    }
     let (holo_mesh, stage, hr, hg, hb, lx, ly, lz): (f32, i32, f32, f32, f32, f32, f32, f32) = match preview_slot {
-        0 => if w.upg_fire == 0 { (26.0, 0, 0.55, 2.35, 0.95, 1.85, -1.55, 0.14) }
-            else if w.upg_fire == 1 { (27.0, 1, 0.55, 2.35, 0.95, 2.55, -0.45, 0.06) }
-            else if w.upg_fire == 2 { (-1.0, 2, 0.55, 2.35, 0.95, 2.62, -0.92, 0.04) }
-            else if w.upg_fire == 3 { (-1.0, 3, 0.55, 2.35, 0.95, 0.0, -3.15, 0.22) }
+        0 => if rank_view == 0 { (26.0, 0, 0.55, 2.35, 0.95, 1.85, -1.55, 0.14) }
+            else if rank_view == 1 { (27.0, 1, 0.55, 2.35, 0.95, 2.55, -0.45, 0.06) }
+            else if rank_view == 2 { (-1.0, 2, 0.55, 2.35, 0.95, 2.62, -0.92, 0.04) }
+            else if rank_view == 3 { (-1.0, 3, 0.55, 2.35, 0.95, 0.0, -3.15, 0.22) }
             else { (-1.0, 4, 0.55, 2.35, 0.95, 0.0, -3.15, 0.22) }
-        1 => if w.upg_shield == 0 { (28.0, 0, 0.35, 2.15, 2.55, 0.85, 0.35, 0.72) }
-            else if w.upg_shield == 1 { (29.0, 1, 0.35, 2.15, 2.55, 2.25, 0.65, 0.25) }
-            else if w.upg_shield == 2 { (-1.0, 2, 0.35, 2.15, 2.55, 2.88, 0.85, 0.16) }
-            else if w.upg_shield == 3 { (-1.0, 3, 0.35, 2.15, 2.55, 0.0, 0.98, 0.76) }
+        1 => if rank_view == 0 { (28.0, 0, 0.35, 2.15, 2.55, 0.85, 0.35, 0.72) }
+            else if rank_view == 1 { (29.0, 1, 0.35, 2.15, 2.55, 2.25, 0.65, 0.25) }
+            else if rank_view == 2 { (-1.0, 2, 0.35, 2.15, 2.55, 2.88, 0.85, 0.16) }
+            else if rank_view == 3 { (-1.0, 3, 0.35, 2.15, 2.55, 0.0, 0.98, 0.76) }
             else { (-1.0, 4, 0.35, 2.15, 2.55, 0.0, 0.98, 0.76) }
-        2 => if w.upg_hull == 0 { (30.0, 0, 2.45, 0.45, 0.85, 1.18, -1.68, 0.12) }
-            else if w.upg_hull == 1 { (31.0, 1, 2.45, 0.45, 0.85, 1.36, 2.05, 0.92) }
-            else if w.upg_hull == 2 { (-1.0, 2, 2.45, 0.45, 0.85, 1.32, 2.45, 1.56) }
-            else if w.upg_hull == 3 { (-1.0, 3, 2.45, 0.45, 0.85, 2.95, 1.92, 0.56) }
+        2 => if rank_view == 0 { (30.0, 0, 2.45, 0.45, 0.85, 1.18, -1.68, 0.12) }
+            else if rank_view == 1 { (31.0, 1, 2.45, 0.45, 0.85, 1.36, 2.05, 0.92) }
+            else if rank_view == 2 { (-1.0, 2, 2.45, 0.45, 0.85, 1.32, 2.45, 1.56) }
+            else if rank_view == 3 { (-1.0, 3, 2.45, 0.45, 0.85, 2.95, 1.92, 0.56) }
             else { (-1.0, 4, 2.45, 0.45, 0.85, 2.95, 1.92, 0.56) }
-        3 => if w.upg_bombs == 0 { (32.0, 0, 2.55, 1.75, 0.35, 1.24, 0.35, 0.36) }
-            else if w.upg_bombs == 1 { (-1.0, 1, 2.55, 1.75, 0.35, 1.24, -0.78, 0.34) }
-            else if w.upg_bombs == 2 { (-1.0, 2, 2.55, 1.75, 0.35, 2.16, 0.42, 0.22) }
-            else if w.upg_bombs == 3 { (-1.0, 3, 2.55, 1.75, 0.35, 1.24, 0.55, 0.40) }
+        3 => if rank_view == 0 { (32.0, 0, 2.55, 1.75, 0.35, 1.24, 0.35, 0.36) }
+            else if rank_view == 1 { (-1.0, 1, 2.55, 1.75, 0.35, 1.24, -0.78, 0.34) }
+            else if rank_view == 2 { (-1.0, 2, 2.55, 1.75, 0.35, 2.16, 0.42, 0.22) }
+            else if rank_view == 3 { (-1.0, 3, 2.55, 1.75, 0.35, 1.24, 0.55, 0.40) }
             else { (-1.0, 4, 2.55, 1.75, 0.35, 1.24, 0.35, 0.36) }
-        4 => if w.upg_blast == 0 { (33.0, 0, 2.55, 1.10, 0.32, 0.0, 1.56, 0.88) }
-            else if w.upg_blast == 1 { (-1.0, 1, 2.55, 1.10, 0.32, 0.0, 1.56, 0.96) }
-            else if w.upg_blast == 2 { (-1.0, 2, 2.55, 1.10, 0.32, 0.0, 1.56, 0.96) }
-            else if w.upg_blast == 3 { (-1.0, 3, 2.55, 1.10, 0.32, 0.0, 1.56, 0.96) }
+        4 => if rank_view == 0 { (33.0, 0, 2.55, 1.10, 0.32, 0.0, 1.56, 0.88) }
+            else if rank_view == 1 { (-1.0, 1, 2.55, 1.10, 0.32, 0.0, 1.56, 0.96) }
+            else if rank_view == 2 { (-1.0, 2, 2.55, 1.10, 0.32, 0.0, 1.56, 0.96) }
+            else if rank_view == 3 { (-1.0, 3, 2.55, 1.10, 0.32, 0.0, 1.56, 0.96) }
             else { (-1.0, 4, 2.55, 1.10, 0.32, 0.0, 1.56, 0.96) }
-        _ => if w.upg_engine == 0 { (34.0, 0, 0.55, 1.65, 2.65, 0.88, 2.75, 0.22) }
-            else if w.upg_engine == 1 { (35.0, 1, 0.55, 1.65, 2.65, 2.06, 2.65, 0.08) }
-            else if w.upg_engine == 2 { (-1.0, 2, 0.55, 1.65, 2.65, 0.0, 3.18, 0.34) }
-            else if w.upg_engine == 3 { (-1.0, 3, 0.55, 1.65, 2.65, 2.06, 3.28, -0.04) }
+        _ => if rank_view == 0 { (34.0, 0, 0.55, 1.65, 2.65, 0.88, 2.75, 0.22) }
+            else if rank_view == 1 { (35.0, 1, 0.55, 1.65, 2.65, 2.06, 2.65, 0.08) }
+            else if rank_view == 2 { (-1.0, 2, 0.55, 1.65, 2.65, 0.0, 3.18, 0.34) }
+            else if rank_view == 3 { (-1.0, 3, 0.55, 1.65, 2.65, 2.06, 3.28, -0.04) }
             else { (-1.0, 4, 0.55, 1.65, 2.65, 2.06, 3.28, -0.04) }
     }
-    if holo_mesh > 0.0 {
-        f.objects.push(Instance { mesh: holo_mesh + depth_off, hit: holo, r: hr, g: hg, b: hb, glow: 1.85, ..base })
-    } else if stage < 4 {
-        // Live glowing holographic energy preview at the target hardpoint for Tier 2/3/4 overdrive upgrades!
-        let pcol: u32 = match preview_slot { 0 => 0x62FF9A, 1 => 0x42F4FF, 2 => 0xFF4E82, 3 => 0xFFC244, 4 => 0xFF8428, _ => 0x74D4FF }
+    let pcol: u32 = match preview_slot { 0 => 0x62FF9A, 1 => 0x42F4FF, 2 => 0xFF4E82, 3 => 0xFFC244, 4 => 0xFF8428, _ => 0x74D4FF }
+    if !is_installed_focus && holo_mesh > 0.0 {
+        f.objects.push(Instance { mesh: holo_mesh + depth_off, hit: holo, r: hr, g: hg, b: hb, glow: 1.95, ..base })
+    }
+    // Always draw crisp pulsing hardpoint target rings right on the ship at the mounting location!
+    if is_installed_focus || stage < 4 {
         let (px, py) = ship.at(lx, ly, lz)
-        f.fx(4.0, px, py, k * 0.95, k * 0.95, pcol, 1.15 * pulse)
-        f.fx(7.0, px, py, k * 0.72, k * 0.64, pcol, 1.55 * pulse)
+        f.fx(4.0, px, py, k * 0.98, k * 0.98, pcol, (if is_installed_focus { 1.35 } else { 1.05 }) * pulse)
+        f.fx(7.0, px, py, k * 0.68, k * 0.60, pcol, (if is_installed_focus { 1.65 } else { 1.40 }) * pulse)
         if lx > 0.2 {
             let (mx, my) = ship.at(-lx, ly, lz)
-            f.fx(4.0, mx, my, k * 0.95, k * 0.95, pcol, 1.15 * pulse)
-            f.fx(7.0, mx, my, k * 0.72, k * 0.64, pcol, 1.55 * pulse)
+            f.fx(4.0, mx, my, k * 0.98, k * 0.98, pcol, (if is_installed_focus { 1.35 } else { 1.05 }) * pulse)
+            f.fx(7.0, mx, my, k * 0.68, k * 0.60, pcol, (if is_installed_focus { 1.65 } else { 1.40 }) * pulse)
         }
     }
     let (hx, hy) = ship.at(lx, ly, lz)
-    f.markers.push(Marker { x: hx, y: hy, kind: 7, value: preview_slot | (stage << 4) })
+    let inst_flag: i32 = if is_installed_focus { 256 } else { 0 }
+    f.markers.push(Marker { x: hx, y: hy, kind: 7, value: preview_slot | (stage << 4) | inst_flag })
 }
 
 /// Interactive 3D Ship Upgrade Bay showcase (orbital turntable, bolted modular parts & holographic previews).
-pub fn Flight.hangar_bay(mut f: Flight, w: World, bay_w: f32, pick: i32, t: f32, reduced_motion: bool) {
-    let portrait = bay_w < 68.0
+pub fn Flight.hangar_bay(mut f: Flight, w: World, bay_w: f32, pick: i32, t: f32, reduced_motion: bool, portrait: bool) {
     let x = if portrait { bay_w * 0.50 } else { bay_w * 0.228 }
-    let y = if portrait { 8.9 } else { 25.8 }
+    let y = if portrait { 10.1 } else { 25.8 }
     let k = if portrait { std.f32.min(1.42, bay_w * 0.033) } else { std.f32.min(3.52, bay_w * 0.035) }
     let sway = if reduced_motion { 0.0 } else { t }
-    // Subtle orbital tilt focused toward the highlighted ship subsystem.
-    let aim_yaw: f32 = match pick { 0 => -0.26, 1 => 0.14, 2 => -0.18, 3 => 0.30, 4 => 0.38, 5 => 0.44, _ => 0.20 }
-    let aim_roll: f32 = match pick { 0 => 0.28, 1 => -0.20, 2 => 0.24, 3 => -0.26, 4 => -0.30, 5 => -0.36, _ => -0.24 }
+    let installed_slot: i32 = if w.can_cancel_upgrade() { w.hangar_slot.to_i32() } else { -1 }
+    let focus_slot: i32 = if pick >= 0 && pick < 6 { pick } else { installed_slot }
+    // Subtle orbital tilt focused toward the highlighted (or just-installed) ship subsystem.
+    let aim_yaw: f32 = match focus_slot { 0 => -0.26, 1 => 0.14, 2 => -0.18, 3 => 0.30, 4 => 0.38, 5 => 0.44, _ => 0.20 }
+    let aim_roll: f32 = match focus_slot { 0 => 0.28, 1 => -0.20, 2 => 0.24, 3 => -0.26, 4 => -0.30, 5 => -0.36, _ => -0.24 }
     let yaw = aim_yaw + 0.14 * std.f32.sin(sway * 0.65)
     let roll = aim_roll + 0.12 * std.f32.cos(sway * 0.58)
     let pitch = -0.30 + 0.04 * std.f32.sin(sway * 0.80)
@@ -523,14 +582,14 @@ pub fn Flight.hangar_bay(mut f: Flight, w: World, bay_w: f32, pick: i32, t: f32,
     let ship = Stance { x, y: sy, scale: k, roll, yaw, pitch }
 
     // Concentric dry-dock holographic turntable rings beneath the Valkyrie-IX.
-    let dock_col: u32 = match pick { 0 => 0x8EFF99, 1 => 0x38F2FF, 2 => 0xFF4E82, 3 => 0xFFB838, 4 => 0xFF7A28, 5 => 0x62C8FF, _ => 0x3CEBFF }
+    let dock_col: u32 = match focus_slot { 0 => 0x8EFF99, 1 => 0x38F2FF, 2 => 0xFF4E82, 3 => 0xFFB838, 4 => 0xFF7A28, 5 => 0x62C8FF, _ => 0x3CEBFF }
     f.fx(4.0, x, sy + k * 0.25, k * 3.85, k * 3.85, dock_col, 0.46)
     f.fx(4.0, x, sy + k * 0.25, k * 3.15, k * 3.15, 0x3A78C8, 0.26)
     f.fx(0.0, x, sy, k * 3.4, k * 3.4, dock_col, 0.24)
 
     // Tidy docked idle thruster flames (grow nozzles from 2 -> 3 -> 5 with Thrusters rank, clear of bottom UI!).
     let (sn, cs) = std.f32.sin_cos(yaw)
-    let idle_thrust = 1.0 + w.upg_engine.to_f32() * 0.14 + (if pick == 5 || pick == 6 { 0.24 } else { 0.0 })
+    let idle_thrust = 1.0 + w.upg_engine.to_f32() * 0.14 + (if focus_slot == 5 || pick == 6 { 0.24 } else { 0.0 })
     for side in [-0.88f32, 0.88] {
         let (px, py) = ship.at(side, 2.86, 0.12)
         let len = k * 1.15 * idle_thrust * (1.0 + 0.08 * std.f32.sin(sway * 13.0 + side))
@@ -551,28 +610,28 @@ pub fn Flight.hangar_bay(mut f: Flight, w: World, bay_w: f32, pick: i32, t: f32,
     }
     f.behind = f.particles.len()
 
-    // Live 3D VALKYRIE-IX starfighter + bolted-on modular upgrade meshes + hovered hologram blueprint!
-    let hit_glow: f32 = if w.change_left > 85 { (w.change_left - 85).to_f32() / 25.0 * 0.45 } else { 0.0 }
-    f.objects.push(Instance { mesh: SHIP_DEPTH, x, y: sy, scale: k, yaw, roll, pitch, hit: hit_glow, glow: 1.55, r: 1.04, g: 1.16, b: 1.28 })
-    f.ship_attachments(w, ship, SHIP_DEPTH, hit_glow, 1.04, 1.16, 1.28, 1.55, pick, sway, reduced_motion)
+    // Live 3D VALKYRIE-IX starfighter + bolted-on modular upgrade meshes + hovered/installed highlight!
+    // Keep base hull crisp (zero whiteout) so bolted upgrade modules and hardpoint rings read with maximum contrast.
+    f.objects.push(Instance { mesh: SHIP_DEPTH, x, y: sy, scale: k, yaw, roll, pitch, hit: 0.0, glow: 1.55, r: 1.04, g: 1.16, b: 1.28 })
+    f.ship_attachments(w, ship, SHIP_DEPTH, 0.0, 1.04, 1.16, 1.28, 1.55, focus_slot, installed_slot, sway, reduced_motion)
 
     // Subtle subsystem energy overlays (shield halos on Shield focus, compact Nova radius ring on Blast focus).
     let pulse = if reduced_motion { 0.75 } else { 0.68 + 0.32 * std.f32.sin(sway * 7.0) }
-    if pick == 1 {
-        let sh_layers = std.num.min(w.max_shield() + (if w.upg_shield < MAX_UPGRADE { 1 } else { 0 }), MAX_SHIELD)
+    if focus_slot == 1 {
+        let sh_layers = std.num.min(w.max_shield() + (if w.upg_shield < MAX_UPGRADE && installed_slot != 1 { 1 } else { 0 }), MAX_SHIELD)
         for layer in 0..sh_layers {
             let rr = k * (3.10 + layer.to_f32() * 0.36)
-            let is_new = layer >= w.max_shield()
+            let is_new = layer >= w.max_shield() || (installed_slot == 1 && layer + 1 == w.max_shield())
             f.fx(4.0, x, sy, rr, rr, if is_new { 0x80FFFF } else { 0x38D4FF }, (if is_new { 0.92 } else { 0.45 }) * pulse)
         }
     }
-    if pick == 0 {
+    if focus_slot == 0 {
         for side in [-1.76f32, 1.76] {
             let (gx, gy) = ship.at(side, -1.65, 0.14)
             f.fx(7.0, gx, gy, k * 0.85, k * 0.70, 0x8EFF99, 1.45 * pulse)
         }
     }
-    if pick == 4 {
+    if focus_slot == 4 {
         let preview_r = k * std.f32.min(2.5 + w.bomb_radius().to_f32() * 0.045, 4.35)
         f.fx(5.0, x, sy, preview_r, preview_r, 0xFF9E2C, 1.15 * pulse)
         f.fx(4.0, x, sy, preview_r * 0.85, preview_r * 0.85, 0xFFE27A, 0.65 * pulse)
@@ -580,10 +639,9 @@ pub fn Flight.hangar_bay(mut f: Flight, w: World, bay_w: f32, pick: i32, t: f32,
 }
 
 /// Interactive 3D Asset Catalog turntable showcase (Ship + Upgrades, Enemies + Bosses, Sounds, Soundtrack).
-pub fn Flight.catalog_bay(mut f: Flight, g: Game, bay_w: f32, t: f32, reduced_motion: bool) {
-    let portrait = bay_w < 68.0
+pub fn Flight.catalog_bay(mut f: Flight, g: Game, bay_w: f32, t: f32, reduced_motion: bool, portrait: bool) {
     let x = if portrait { bay_w * 0.50 } else { bay_w * 0.228 }
-    let y = if portrait { -0.4 } else { 23.6 }
+    let y = if portrait { 5.2 } else { 23.6 }
     let k = if portrait { std.f32.min(1.42, bay_w * 0.032) } else { std.f32.min(3.40, bay_w * 0.034) }
     let sway = if reduced_motion { 0.0 } else { t }
     let pulse_frac = g.cat_pulse.to_f32() / 42.0
@@ -647,7 +705,7 @@ pub fn Flight.catalog_bay(mut f: Flight, g: Game, bay_w: f32, t: f32, reduced_mo
         f.behind = f.particles.len()
         let flash_hit = pulse_frac * 0.35
         f.objects.push(Instance { mesh: SHIP_DEPTH, x, y: sy, scale: k, yaw, roll, pitch, hit: flash_hit, glow: 1.55, r: 1.04, g: 1.16, b: 1.28 })
-        f.ship_attachments(sw, ship, SHIP_DEPTH, flash_hit, 1.04, 1.16, 1.28, 1.55, -1, sway, reduced_motion)
+        f.ship_attachments(sw, ship, SHIP_DEPTH, flash_hit, 1.04, 1.16, 1.28, 1.55, -1, -1, sway, reduced_motion)
         if pulse_frac > 0.35 {
             let (nx, ny) = ship.at(0.0, -3.35, 0.18)
             f.fx(7.0, nx, ny, k * 1.4, k * 1.2, 0x8EFFB8, pulse_frac * 2.2)
@@ -1104,7 +1162,7 @@ pub fn Flight.battle(mut f: Flight, w: World, lag: f32, t: f32, reduced_motion: 
         }
         // The number of its model is 0, and what is added to that tells how close by it is looked at.
         f.objects.push(Instance { mesh: SHIP_DEPTH, x, y, scale: ship.scale, yaw: ship.yaw, pitch: ship.pitch, roll: ship.roll, hit: aura, glow: 1.55, r: sr, g: sg, b: sb })
-        f.ship_attachments(w, ship, SHIP_DEPTH, aura, sr, sg, sb, 1.55, -1, t, reduced_motion)
+        f.ship_attachments(w, ship, SHIP_DEPTH, aura, sr, sg, sb, 1.55, -1, -1, t, reduced_motion)
     }
     f.behind = f.particles.len()
     for b in w.blasts {
@@ -1133,10 +1191,11 @@ pub fn Flight.battle(mut f: Flight, w: World, lag: f32, t: f32, reduced_motion: 
         let (px, py) = (units(p.x) + 0.5 - units(p.dx) * lag, (units(p.y) - units(p.dy) * lag) * 2.0 + 1.0)
         f.fx(2.0, px, py, 0.27, 0.25 + 0.94 * left, if p.char == '~' { 0x34FFFF } else { 0xFF7C22 }, left * 1.77, yaw)
     }
-    // Each level of Rapid Fire makes the bolts bigger, and Overdrive Break turns them hyper-gold!
-    let drive = std.num.min(w.upg_fire, MAX_UPGRADE)
+    // Each live weapon tier (base + combo + timed Gun Boost) scales and colors the bolts; Overdrive turns them hyper-gold!
+    let eff_gun = w.effective_gun()
+    let drive = std.num.min(if eff_gun > 0 { eff_gun - 1 } else { 0 }, MAX_UPGRADE)
     let hyper = w.overdrive_left > 0
-    let bolt = (1.0 + drive.to_f32() * 0.07) * (if hyper { 1.24 } else { 1.0 })
+    let bolt = (1.0 + drive.to_f32() * 0.07) * (if hyper { 1.24 } else if w.gun_boost > 0 { 1.12 } else { 1.0 })
     let core_col = if hyper { 0xFFF8B8 } else { BOLT_CORES[drive] }
     let glow_col = if hyper { 0xFFAA20 } else { BOLT_GLOWS[drive] }
     for s in w.shots {
@@ -1241,6 +1300,11 @@ pub fn Flight.battle(mut f: Flight, w: World, lag: f32, t: f32, reduced_motion: 
             let glow = if reduced_motion { 0.8 } else { 0.65 + 0.35 * std.f32.sin(t * 14.0) }
             f.fx(4.0, x, y, 4.45, 4.45, 0xFFD452, 0.85 * glow)
             f.fx(0.0, x, y, 4.8, 4.8, 0xFF9620, 0.48 * glow)
+        } else if w.gun_boost > 0 {
+            let glow = if reduced_motion { 0.72 } else { 0.58 + 0.32 * std.f32.sin(t * 11.0) }
+            let (nx, ny) = ship.at(0.0, -2.95, 0.16)
+            f.fx(7.0, nx, ny, 2.0, 1.5, 0x8EFF99, 1.35 * glow)
+            f.fx(4.0, x, y, 4.15, 4.15, 0x58FF88, 0.42 * glow)
         }
         if w.graze_flash > 0 {
             let gf = w.graze_flash.to_f32() / 42.0
@@ -1265,8 +1329,9 @@ pub fn Game.news(g: Game) -> str {
     match g.phase {
         .Title => if g.attract { "" } else if g.clock < g.save_warn_until && !g.save_warning.is_empty() { g.save_warning.clone() } else { g.profile.next_goal(g.clock / (6 * STEPS_PER_SECOND)) }
         .Playing => if g.clock < g.toast_until { g.toast.clone() } else { "" }
-        .Paused | .Catalog => ""
+        .Paused | .Catalog | .Replay => ""
         .Over => {
+            if g.practice_clear() { return level_boss_name(g.world.sector) }
             let medals = if g.fresh != 0 { medal_line(g.fresh) } else { "" }
             if g.last_shot_win() { return medals }
             let cause = g.world.last_hit_summary()
@@ -1286,34 +1351,60 @@ pub fn pack_part(p: BossPart) -> i32 {
     kind | alive | hurt | (pct << 8)
 }
 
+/// Bookmarks use timeline permille. Impacts use the same cell centers as enemy shots.
+pub fn Flight.replay_markers(mut f: Flight, deck: ReplayDeck) {
+    let total = std.num.max(deck.replay.steps, 1)
+    for mark in deck.marks {
+        f.markers.push(Marker { kind: 9, x: (mark.step * 1000 / total).to_f32(), y: mark.kind.id().to_f32() })
+    }
+    if deck.active_hit_marker() is .Some((x, y)) {
+        f.markers.push(Marker { kind: 8, x: units(x) + 0.5, y: units(y) * 2.0 + 1.0 })
+    }
+}
+
 priv fn Flight.render(mut f: Flight, g: Game, alpha: f32) -> bool needs { Video } {
-    let w: view World = g.world
-    // A run that has only just begun was never ticked.
-    if f.seen != w.seed { f.follow(w) }
+    if g.phase == .Replay {
+        let .Some(deck) = g.replay_deck else { return false }
+        return f.render_world(g, deck.world, alpha)
+    }
+    f.render_world(g, g.world, alpha)
+}
+
+priv fn Flight.render_world(mut f: Flight, g: Game, w: World, alpha: f32) -> bool needs { Video } {
+    // Input can start or seek a run between simulation ticks.
+    if f.seen != w.seed || f.epoch_seen != g.world_epoch { let _ = f.follow(w, g.world_epoch) }
+    if f.reset_rumble {
+        Video.reset_rumble()
+        f.reset_rumble = false
+    }
     let title = g.phase == .Title && !g.attract
-    let sector = g.display_sector()
-    let won = g.summary || g.last_shot_win()
+    let sector = if g.phase == .Replay { w.sector } else { g.display_sector() }
+    let won = g.summary || (g.last_shot_win() && !g.practice_clear())
     let phase: i32 = match g.phase {
         .Title => if title { 0 } else { 1 }
         .Playing => if g.summary { 5 } else if g.upgrading { 4 } else { 1 }
         .Paused => 2
         .Over => if won { 5 } else { 3 }
         .Catalog => 6
+        .Replay => 7
     }
-    let frac = if g.phase == .Paused || g.upgrading || g.phase == .Catalog || f.hitstop > 0 { 1.0 } else { alpha }
+    let frac = if g.phase == .Paused || g.upgrading || g.phase == .Catalog || phase == 7 || f.hitstop > 0 { 1.0 } else { alpha }
     let time = ((w.sky / 6).to_f32() + frac) / 60.0
     let bay_clock = ((g.clock % (3600 * STEPS_PER_SECOND)).to_f32() + alpha) / 60.0
-    let frame_w: i32 = if phase == 4 || phase == 6 { Video.width() } else { w.width.to_i32() }
-    let frame_h: i32 = if phase == 4 || phase == 6 { TITLE_HEIGHT.to_i32() } else { w.height.to_i32() }
+    let bay = phase == 4 || phase == 6
+    let (px_w, px_h) = (0i32, 0i32)
+    let frame_w = if bay { Video.bay_size(mut px_w, mut px_h) } else { w.width.to_i32() }
+    let frame_h = if bay { TITLE_HEIGHT.to_i32() } else { w.height.to_i32() }
+    let portrait = bay && Video.hangar_is_portrait(px_w, px_h) != 0
     f.objects.clear()
     f.particles.clear()
     f.markers.clear()
     if title {
         f.title(w.width.to_f32(), time)
     } else if phase == 4 {
-        f.hangar_bay(w, frame_w.to_f32(), g.upgrade_pick, bay_clock, g.reduced_motion)
+        f.hangar_bay(w, frame_w.to_f32(), g.upgrade_pick, bay_clock, g.reduced_motion, portrait)
     } else if phase == 6 {
-        f.catalog_bay(g, frame_w.to_f32(), bay_clock, g.reduced_motion)
+        f.catalog_bay(g, frame_w.to_f32(), bay_clock, g.reduced_motion, portrait)
     } else {
         f.battle(w, 1.0 - frac, time, g.reduced_motion)
     }
@@ -1332,7 +1423,8 @@ priv fn Flight.render(mut f: Flight, g: Game, alpha: f32) -> bool needs { Video 
     let part2: i32 = if w.parts.len() > 2 { pack_part(w.parts[2]) } else { 0 }
     let part3: i32 = if w.parts.len() > 3 { pack_part(w.parts[3]) } else { 0 }
     let upgrades: i32 = w.upg_fire.to_i32() | (w.upg_hull.to_i32() << 4) | (w.upg_engine.to_i32() << 8)
-    let upgrades2: i32 = w.upg_shield.to_i32() | (w.upg_bombs.to_i32() << 4) | (w.upg_blast.to_i32() << 8) | (std.num.clamp(g.upgrade_pick, 0, HANGAR_LAUNCH) << 12)
+    let upgrades2: i32 = w.upg_shield.to_i32() | (w.upg_bombs.to_i32() << 4) | (w.upg_blast.to_i32() << 8) | (std.num.clamp(g.upgrade_pick, 0, HANGAR_CANCEL) << 12)
+    let hangar_used: i32 = if !w.hangar_bought { 0 } else if w.can_cancel_upgrade() { w.hangar_slot.to_i32() + 1 } else { -1 }
     let upg_afford: i32 = 0
     for slot in 0..UPGRADE_COUNT {
         if w.can_buy_upgrade(slot) { upg_afford |= 1i32 << slot.to_i32() }
@@ -1340,10 +1432,11 @@ priv fn Flight.render(mut f: Flight, g: Game, alpha: f32) -> bool needs { Video 
     }
     let cd_steps = w.bomb_cooldown_steps()
     let bomb_cd: i32 = if w.bomb_cd > 0 && cd_steps > 0 { std.num.clamp((w.bomb_cd * 1000 / cd_steps).to_i32(), 1, 1000) } else { 0 }
-    let ready = if g.upgrading { g.hangar_ready() } else { w.sparks.is_empty() }
+    let ready = if g.upgrading { g.hangar_ready() } else { g.over_ready() }
+    let gun = if phase == 4 { w.base_gun() } else { w.effective_gun() }
     let data = VideoFrame {
         width: frame_w, height: frame_h, phase, sector: level_number(sector).to_i32(),
-        score: w.score.to_i32(), best: g.display_best().to_i32(), lives: w.lives.to_i32(), shield: w.shield.to_i32(), gun: w.gun.to_i32(), bombs: w.bombs.to_i32(),
+        score: w.score.to_i32(), best: g.display_best().to_i32(), lives: w.lives.to_i32(), shield: w.shield.to_i32(), gun: gun.to_i32(), bombs: w.bombs.to_i32(),
         music: g.music_volume, effects: g.effects_volume, mix: flag(g.clock < g.mix_until),
         sound: match g.sound { .All => 0, .Effects => 1, .Silent => 2 },
         sound_notice: flag(g.clock < g.sound_until),
@@ -1361,10 +1454,12 @@ priv fn Flight.render(mut f: Flight, g: Game, alpha: f32) -> bool needs { Video 
         overdrive: w.overdrive.to_i32(),
         overdrive_left: w.overdrive_left.to_i32(),
         grazes: w.grazes.to_i32(),
-        max_lives: w.max_lives().to_i32(), max_shield: w.max_shield().to_i32(), max_gun: w.max_gun().to_i32(), max_bombs: w.max_bombs().to_i32(),
+        max_lives: w.max_lives().to_i32(), max_shield: w.max_shield().to_i32(), max_gun: MAX_GUN.to_i32(), max_bombs: w.max_bombs().to_i32(),
         credits: w.credits.to_i32(), bomb_cd, bomb_radius: w.bomb_radius().to_i32(),
         upgrades2, upg_afford, change_stat: w.change_stat.to_i32(), change_left: w.change_left.to_i32(), sector_event: w.sector_event.id(),
         soundtrack: g.soundtrack, ost_notice: flag(g.clock < g.ost_until),
+        gun_boost: if phase == 4 { 0 } else { w.gun_boost.to_i32() }, hangar_used,
+        run_mode: g.run_mode.id(), over_flags: g.over_flags() | (flag(g.practice_clear()) << 4),
         time, progress,
         warp: if g.reduced_motion { 0.0 } else { w.warp.to_f32() * 0.01 }, flash: w.flash.to_f32() / 14.0, shake: w.shake.to_f32() * 0.011,
         pan: units(w.ship_x) / w.width.to_f32() - 0.5, damage: f.damage,
@@ -1373,7 +1468,12 @@ priv fn Flight.render(mut f: Flight, g: Game, alpha: f32) -> bool needs { Video 
         panel: if g.reduced_motion { f.panel } else { ease_quint(f.panel) },
         chain_left: w.combo_left.to_f32() / COMBO_STEPS.to_f32(),
     }
-    // A results panel replaces the live notice with the next goal or campaign tally.
+    if phase == 7 {
+        let .Some(deck) = g.replay_deck else { return false }
+        data.replay_total = deck.replay.steps.to_i32()
+        data.replay_meta = deck.replay_meta_packed()
+        f.replay_markers(deck)
+    }
     if phase == 6 {
         data.sector = g.cat_tab
         data.step = g.cat_index
@@ -1393,7 +1493,8 @@ priv fn Flight.render(mut f: Flight, g: Game, alpha: f32) -> bool needs { Video 
         let c_act = catalog_item_action(g.cat_tab, g.cat_index, g.soundtrack)
         return Video.frame(mut data, f.objects.view_of(), f.particles.view_of(), f.behind, f.markers.view_of(), c_title, c_sub, c_s1, c_s2, c_act) == 1
     }
-    let result = if won { g.run_summary() } else if g.phase == .Over { g.retry_goal() } else { "" }
+    let result = if won { g.run_summary() } else if g.practice_clear() { "BOSS DEFEATED" }
+        else if g.phase == .Over { g.retry_goal() } else { "" }
     let warn_live = g.phase == .Playing && !g.upgrading && w.notice_left == 0 && g.clock < g.save_warn_until && !g.save_warning.is_empty()
     if warn_live { data.notice = (g.save_warn_until - g.clock).to_i32() }
     let notice: view str = if !result.is_empty() { result } else if warn_live { g.save_warning } else { w.notice }
@@ -1415,6 +1516,41 @@ priv fn keep(mut g: Game, path: str) -> bool needs { Video, std.sys.Fs } {
     g.save(path)
 }
 
+/// A backward seek rebuilds the flight. Keep only the last drag sample and its
+/// position among any controls that arrived after the drag started this frame.
+pub struct ScrubQueue {
+    pending: Option<(u64, NativeInput)> = .None,
+    controls: Vec<NativeInput> = [],
+}
+
+/// Return false for immediate dispatch until the first scrub of the frame.
+pub fn ScrubQueue.defer_input(mut q: ScrubQueue, ev: NativeInput) -> bool {
+    if ev.key == -6 && ev.x >= 100 {
+        q.pending = .Some((q.controls.len(), ev))
+    } else if q.pending.is_some() {
+        q.controls.push(ev)
+    } else { return false }
+    true
+}
+
+priv fn Game.dispatch_native(mut g: Game, ev: NativeInput) -> bool needs { std.sys.Fs } {
+    if !g.native(ev) { return false }
+    // Save the active deck before another queued event can close it.
+    if g.replay_export_pending { let _ = g.export_replay() }
+    true
+}
+
+pub fn ScrubQueue.flush(mut q: ScrubQueue, mut g: Game) -> bool needs { std.sys.Fs } {
+    let .Some((at, target)) = q.pending else { return true }
+    for i in 0..=q.controls.len() {
+        if i == at && !g.dispatch_native(target) { return false }
+        if i < q.controls.len() && !g.dispatch_native(q.controls[i]) { return false }
+    }
+    q.pending = .None
+    q.controls.clear()
+    true
+}
+
 /// Keep 60 Hz simulation independent of 60/75/144 Hz presentation. Discard
 /// long stalls, e.g. sleep, instead of simulating through unseen hazards.
 /// Returns whether it ended because the player wanted to.
@@ -1422,12 +1558,17 @@ priv fn fly(mut g: Game, path: str, mut player: Player) -> bool needs { Video, A
     let f = Flight {}
     let previous = std.sys.Clock.now()
     let accumulator: u64 = 0
+    let scrubs = ScrubQueue {}
     loop {
         // Runs and demos are flown in a tall corridor, the title in a sky as wide as the window.
         g.arena = .Some((Video.play_width().to_i64(), PLAY_HEIGHT))
         if g.phase == .Title { g.fit(Frame { zoom: 1.0, width: Video.width().to_i64(), height: TITLE_HEIGHT, left: 0.0, top: 0.0 }) }
         let ev = NativeInput {}
-        while Video.poll(mut ev, flag(g.phase == .Paused)) != 0 { if !g.native(ev) { return true } }
+        while Video.poll(mut ev, flag(g.phase == .Paused)) != 0 {
+            if scrubs.defer_input(ev) { continue }
+            if !g.dispatch_native(ev) { return true }
+        }
+        if !scrubs.flush(mut g) { return true }
         let now = std.sys.Clock.now()
         let elapsed = now - previous
         previous = now
@@ -1437,38 +1578,98 @@ priv fn fly(mut g: Game, path: str, mut player: Player) -> bool needs { Video, A
             player.pump(mut g)
             accumulator -= FRAME_NS
         }
+        if g.replay_dirty { let _ = g.save_last_replay() }
         if g.save_due() { let _ = keep(mut g, path) }
         if !f.render(g, accumulator.to_f32() / FRAME_NS.to_f32()) { return false }
     }
 }
 
+/// Record a real flight, then steer into the early waves to get a reproducible impact.
+priv fn Game.show_replay(mut g: Game) {
+    let w = World.new(76, 34, 17)
+    w.set_difficulty(0)
+    let rec = Recorder.new(w)
+    for step in 0..900u64 {
+        if w.upgrade_pending { rec.launch(); w.leave_hangar() }
+        let steer = if step < 350 { autopilot(w) } else { Steer { y: -1 } }
+        rec.step(steer)
+        w.advance(steer)
+        w.sounds.clear()
+        if w.is_over() { break }
+    }
+    let _ = g.open_replay(rec.replay, false, false, true)
+    let .Some(deck) = std.mem.replace(mut g.replay_deck, .None) else { return }
+    let hit = deck.pb.step
+    for m in deck.marks {
+        if m.kind == .Hit { hit = m.step; break }
+    }
+    deck.seek_to(hit)
+    deck.paused = true
+    g.replay_deck = .Some(move deck)
+}
+
 /// Brings up one of the game's other screens, for a capture of it.
 priv fn Game.show_screen(mut g: Game, name: str) {
     if name == "pause" { g.pause() }
-    else if name == "hangar" {
-        g.world.credits = std.num.max(g.world.credits, 360)
+    else if name == "replay" { g.show_replay() }
+    else if name == "title_replay" {
+        g.to_title()
+    } else if name == "seeded" {
+        g.finish_run()
+        let _ = g.retry_same_seed()
+    } else if name == "practice" || name == "practice_clear" {
+        if !is_boss_level(g.world.sector) { g.world.sector = 5 }
+        g.last_boss = .Some(BossSnapshot.from_world(g.world))
+        let _ = g.start_boss_practice()
+        if name == "practice" {
+            // Let the real entry animation settle before measuring the fight.
+            for _ in 0..g.world.boss_alarm + 16 { g.tick() }
+        }
+    } else if name == "boost" {
+        g.world.drops.push(Drop { kind: .Gun, x: g.world.ship_x + CELL, y: g.world.ship_y })
+        g.world.graze_flash = 42
+        g.world.graze_gain = 5
+    } else if name == "hangar" || name == "hangar_bought" {
+        let bought = name == "hangar_bought"
+        g.world.credits = std.num.max(g.world.credits, if bought { 1000 } else { 360 })
         g.world.upg_fire = 1
+        g.world.upg_shield = if bought { 3 } else { 1 }
         g.world.upg_hull = 1
         g.world.gun = 2
         g.world.lives = 2
-        g.world.shield = 1
+        g.world.shield = 0
+        g.world.hangar_bought = false
+        g.world.hangar_slot = -1
         g.world.upgrade_pending = true
-        g.upgrade_pick = 1
+        g.tick()
+        if bought {
+            g.world.gun_boost = 400
+            let _ = g.world.buy_upgrade(1)
+            g.upgrade_pick = HANGAR_LAUNCH
+        } else { g.upgrade_pick = 1 }
     }
     else if name == "catalog" {
         g.open_catalog()
     }
     else if name == "medal" { g.toast = MEDAL_NAMES[2].clone(); g.toast_until = g.clock + DEMO_STEPS; g.toast_seq += 1 }
     else if name == "demo" { g.to_title(); g.start_demo() }
-    else if name == "victory" {
+    if name == "victory" || name == "practice_clear" {
         if g.world.boss_index() is .None { g.world.call_boss() }
         if g.world.boss_index() is .Some(at) {
             g.world.boss_alarm = 0
             g.world.foes[at].y = 3 * CELL
+            g.world.foes[at].armor = 0
             g.world.damage(at, 9999)
             g.world.clear_dead()
         }
-    } else if name == "over" {
+        if name == "practice_clear" {
+            for _ in 0..240 {
+                if g.phase == .Over { break }
+                g.tick()
+            }
+        }
+    } else if name == "over" || name == "over_boss" {
+        if name == "over_boss" { g.last_boss = .Some(BossSnapshot.from_world(g.world)) }
         g.world.lives = 1
         g.world.shield = 0
         g.world.safe = 0
@@ -1538,7 +1739,7 @@ priv fn benchmark(mut g: Game) -> u8 needs { Video, std.sys.Clock, std.sys.Env, 
     if Video.capture() == 1 { 0 } else { 1 }
 }
 
-pub fn run_video(arg: str) -> u8 needs { Video, AudioSys, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+pub fn run_video(arg: str, initial_replay: Option<Replay> = .None) -> u8 needs { Video, AudioSys, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     let bench = arg == "--benchmark"
     let mode: i32 = if bench { 2 } else if arg == "--windowed" { 1 } else { 0 }
     // Fork the audio process before SDL or the graphics driver creates threads.
@@ -1553,11 +1754,19 @@ pub fn run_video(arg: str) -> u8 needs { Video, AudioSys, std.sys.Clock, std.sys
         let _ = g.load(path)
         Video.set_display(g.view_style, g.density)
     }
+    if !bench {
+        g.replay_save_dir = replay_dir()
+        let _ = g.load_last_replay(last_replay_path())
+    }
+    if initial_replay is .Some(r) {
+        let _ = g.open_replay(r, false, true, false)
+    }
     if silent { g.mute() }
     let code: u8 = if bench { benchmark(mut g) } else {
         let left = fly(mut g, path, mut player)
         // A run that is left halfway counts too.
         g.finish_run()
+        if g.replay_dirty { let _ = g.save_last_replay() }
         if !keep(mut g, path) { std.sys.Stdio.eprintln("starfall: couldn't save to $path") }
         if left { 0 } else { 1 }
     }

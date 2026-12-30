@@ -150,7 +150,8 @@ priv fn Mixer.advance_breakup(mut m: Mixer) {
 }
 
 @budget(max_heap_allocs: 0)
-pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
+pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent, duck_scale: f32 = 1.0) {
+    if duck_scale <= 0.0 { return }
     let p = e.pan
     let root = 60 + m.bass_root % 12
     let v1 = audio.rng_bipolar(mut m.random)
@@ -507,7 +508,7 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent) {
         .Warning | .Sector | .Launch | .Overdrive => 0.34
         _ => 0.22
     }
-    m.duck = std.num.max(m.duck, depth)
+    m.duck = std.num.max(m.duck, depth * audio.clamp_f32(duck_scale, 0.0, 1.0))
 }
 
 /// 10 Hz 1-pole DC blocker (`R = 0.99869` at 48 kHz) keeping DC offset near zero without cutting sub-bass.
@@ -543,9 +544,9 @@ pub fn Mixer.render(mut m: Mixer, state: ScoreState, events: [SoundEvent], mut b
         }
         // Wait for the downbeat's chord before firing. The launch/clear
         // fanfares use the incoming sector even when the score is asleep.
-        if done == 0 && state.mode != .Silent {
+        if done == 0 && fx_target > 0.0 {
             m.cue_sector = state.sector
-            for e in events { m.trigger(e) }
+            for e in events { m.trigger(e, fx_target) }
         }
         if frames == 0 { return }
         let count = if playing { std.num.min(m.remaining, frames - done) } else { frames - done }

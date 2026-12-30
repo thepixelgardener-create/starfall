@@ -198,7 +198,7 @@ test "a small window pauses and asks for more room, and any size draws" {
             r.rows = size.1
             r.draw()
             assert r.shows("bigger window") == (size.0 < 60)
-            if size.0 >= 60 { assert r.shows("SCORE") && r.shows("+---") && r.shows("NOVA 1/1") }
+            if size.0 >= 60 { assert r.shows("SCORE") && r.shows("+---") && r.shows("NOVA --") }
         }
         assert r.game.phase == .Paused && r.game.world.width == 58 && r.game.world.height == 18
 
@@ -447,6 +447,8 @@ test "bombs from the keys go through the recording" {
     provide { std.tasks.PoolTasks } {
         let r = Rig.new(80, 30)
         let _ = r.press(' ')
+        r.game.world.upg_bombs = 1
+        r.game.world.bombs = 1
         for _ in 0..10 { r.game.tick() }
         r.game.world.foe_shots.push(Shot { x: r.game.world.ship_x + 2 * CELL, y: r.game.world.ship_y - 2 * CELL, dx: 0, dy: 0 })
         let bombs = r.game.world.bombs
@@ -462,6 +464,8 @@ test "stage upgrade hangar handles keys, repeat, arrows, pause, mute, mouse, and
         let r = Rig.new(96, 34)
         let _ = r.press(' ')
         r.game.world.boss_called = true
+        r.game.world.upg_bombs = 1
+        r.game.world.bombs = 1
         r.game.world.upg_blast = MAX_UPGRADE
         r.game.world.foes.push(Foe { kind: .Boss, x: 30 * CELL, y: 2 * CELL, dx: 0, dy: 0, home: 30 * CELL, hp: 5, full: 5 })
         assert r.game.bomb()
@@ -490,11 +494,12 @@ test "stage upgrade hangar handles keys, repeat, arrows, pause, mute, mouse, and
         assert r.game.phase == .Playing && r.game.upgrading
 
         r.draw()
-        assert r.shows("UPGRADE BAY") && r.shows("> [4] NOVA STOCK")
+        assert r.shows("UPGRADE BAY") && r.shows("> [4] NOVA STOCK") && r.shows("PART ON SHIP:")
         for c in r.stage.text.chars { assert c >= 32 && c < 127 }
 
-        // Clicking empty space does nothing; clicking row 0 buys WEAPONS and stays in bay; clicking Launch (6) departs!
+        // Clicking empty space does nothing; clicking row 0 buys WEAPONS and stays in bay.
         let bombs_before = r.game.world.bombs
+        let cr_before = r.game.world.credits
         let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 2, row: 3, mods: 0 })
         assert r.game.upgrading && r.game.upgrade_pick == 3 && r.game.world.upg_fire == 0 && r.game.world.bombs == bombs_before
         let rects = terminal_hangar_rects(r.game, r.cols, r.rows)
@@ -502,7 +507,31 @@ test "stage upgrade hangar handles keys, repeat, arrows, pause, mute, mouse, and
             kind: terminal.MOUSE_PRESS, button: 0,
             col: (rects[0].x + rects[0].w / 2).to_u32(), row: rects[0].y.to_u32(), mods: 0,
         })
-        assert r.game.upgrading && r.game.world.upg_fire == 1 && r.game.world.bombs == bombs_before
+        assert r.game.upgrading && r.game.world.upg_fire == 1 && r.game.world.bombs == bombs_before && r.game.world.can_cancel_upgrade()
+        r.draw()
+        assert r.shows("BOLTED PART:") && r.shows("CANCEL UPGRADE")
+        for c in r.stage.text.chars { assert c >= 32 && c < 127 }
+
+        // Clicking the Cancel row (slot 7) refunds Credits and restores Weapons, then X / right-click also cancel cleanly!
+        let rects_cancel = terminal_hangar_rects(r.game, r.cols, r.rows)
+        assert rects_cancel[7].w > 0
+        let _ = r.game.on_event(terminal.Event.Mouse {
+            kind: terminal.MOUSE_PRESS, button: 0,
+            col: (rects_cancel[7].x + rects_cancel[7].w / 2).to_u32(), row: rects_cancel[7].y.to_u32(), mods: 0,
+        })
+        assert r.game.upgrading && r.game.world.upg_fire == 0 && r.game.world.credits == cr_before && r.game.upgrade_pick == 0
+        // Re-buy Hull (3), cancel with keyboard 'x', re-buy Shield (2), cancel with right-click, then install Weapons (1) and launch!
+        let _ = r.press('3')
+        assert r.game.world.upg_hull == 1
+        let _ = r.press('x')
+        assert r.game.world.upg_hull == 0 && r.game.world.credits == cr_before
+        let _ = r.press('2')
+        assert r.game.world.upg_shield == 1
+        let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 2, col: 10, row: 10, mods: 0 })
+        assert r.game.world.upg_shield == 0 && r.game.world.credits == cr_before
+        let _ = r.press('1')
+        assert r.game.world.upg_fire == 1
+
         let rects2 = terminal_hangar_rects(r.game, r.cols, r.rows)
         let _ = r.game.on_event(terminal.Event.Mouse {
             kind: terminal.MOUSE_PRESS, button: 0,
@@ -523,7 +552,7 @@ test "difficulty cycles on title and game over and persists across retries" {
         r.draw()
         assert r.shows("difficulty: HARD")
         let _ = r.press(' ')
-        assert r.game.phase == .Playing && r.game.world.difficulty == 2 && r.game.world.lives == 1 && r.game.world.shield == 0 && r.game.world.bombs == 1
+        assert r.game.phase == .Playing && r.game.world.difficulty == 2 && r.game.world.lives == 1 && r.game.world.shield == 0 && r.game.world.bombs == 0
 
         // Die and switch to Easy on Game Over before retrying.
         r.game.world.lives = 0
@@ -532,13 +561,15 @@ test "difficulty cycles on title and game over and persists across retries" {
         let _ = r.press('g')
         assert r.game.difficulty == 0
         let _ = r.press(' ')
-        assert r.game.phase == .Playing && r.game.world.difficulty == 0 && r.game.world.lives == 2 && r.game.world.shield == 2 && r.game.world.gun == 2 && r.game.world.bombs == 1
+        assert r.game.phase == .Playing && r.game.world.difficulty == 0 && r.game.world.lives == 2 && r.game.world.shield == 0 && r.game.world.gun == 1 && r.game.world.bombs == 0 && r.game.world.credits == 75
     }
 }
 
 /// Beats a boss that is all but dead and waits for the hangar to open.
 priv fn Rig.open_hangar(mut r: Rig) {
     r.game.world.boss_called = true
+    r.game.world.upg_bombs = 1
+    r.game.world.bombs = 1
     r.game.world.upg_blast = MAX_UPGRADE
     r.game.world.foes.push(Foe { kind: .Boss, x: 30 * CELL, y: 2 * CELL, dx: 0, dy: 0, home: 30 * CELL, hp: 5, full: 5 })
     let _ = r.game.bomb()
@@ -560,11 +591,12 @@ test "the hangar takes no choice at first, so the last bomb of a fight installs 
             r.game.tick()
         }
         assert r.game.upgrading && !r.game.hangar_ready() && r.game.world.bombs == bombs
-        assert r.game.world.upg_fire + r.game.world.upg_hull + r.game.world.upg_bombs == 0
+        assert r.game.world.upg_fire + r.game.world.upg_hull == 0 && r.game.world.upg_bombs == 1
         r.game.tick()
         assert r.game.hangar_ready()
         let _ = r.press('4')
-        assert r.game.upgrading && r.game.world.upg_bombs == 1 && r.game.world.bombs == bombs + 1
+        // Nova Stock LV1 -> LV2 unlocks empty capacity (collect in flight) and uses the 1 dock upgrade!
+        assert r.game.upgrading && r.game.world.upg_bombs == 2 && r.game.world.bombs == bombs && r.game.world.hangar_bought && r.game.upgrade_pick == HANGAR_LAUNCH
         let _ = r.press('l')
         assert !r.game.upgrading
     }
@@ -664,6 +696,10 @@ test "a shot still in flight at game over can earn the Architect medal exactly o
         r.game.tick()
         r.game.finish_run()
         r.draw()
+        // While boss explosion sparks remain (!over_ready()), Game Over action prompts stay hidden.
+        assert r.game.last_shot_win() && r.shows("THE ARCHITECT FALLS") && !r.shows("SPACE to fly again")
+        while !r.game.over_ready() { r.game.tick() }
+        r.draw()
         assert r.game.last_shot_win() && r.shows("THE ARCHITECT FALLS") && r.shows("SPACE to fly again")
         assert !r.shows("LOOP 2")
         assert r.game.profile.has(MEDAL_ARCHITECT) && r.game.profile.has(MEDAL_ACT)
@@ -674,8 +710,9 @@ test "a shot still in flight at game over can earn the Architect medal exactly o
 
 test "retry and exit count a run even with a shot still in flight" {
     provide { std.tasks.PoolTasks } {
-        let keys: [u32; 3] = [' ', 't', 'q']
-        for key in keys {
+        // Leaving via Title or Quit counts the run immediately even while a player shot is still in flight.
+        let leave_keys: [u32; 2] = ['t', 'q']
+        for key in leave_keys {
             let r = Rig.new(96, 34)
             let _ = r.press(' ')
             r.game.world.shots.push(Shot { x: CELL, y: 20 * CELL, dx: 0, dy: -CELL })
@@ -685,6 +722,19 @@ test "retry and exit count a run even with a shot still in flight" {
             if key == 'q' { r.game.finish_run() }
             assert r.game.profile.total_runs == 1
         }
+        // Pitfall #60: Space waits until in-flight shots and sparks finish (over_ready()) so last-shot kills/scores aren't cut off.
+        let r = Rig.new(96, 34)
+        let _ = r.press(' ')
+        r.game.world.shots.push(Shot { x: CELL, y: 20 * CELL, dx: 0, dy: -CELL })
+        r.game.world.lives = 0
+        r.game.tick()
+        assert r.game.phase == .Over && !r.game.over_ready()
+        let _ = r.press(' ')
+        assert r.game.phase == .Over
+        while !r.game.over_ready() { r.game.tick() }
+        assert r.game.over_ready() && r.game.profile.total_runs == 1
+        let _ = r.press(' ')
+        assert r.game.phase == .Playing && r.game.profile.total_runs == 1
     }
 }
 
@@ -783,6 +833,8 @@ test "a boss goes down in silence, but for the blast" {
         let r = Rig.new(96, 34)
         let _ = r.press(' ')
         r.game.world.boss_called = true
+        r.game.world.upg_bombs = 1
+        r.game.world.bombs = 1
         r.game.world.upg_blast = MAX_UPGRADE
         assert score_state(r.game).theme == .Boss
         r.game.world.foes.push(Foe { kind: .Boss, x: 30 * CELL, y: 2 * CELL, dx: 0, dy: 0, home: 30 * CELL, hp: 5, full: 5 })
@@ -1132,7 +1184,8 @@ test "terminal hangar hover and clicks use exact visible rectangles across both 
             let row = rects[slot].y.to_u32()
             // Lock still blocks clicks during HANGAR_LOCK.
             let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 40, row, mods: 0 })
-            assert r.game.upgrading && r.game.world.upgrade_rank(slot) == (if slot == 4 { MAX_UPGRADE } else { 0 })
+            let start_rank: u64 = if slot == 4 { MAX_UPGRADE } else if slot == 3 { 1 } else { 0 }
+            assert r.game.upgrading && r.game.world.upgrade_rank(slot) == start_rank
             for _ in 0..HANGAR_LOCK { r.game.tick() }
             if slot == 4 { r.game.world.upg_blast = 0 }
             // Empty space (above row 0, gap between slot 5 and Launch, far left/right) does nothing.
@@ -1143,7 +1196,9 @@ test "terminal hangar hover and clicks use exact visible rectangles across both 
             let events_before = r.game.replay().events.len()
             let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 40, row, mods: 0 })
             assert r.game.upgrading && r.game.replay().events.len() == events_before + 1
-            picked_counts[slot] += r.game.world.upgrade_rank(slot)
+            let expected_rank: u64 = if slot == 3 { 2 } else { 1 }
+            assert r.game.world.upgrade_rank(slot) == expected_rank
+            picked_counts[slot] += 1
             let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 40, row: rects[6].y.to_u32(), mods: 0 })
             assert !r.game.upgrading && r.game.replay().events.len() == events_before + 2
         }
@@ -1193,7 +1248,7 @@ test "terminal hangar hover and clicks use exact visible rectangles across both 
         rr.game.world.drops[0] = Drop { kind: .Shield, x: rr.game.world.ship_x, y: rr.game.world.ship_y }
         rr.game.tick()
         rr.draw()
-        assert rr.shows("SHIELD 2/2")
+        assert rr.shows("SHIELD 1/1")
     }
 }
 
@@ -1381,5 +1436,407 @@ test "asset catalog opens from title, browses ship, enemies, sounds and soundtra
         assert r.game.cat_index == CATALOG_TRACK_COUNT - 1
         let _ = r.press(terminal.KEY_ESCAPE)
         assert r.game.phase == .Title && score_state(r.game).theme == .Title
+    }
+}
+
+test "LV4 hangar upgrade click cancels instead of buying service, terminal row shows installed tier, and L/R follows visual order" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.new(96, 34)
+        let _ = r.press(' ')
+        r.open_hangar()
+        r.game.world.credits = 1000
+        r.game.world.upg_shield = 3
+        r.game.world.shield = 0
+        for _ in 0..HANGAR_LOCK { r.game.tick() }
+        // Terminal hangar footer clearly distinguishes [SPACE] BUY/CONFIRM from [L] LAUNCH.
+        r.game.world.change_left = 0
+        r.draw()
+        assert r.shows("[SPACE] BUY/CONFIRM") && r.shows("[L] LAUNCH")
+        // Install Shield LV3 -> LV4 (440 CR). Pressing '2' again must cancel and refund 440 CR, never buy a 60 CR recharge!
+        let _ = r.press('2')
+        assert r.game.world.upg_shield == 4 && r.game.world.credits == 560 && r.game.world.can_cancel_upgrade()
+        assert !r.game.world.upgrade_is_service(1)
+        let _ = r.press('2')
+        assert r.game.world.upg_shield == 3 && r.game.world.credits == 1000 && r.game.world.shield == 0 && !r.game.world.can_cancel_upgrade()
+
+        // Installing Weapons LV0 -> LV1: terminal row describes the installed LV1 tier (not LV2).
+        let _ = r.press('1')
+        assert r.game.world.upg_fire == 1 && r.game.world.can_cancel_upgrade()
+        let row0 = hangar_row_text(r.game.world, 0, true)
+        assert row0.contains("INSTALLED [X:UNDO]") && row0.contains("RAPID SINGLE + WING RAILS") && !row0.contains("TWIN SHOT")
+        r.draw()
+        assert r.shows("[L] LAUNCH")
+
+        // W4: Left/Right walks visual order [0, 1, 2, 3, 4, 5, CANCEL(7), LAUNCH(6)].
+        r.game.upgrade_pick = 5
+        let _ = r.press(terminal.KEY_RIGHT)
+        assert r.game.upgrade_pick == HANGAR_CANCEL
+        let _ = r.press(terminal.KEY_RIGHT)
+        assert r.game.upgrade_pick == HANGAR_LAUNCH
+        let _ = r.press(terminal.KEY_RIGHT)
+        assert r.game.upgrade_pick == 0
+        let _ = r.press(terminal.KEY_LEFT)
+        assert r.game.upgrade_pick == HANGAR_LAUNCH
+        let _ = r.press(terminal.KEY_LEFT)
+        assert r.game.upgrade_pick == HANGAR_CANCEL
+        let _ = r.press(terminal.KEY_LEFT)
+        assert r.game.upgrade_pick == 5
+    }
+}
+
+test "mouse click during keyboard flight never pulls ship, Ctrl key release clears steering, and reduced motion holds ship steady" {
+    provide { std.tasks.PoolTasks } {
+        // 1. Pitfall #13: MOUSE_PRESS while keyboard-flying leaves g.mouse == .None; MOUSE_MOVE activates mouse target.
+        let r = Rig.new(96, 34)
+        let _ = r.press(' ')
+        assert r.game.mouse is .None
+        let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 5, row: 5, mods: 0 })
+        assert r.game.mouse is .None
+        let _ = r.game.on_event(terminal.Event.Mouse { kind: terminal.MOUSE_MOVE, button: 0, col: 5, row: 5, mods: 0 })
+        assert r.game.mouse is .Some(_)
+
+        // 2. Pitfall #14: KEY_RELEASE with MOD_CTRL still releases held steering instead of sticking.
+        r.game.has_releases = true
+        let _ = r.press('d')
+        assert r.game.steer().x == 1
+        let _ = r.game.on_event(terminal.Event.Key { code: 'd', mods: terminal.MOD_CTRL, kind: terminal.KEY_RELEASE })
+        assert r.game.steer().x == 0
+
+        // 3. Pitfall #31 + W7: at safe == 10 (normally blink-hidden), reduced_motion keeps ship drawn in both classic & rendered views,
+        // and rendered view draws gun_boost glow cleanly.
+        let c = Rig.new(80, 24)
+        let _ = c.press(' ')
+        c.game.world.safe = 10
+        c.game.reduced_motion = false
+        c.draw()
+        let nx = c.game.frame.left.to_i64() + cell_of(c.game.world.ship_x) + 2
+        let ny = c.game.frame.top.to_i64() + cell_of(c.game.world.ship_y)
+        assert c.stage.text.chars[(ny * c.cols + nx).to_u64()] != '^'
+        c.game.reduced_motion = true
+        c.draw()
+        assert c.stage.text.chars[(ny * c.cols + nx).to_u64()] == '^'
+
+        let rr = Rig.new(120, 40)
+        rr.game.classic = false
+        rr.game.picked = true
+        rr.draw()
+        let _ = rr.press(' ')
+        rr.game.world.safe = 10
+        rr.game.world.gun_boost = GUN_BOOST_STEPS
+        rr.game.reduced_motion = true
+        rr.draw()
+        assert rr.stage.scene.epoch_seen == rr.game.world_epoch
+    }
+}
+
+test "Replay Theater, Boss Practice and Seeded Retry integrate cleanly with strict Ranked isolation and pure ASCII UI" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs } {
+        let r = Rig.new(96, 34)
+        r.game.replay_save_dir = "/state/replays"
+        r.game.last_replay_path = "/state/last.sfr"
+        let _ = r.press(' ')
+        assert r.game.run_mode == .Ranked
+        // Trigger a real boss arrival during Ranked play so Game.tick() captures BossSnapshot on false -> true edge.
+        r.game.world.sector = 5
+        r.game.world.warp = 0
+        r.game.world.upg_fire = 2
+        r.game.world.upg_shield = 1
+        r.game.world.upg_hull = 1
+        r.game.world.upg_bombs = 1
+        r.game.world.gun = 3
+        r.game.world.lives = 2
+        r.game.world.shield = 1
+        r.game.world.bombs = 1
+        r.game.world.credits = 250
+        r.game.world.overdrive = 40
+        r.game.world.sector_step = level_steps(5) - 1
+        r.game.world.foes.clear()
+        r.game.world.queue.clear()
+        r.game.tick()
+        assert r.game.world.boss_called && r.game.has_boss_practice()
+
+        // Take a lethal hit to end the Ranked run and capture last_replay.
+        r.game.world.safe = 0
+        r.game.world.shield = 0
+        r.game.world.lives = 1
+        r.game.world.foe_shots.push(Shot { x: r.game.world.ship_x + 2 * CELL, y: r.game.world.ship_y, dx: 0, dy: 0, kind: 1 })
+        r.game.tick()
+        assert r.game.phase == .Over && !r.game.over_ready()
+        // Pitfall #60: L/B/E/X ignored while sparks/shots are not yet settled.
+        let _ = r.press('l')
+        let _ = r.press('b')
+        let _ = r.press('e')
+        let _ = r.press('x')
+        assert r.game.phase == .Over && !r.game.replay_export_pending
+        while !r.game.over_ready() { r.game.tick() }
+        assert r.game.over_ready() && r.game.has_replay() && r.game.has_boss_practice() && r.game.has_seeded_retry()
+        assert (r.game.over_flags() & 7) == 7
+        assert r.game.save_last_replay() && !r.game.replay_dirty
+
+        // Game Over draws [L] REPLAY [B] BOSS [E] SEED [X] SAVE in pure 7-bit ASCII.
+        r.draw()
+        assert r.shows("[L] REPLAY") && r.shows("[B] BOSS") && r.shows("[E] SEED") && r.shows("[X] SAVE")
+        for c in r.stage.text.chars { assert c == 0 || (c >= 32 && c < 127) }
+
+        // Save profile baseline to verify strict Ranked isolation during Replay Theater, Boss Practice and Seeded Retry.
+        let prof_before = r.game.profile
+        let runs_before = r.game.pending_runs
+        let bosses_before = r.game.pending_bosses
+        r.game.unsaved = false
+        let rep_before = r.game.last_replay.clone()
+
+        // 1. Open Replay Theater from Game Over ('l'), scrub, export, test resize pause, and exit back to Game Over intact.
+        let over_score = r.game.world.score
+        let epoch0 = r.game.world_epoch
+        let _ = r.press('l')
+        assert r.game.phase == .Replay && r.game.world_epoch > epoch0 && r.game.world.score == over_score
+        r.draw()
+        assert r.shows("REPLAY") && r.shows("SCRUB")
+        let _ = r.press(' ')
+        let _ = r.press('.')
+        let _ = r.press(',')
+        let _ = r.press(']')
+        let _ = r.press('[')
+        let _ = r.press('w')
+        let _ = r.press('s')
+        let _ = r.press('x')
+        assert r.game.replay_export_pending
+        let exported = r.game.export_replay()
+        assert exported is .Some(_) && !r.game.replay_export_pending && (r.game.over_flags() & 8) == 8
+        // Too-small terminal pauses playback without leaving .Replay.
+        r.cols = 40; r.rows = 15
+        r.draw()
+        assert r.game.phase == .Replay && r.shows("bigger window")
+        r.cols = 96; r.rows = 34
+        let _ = r.press(terminal.KEY_ESCAPE)
+        assert r.game.phase == .Over && r.game.world.score == over_score
+
+        // Standalone --replay exits with .Quit on Esc.
+        let solo = Game.new(76, 34, 99)
+        if rep_before is .Some(rep) {
+            assert solo.open_replay(rep, false, true, false)
+            assert solo.phase == .Replay
+            assert solo.on_event(terminal.Event.Key { code: terminal.KEY_ESCAPE, mods: 0, kind: terminal.KEY_PRESS }) == .Quit
+        }
+
+        // 2. Boss Practice ('b'): exact boss-arrival loadout fidelity, PRACTICE CLEAR! on win, Space rematch, ZERO profile/replay mutation!
+        let _ = r.press('b')
+        assert r.game.phase == .Playing && r.game.run_mode == .BossPractice
+        assert r.game.world.sector == 5 && r.game.world.boss_called
+        assert r.game.world.upg_fire == 2 && r.game.world.upg_shield == 1 && r.game.world.upg_hull == 1 && r.game.world.upg_bombs == 1
+        assert r.game.world.lives == 2 && r.game.world.shield == 1 && r.game.world.bombs == 1 && r.game.world.credits == 250 && r.game.world.overdrive == 40
+        r.draw()
+        assert r.shows("[PRACTICE]")
+        // Defeat the practiced boss and verify PRACTICE CLEAR! + instant Space rematch.
+        r.game.world.boss_alarm = 0
+        if r.game.world.boss_index() is .Some(bi) {
+            r.game.world.foes[bi].y = 2 * CELL
+            r.game.world.foes[bi].armor = 0
+            r.game.world.damage(bi, 9999)
+            r.game.world.clear_dead()
+        }
+        for _ in 0..200 {
+            if r.game.phase == .Over { break }
+            r.game.tick()
+        }
+        assert r.game.phase == .Over && r.game.practice_clear() && r.game.world.sector == 5
+        // Surviving Practice Clear must stay frozen and ready well past the 48-tick result panel
+        // animation (no auto-firing or rematch lockout).
+        let clear_step = r.game.world.step
+        let clear_clock = r.game.clock
+        for _ in 0..100 {
+            r.game.tick()
+            assert r.game.phase == .Over && r.game.practice_clear()
+            assert r.game.world.step == clear_step && r.game.world.shots.is_empty() && r.game.over_ready()
+        }
+        assert r.game.clock == clear_clock + 100
+        r.draw()
+        assert r.shows("PRACTICE CLEAR!") && r.shows("rematch boss")
+        let _ = r.press(' ')
+        assert r.game.phase == .Playing && r.game.run_mode == .BossPractice && r.game.world.boss_called
+        // Exit Boss Practice to Title and confirm zero mutation of ranked state!
+        let _ = r.press('p')
+        let _ = r.press('t')
+        assert r.game.phase == .Title && r.game.has_replay()
+        r.draw()
+        assert r.shows("[L] REPLAY LAST FLIGHT")
+        assert r.game.profile == prof_before && r.game.pending_runs == runs_before && r.game.pending_bosses == bosses_before
+        assert !r.game.unsaved && !r.game.replay_dirty && r.game.last_replay == rep_before
+
+        // 3. Seeded Retry ('e' from Game Over): reconstructs exact seed/arena/difficulty/act and stays strictly isolated!
+        assert r.game.retry_same_seed()
+        assert r.game.phase == .Playing && r.game.run_mode == .SeededRetry
+        if rep_before is .Some(rep) {
+            assert r.game.world.seed == rep.seed && r.game.world.width == rep.width && r.game.world.height == rep.height
+            assert r.game.world.difficulty == rep.difficulty
+        }
+        r.draw()
+        assert r.shows("[SEEDED]")
+        r.game.world.score = 999_999
+        r.game.world.bosses_beaten = 9
+        r.game.world.clean_sectors = 5
+        r.game.to_title()
+        assert r.game.profile == prof_before && r.game.pending_runs == runs_before && r.game.pending_bosses == bosses_before
+        assert !r.game.unsaved && !r.game.replay_dirty && r.game.last_replay == rep_before
+    }
+}
+
+test "export filename uses final replay level and score early in Replay Theater and after unranked practice" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs } {
+        // Record a real flight with nonzero score on Act III (level 51) so replay final_level=51, final_score>0.
+        let g = Game.new(76, 34, 15)
+        g.replay_save_dir = "/state/replays"
+        g.start_faction = 2
+        let _ = g.on_event(terminal.Event.Key { code: ' ', mods: 0, kind: terminal.KEY_PRESS })
+        for _ in 0..420 {
+            let st = autopilot(g.world)
+            g.mouse = st.target
+            g.tick()
+            if g.phase == .Over { break }
+        }
+        g.world.lives = 0
+        g.tick()
+        while !g.over_ready() { g.tick() }
+        assert g.phase == .Over && g.world.score > 0
+        let final_lv = level_number(g.world.sector)
+        let final_sc = g.world.score
+        let seed = g.world.seed
+        let expected_name = "starfall_s${seed}_lv${final_lv}_${final_sc}.sfr"
+
+        // 1. Open Replay Theater and seek back to step 0 (where deck.world.score == 0): export must STILL use final_lv / final_sc!
+        assert g.open_last_replay(false) && g.phase == .Replay
+        let _ = g.replay_slot_action(0)
+        if g.replay_deck is .Some(d) { assert d.pb.step == 0 && d.world.score == 0 } else { assert false }
+        let .Some(p_early) = g.export_replay() else { assert false; return }
+        assert p_early == "/state/replays/$expected_name"
+        let _ = g.close_replay()
+
+        // 2. Enter Boss Practice (unranked, unrelated sector=5 and score=0), then export last_replay: must STILL use ranked final_lv / final_sc!
+        g.last_boss = .Some(BossSnapshot.from_world(World.new(76, 34, 999)))
+        assert g.start_boss_practice()
+        g.world.sector = 5
+        g.world.score = 0
+        let .Some(p_unranked) = g.export_replay() else { assert false; return }
+        assert p_unranked == "/state/replays/$expected_name"
+    }
+}
+
+test "terminal Game Over hides pre-ready prompts, 60x22 Hangar and badges fit cleanly, and paused replay never shakes" {
+    provide { std.tasks.PoolTasks } {
+        // 1. Pitfall #60: pre-ready Game Over (!over_ready()) completely hides SPACE and [L]/[B]/[E]/[X].
+        let r = Rig.new(96, 34)
+        let _ = r.press(' ')
+        r.game.last_boss = .Some(BossSnapshot.from_world(r.game.world))
+        r.game.world.safe = 0
+        r.game.world.shield = 0
+        r.game.world.lives = 1
+        r.game.world.foe_shots.push(Shot { x: r.game.world.ship_x + 2 * CELL, y: r.game.world.ship_y, dx: 0, dy: 0 })
+        r.game.tick()
+        assert r.game.phase == .Over && !r.game.over_ready()
+        r.draw()
+        assert r.shows("GAME OVER")
+        assert !r.shows("SPACE") && !r.shows("[L]") && !r.shows("[B]") && !r.shows("[E]") && !r.shows("[X]")
+        while !r.game.over_ready() { r.game.tick() }
+        r.draw()
+        assert r.shows("SPACE to fly again") && r.shows("[L] REPLAY") && r.shows("[B] BOSS") && r.shows("[E] SEED") && r.shows("[X] SAVE")
+
+        // Also check Boss Practice Over hides SPACE/[L]/[E] until over_ready().
+        assert r.game.start_boss_practice()
+        r.game.world.safe = 0
+        r.game.world.shield = 0
+        r.game.world.lives = 1
+        r.game.world.foe_shots.push(Shot { x: r.game.world.ship_x + 2 * CELL, y: r.game.world.ship_y, dx: 0, dy: 0 })
+        r.game.tick()
+        assert r.game.phase == .Over && !r.game.over_ready()
+        r.draw()
+        assert r.shows("PRACTICE OVER") && !r.shows("SPACE") && !r.shows("[L]") && !r.shows("[E]")
+        while !r.game.over_ready() { r.game.tick() }
+        r.draw()
+        assert r.shows("SPACE rematch boss") && r.shows("[L] REPLAY") && r.shows("[E] SEED")
+
+        // 2. 60x22 terminal Hangar installed Shield row fits cleanly without clipping, and hit rects stay inside field bounds.
+        let narrow = Rig.new(MIN_COLS, MIN_ROWS)
+        let _ = narrow.press(' ')
+        narrow.open_hangar()
+        narrow.game.world.credits = 500
+        for _ in 0..HANGAR_LOCK { narrow.game.tick() }
+        let _ = narrow.press('2')
+        narrow.game.upgrade_pick = 1
+        assert narrow.game.world.upg_shield == 1 && narrow.game.world.can_cancel_upgrade()
+        narrow.draw()
+        assert narrow.shows("> [2] SHIELD") && narrow.shows("INST [X]") && narrow.shows("UNLOCK SHIELD 0->1")
+        let fx0 = narrow.game.frame.left.to_i64()
+        let fx1 = fx0 + narrow.game.frame.width
+        let rects = terminal_hangar_rects(narrow.game, narrow.cols, narrow.rows)
+        for i in 0..8u64 {
+            if rects[i].w == 0 { continue }
+            assert rects[i].x >= fx0 && rects[i].x + rects[i].w <= fx1
+            // Border columns outside the field must never hit any hangar slot.
+            assert terminal_hangar_hit(narrow.game, narrow.cols, narrow.rows, fx0 - 1, rects[i].y) is .None
+            assert terminal_hangar_hit(narrow.game, narrow.cols, narrow.rows, fx1, rects[i].y) is .None
+        }
+
+        // 3. [PRACTICE] and [SEEDED] badges stay visible alongside active Overdrive and Chain combo at 60x22.
+        for mode in [RunMode.BossPractice, .SeededRetry] {
+            let b = Rig.new(MIN_COLS, MIN_ROWS)
+            let _ = b.press(' ')
+            b.game.run_mode = mode
+            b.game.world.overdrive_left = OVERDRIVE_STEPS
+            b.game.world.combo = 12
+            b.game.world.combo_left = COMBO_STEPS
+            b.draw()
+            let want = if mode == .BossPractice { "[PRACTICE]" } else { "[SEEDED]" }
+            assert b.shows(want) && b.shows("CHAIN 12") && b.shows("OVERDRIVE")
+        }
+
+        // 4. Paused terminal replay suppresses w.shake in both classic and rendered looks.
+        let rep = Replay { seed: 21, width: 76, height: 34, steps: 20 }
+        // 4a. Classic look: ship cell stays at exact unshifted column even when w.shake == 10 (shake % 4 == 2).
+        let pc = Rig.new(80, 40)
+        assert pc.game.open_replay(rep, false, false, false)
+        if pc.game.replay_deck is .Some(_) {
+            let .Some(deck) = std.mem.replace(mut pc.game.replay_deck, .None) else { assert false; return }
+            deck.paused = true
+            deck.world.safe = 0
+            deck.world.shake = 0
+            pc.game.replay_deck = .Some(move deck)
+        }
+        pc.draw()
+        let no_shake_chars = pc.stage.text.chars.clone()
+        if pc.game.replay_deck is .Some(_) {
+            let .Some(deck) = std.mem.replace(mut pc.game.replay_deck, .None) else { assert false; return }
+            deck.world.shake = 10
+            pc.game.replay_deck = .Some(move deck)
+        }
+        pc.game.clock += 5
+        pc.draw()
+        assert pc.stage.text.chars == no_shake_chars
+
+        // 4b. Rendered look: canvas strips stay identical across different clocks when paused with w.shake > 0.
+        let pr = Rig.new(100, 40)
+        pr.game.classic = false
+        pr.game.picked = true
+        assert pr.game.open_replay(rep, false, false, false)
+        if pr.game.replay_deck is .Some(_) {
+            let .Some(deck) = std.mem.replace(mut pr.game.replay_deck, .None) else { assert false; return }
+            deck.paused = true
+            deck.world.safe = 0
+            deck.world.shake = 0
+            deck.world.foes.push(Foe { kind: .Cruiser, x: 30 * CELL, y: 10 * CELL, dx: 0, dy: 0, home: 30 * CELL, hp: 50, full: 50 })
+            pr.game.replay_deck = .Some(move deck)
+        }
+        pr.game.clock = 2
+        pr.draw()
+        let strips0: Vec<Vec<u64>> = []
+        for st in pr.stage.scene.canvas.strips { strips0.push(st.chars.clone()) }
+        if pr.game.replay_deck is .Some(_) {
+            let .Some(deck) = std.mem.replace(mut pr.game.replay_deck, .None) else { assert false; return }
+            deck.world.shake = 14
+            pr.game.replay_deck = .Some(move deck)
+        }
+        pr.game.clock = 6
+        pr.draw()
+        assert pr.stage.scene.canvas.strips.len() == strips0.len()
+        for i in 0..strips0.len() { assert pr.stage.scene.canvas.strips[i].chars == strips0[i] }
     }
 }

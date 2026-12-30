@@ -38,6 +38,10 @@ pub struct Scene {
     painted: (i64, i64, u64),
     /// Calms camera jolt, warp streaks and bomb flash washout without changing simulation.
     reduced_motion: bool = false,
+    /// Suppresses camera shake (used in Replay Theater so paused/scrubbed hit crosshairs stay steady).
+    suppress_shake: bool = false,
+    /// Tracks `Game.world_epoch` so ship smoothing resets immediately on world switches or seeks.
+    epoch_seen: u64 = 0,
 }
 
 priv const TILE: i64 = 256
@@ -803,6 +807,9 @@ priv fn Scene.place_lamps(mut s: Scene, w: World, l: Lens) {
         let (x, y) = (s.ship_x, s.ship_y)
         s.canvas.lamp(x - l.scale, y + l.scale * 3.9, Rgb { r: 0.25, g: 0.7, b: 1.9 }.times(flicker * size))
         s.canvas.lamp(x + l.scale, y + l.scale * 3.9, Rgb { r: 0.25, g: 0.7, b: 1.9 }.times(flicker * size))
+        if w.gun_boost > 0 && w.overdrive_left == 0 {
+            s.canvas.lamp(x, y - l.scale * 3.0, Rgb { r: 0.4, g: 2.0, b: 0.5 }.times(size))
+        }
         if w.fired > 0 && w.step - w.fired < 3 { s.canvas.lamp(x, y - l.scale * 4.0, Rgb { r: 2.0, g: 5.0, b: 2.0 }.times(size)) }
     }
     for shot in w.shots {
@@ -1046,7 +1053,7 @@ priv fn Scene.draw_canyon(mut s: Scene, w: World, l: Lens) {
     }
 }
 
-priv fn Scene.draw_ship(mut s: Scene, w: World, l: Lens) {
+priv fn Scene.draw_ship(mut s: Scene, w: World, l: Lens, reduced_motion: bool) {
     if w.is_over() { return }
     let (x, y, u) = (s.ship_x, s.ship_y, l.scale)
     let ship = s.flying.stance(x, y, u * 1.25)
@@ -1055,11 +1062,12 @@ priv fn Scene.draw_ship(mut s: Scene, w: World, l: Lens) {
         let (fx, fy) = ship.at(side, 2.88, 0.12)
         s.flame(fx, fy, 1.0, u * std.f32.max(push, 1.4), u * 0.36, Rgb { r: 0.25, g: 0.75, b: 2.0 }, w.step)
     }
-    // A ship that can't be hit yet flickers like a ghost.
-    let ghost = w.safe % 12 >= 8
+    // A ship that can't be hit yet flickers like a ghost, unless reduced motion holds a steady cyan outline.
+    let ghost = !reduced_motion && w.safe % 12 >= 8
     if !ghost {
-        let white: f32 = if w.safe > 0 { 0.12 } else { 0.0 }
-        let p = Pose { x, y, scale: ship.scale, yaw: ship.yaw, roll: ship.roll, pitch: ship.pitch, depth: SHIP_DEPTH, white, tint: Rgb { r: 1.5, g: 1.55, b: 1.7 } }
+        let white: f32 = if w.safe > 0 { if reduced_motion { 0.24 } else { 0.12 } } else { 0.0 }
+        let tint = if reduced_motion && w.safe > 0 { Rgb { r: 1.35, g: 1.85, b: 2.05 } } else { Rgb { r: 1.5, g: 1.55, b: 1.7 } }
+        let p = Pose { x, y, scale: ship.scale, yaw: ship.yaw, roll: ship.roll, pitch: ship.pitch, depth: SHIP_DEPTH, white, tint }
         s.canvas.model(s.models.ship, p)
         if w.upg_fire >= 1 { s.canvas.model(s.models.ship_guns_1, p) }
         if w.upg_fire >= 2 { s.canvas.model(s.models.ship_guns_2, p) }
@@ -1085,8 +1093,19 @@ priv fn Scene.draw_ship(mut s: Scene, w: World, l: Lens) {
         let (gx, gy) = ship.at(0.0, -2.88, 0.2)
         s.canvas.glow(gx, gy, u * 1.3, Rgb { r: 1.4, g: 2.6, b: 1.3 }.times(left))
     }
-    if w.shield > 0 { s.bubble(x, y, u * 5.2, 0.03 + w.shield.to_f32() * 0.045 + (if w.safe > 60 { 0.9 } else { 0.0 }), w.step) }
-    if w.overdrive_left > 0 { s.canvas.glow(x, y, u * 5.8, Rgb { r: 2.2, g: 1.6, b: 0.35 }) }
+    if w.shield > 0 {
+        s.bubble(x, y, u * 5.2, 0.03 + w.shield.to_f32() * 0.045 + (if w.safe > 60 { 0.9 } else { 0.0 }), w.step)
+    } else if reduced_motion && w.safe > 0 {
+        s.bubble(x, y, u * 4.8, 0.18, 0)
+    }
+    if w.overdrive_left > 0 {
+        s.canvas.glow(x, y, u * 5.8, Rgb { r: 2.2, g: 1.6, b: 0.35 })
+    } else if w.gun_boost > 0 {
+        let glow = if reduced_motion { 0.72 } else { 0.58 + 0.32 * std.f32.sin(w.step.to_f32() * 0.22) }
+        let (nx, ny) = ship.at(0.0, -2.95, 0.16)
+        s.canvas.glow(nx, ny, u * 2.2, Rgb { r: 0.55, g: 2.4, b: 0.65 }.times(glow))
+        s.canvas.glow(x, y, u * 4.2, Rgb { r: 0.25, g: 1.5, b: 0.45 }.times(glow * 0.55))
+    }
 }
 
 /// The shield: a sphere of light you see mostly at its edge, with ripples running over it.
@@ -1338,15 +1357,24 @@ priv fn Scene.follow(mut s: Scene, w: World, l: Lens) {
 }
 
 /// Draws the whole scene. `show_title` puts the name of the game over it.
-pub fn Scene.draw(mut s: Scene, w: World, cols: i64, rows: i64, f: Frame, show_title: bool, clock: u64) needs { std.tasks.Tasks } {
+pub fn Scene.draw(mut s: Scene, w: World, cols: i64, rows: i64, f: Frame, show_title: bool, clock: u64,
+    epoch: u64 = 0) needs { std.tasks.Tasks } {
     let reduced_motion = s.reduced_motion
     s.canvas.reset(cols, rows)
     let scale = f.zoom * PX_COLS.to_f32()
-    let jolt = if !reduced_motion && w.shake > 0 { std.f32.min(w.shake.to_f32() / 14.0, 1.6) * f.zoom } else { 0.0 }
+    let jolt = if !s.suppress_shake && !reduced_motion && w.shake > 0 { std.f32.min(w.shake.to_f32() / 14.0, 1.6) * f.zoom } else { 0.0 }
     let l = Lens {
         x: f.left * PX_COLS.to_f32() + std.f32.sin(clock.to_f32() * 2.3) * jolt * 1.5,
         y: f.top * PX_ROWS.to_f32() + std.f32.sin(clock.to_f32() * 3.1 + 1.0) * jolt * 1.5,
         scale,
+    }
+    if epoch != s.epoch_seen {
+        s.epoch_seen = epoch
+        s.sky_seen = w.sky
+        s.flying = Flying {}
+        let (sx, sy) = l.at(w.ship_x, w.ship_y, SHIP_WIDTH.to_f32() * 0.5, SHIP_HEIGHT.to_f32() * 0.5)
+        s.ship_x = sx
+        s.ship_y = sy
     }
     s.follow(w, l)
     s.place_lamps(w, l)
@@ -1382,7 +1410,7 @@ pub fn Scene.draw(mut s: Scene, w: World, cols: i64, rows: i64, f: Frame, show_t
         s.canvas.model(m, Pose { x, y, scale: scale * 1.12, yaw: turn, pitch: 0.42, roll: turn * 0.65 })
     }
     for i in 0..w.foes.len() { s.draw_foe(w.foes[i], w, l) }
-    s.draw_ship(w, l)
+    s.draw_ship(w, l, reduced_motion)
     s.draw_fire(w, l)
     // A bomb washes everything out for a moment (dampened under reduced motion).
     let flash = w.flash.to_f32() / 14.0

@@ -28,6 +28,29 @@ pub fn score_state(g: Game) -> ScoreState {
         return ScoreState { theme, sector: 1, build: 0, ost: std.num.clamp(g.soundtrack, 0, 1).to_u64(),
             music_volume: g.music_volume, effects_volume: g.effects_volume, mode: g.sound, paused: false }
     }
+    if g.phase == .Replay {
+        if g.replay_deck is .Some(d) {
+            let w: view World = d.world
+            let theme: Theme = if w.is_over() || w.victory > 0 { .End } else if w.boss_called { .Boss } else { .Flight }
+            let build = if theme == .Boss {
+                if w.boss_phase > 0 { std.num.min(2, w.boss_phase - 1) } else { 0 }
+            } else {
+                std.num.min(2, w.sector_step / (SECTOR_STEPS / 3))
+            }
+            return ScoreState {
+                theme, sector: w.sector, build,
+                ost: std.num.clamp(g.soundtrack, 0, 1).to_u64(),
+                music_volume: g.music_volume, effects_volume: g.effects_volume,
+                mode: g.sound, paused: d.paused || d.done,
+            }
+        }
+        return ScoreState {
+            theme: .End, sector: 1, build: 0,
+            ost: std.num.clamp(g.soundtrack, 0, 1).to_u64(),
+            music_volume: g.music_volume, effects_volume: g.effects_volume,
+            mode: g.sound, paused: true,
+        }
+    }
     let theme: Theme = match g.phase {
         .Title => .Title
         .Over => .End

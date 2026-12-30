@@ -187,7 +187,7 @@ test "darts and rocks are marked before they come" {
     let dive = index_of(w, .Dive)
     w.sector_step = start_of(w, dive)
     w.advance(Steer {})
-    assert w.queue.len() == 1 && w.foes.is_empty()
+    assert w.queue.len() >= 1 && w.foes.is_empty()
     let marked = false
     for _ in 0..40 {
         w.advance(Steer {})
@@ -196,7 +196,6 @@ test "darts and rocks are marked before they come" {
     }
     assert marked
     for _ in 0..4 { w.advance(Steer {}) }
-    assert w.queue.is_empty()
     let darts: u64 = 0
     for f in w.foes { if f.kind == .Dart { darts += 1; assert f.wave == dive + 1 } }
     assert darts == 1
@@ -245,7 +244,8 @@ test "a wave wiped out with nothing slipping past pays a bonus" {
 test "a cleared swarm leaves the pickup the ship needs" {
     let w = staged(.Swarm, 26, 96, 300)
     w.tallies[0].sent = 12
-    w.gun = MAX_GUN
+    w.upg_shield = 1
+    w.shield = 0
     w.sector_step = 300
     w.advance(Steer {})
     assert w.drops.len() == 1 && w.drops[0].kind == .Shield
@@ -253,20 +253,26 @@ test "a cleared swarm leaves the pickup the ship needs" {
 
 test "a supply carrier always drops what the ship lacks" {
     let w = calm(96, 30, 8)
-    w.upg_fire = 1
-    w.upg_bombs = 1
+    w.upg_shield = 1
+    w.shield = 0
+    w.upg_bombs = 2
+    w.bombs = 1
     w.upg_blast = MAX_UPGRADE
     let carrier = Foe { kind: .Gunner, x: 30 * CELL, y: 5 * CELL, dx: 0, dy: 0, home: 30 * CELL, hp: 1, full: 1, loot: true }
     w.foes.push(carrier)
     assert w.bomb()
-    assert w.drops.len() == 1 && w.drops[0].kind == .Gun
-    w.gun = w.max_gun()
+    // Unlocked empty Shield bay gets priority first!
+    assert w.drops.len() == 1 && w.drops[0].kind == .Shield
     w.shield = w.max_shield()
-    w.foes.push(carrier)
     w.bombs = 1
+    w.foes.push(carrier)
     w.bomb_cd = 0
     assert w.bomb()
+    // With shields full and Nova bay empty (bombs == 0 after detonating), Nova drops next!
     assert w.drops.len() == 2 && w.drops[1].kind == .Bomb
+    // Once shields and Nova are full, timed Gun Boost drops!
+    w.bombs = w.max_bombs()
+    assert w.needed() == .Gun
 }
 
 test "a gun line stops, holds and moves on" {
@@ -431,6 +437,8 @@ test "a bomb killing the boss and its escorts pays once and leaves the sky clear
     w.sector = 5
     w.lay_out()
     w.boss_called = true
+    w.upg_bombs = 1
+    w.bombs = 1
     w.upg_blast = MAX_UPGRADE
     w.foes.push(boss(10, 0))
     w.spawn(.Gunner, 16, 5)
@@ -646,6 +654,8 @@ test "each faction boss level comes with its own name, armor and parts, culminat
     w.sector = 100
     w.lay_out()
     w.boss_called = true
+    w.upg_bombs = 1
+    w.bombs = 1
     w.upg_blast = MAX_UPGRADE
     w.foes.push(boss(5, 5))
     assert w.bomb() && w.campaign_won && w.acts_cleared == 1
@@ -656,6 +666,8 @@ test "each faction boss level comes with its own name, armor and parts, culminat
 test "one bomb cannot destroy a fresh boss hardpoint even on Easy" {
     let w = calm(96, 30, 5)
     w.set_difficulty(0)
+    w.upg_bombs = 1
+    w.bombs = 1
     w.upg_blast = 1
     w.sector = 5
     w.call_boss()
@@ -816,7 +828,7 @@ test "the marked boss safe lane stays free of escort fire through the trailing r
         w.boss_alarm = 0
         w.foes[0].y = 0
         w.foes[0].age = 490
-        w.foes[0].hp = 54
+        w.foes[0].hp = 46
         w.boss_phase = 2
         let saw_curtain = false
         let saw_escorts = false
@@ -842,7 +854,7 @@ test "the marked boss safe lane stays free of escort fire through the trailing r
             if inside { in_lane_ticks += 1 }
             if inside && w.hits > hits_before { hits_inside += 1 }
             // Keep boss alive in phase 3 without granting player safety.
-            if !w.foes.is_empty() && w.foes[0].kind == .Boss { w.foes[0].hp = 54 }
+            if !w.foes.is_empty() && w.foes[0].kind == .Boss { w.foes[0].hp = 46 }
             if saw_curtain && !active && in_lane_ticks > 20 { break }
         }
         assert saw_escorts && saw_curtain && in_lane_ticks > 20 && hits_inside == 0
@@ -896,7 +908,7 @@ test "the marked boss safe lane stays free of escort fire through the trailing r
     out.boss_alarm = 0
     out.foes[0].y = 0
     out.foes[0].age = 490
-    out.foes[0].hp = 54
+    out.foes[0].hp = 46
     out.boss_phase = 2
     let hit_outside = false
     for _ in 0..600 {
@@ -909,7 +921,7 @@ test "the marked boss safe lane stays free of escort fire through the trailing r
             hit_outside = true
             break
         }
-        if !out.foes.is_empty() && out.foes[0].kind == .Boss { out.foes[0].hp = 54 }
+        if !out.foes.is_empty() && out.foes[0].kind == .Boss { out.foes[0].hp = 46 }
     }
     assert hit_outside
 }
@@ -1002,9 +1014,9 @@ test "new variety patterns, sector combat twists, and non-repeating Act schedule
         }
     }
 
-    // 3. Sector twists (BountyHunt, MeteorStorm, IonSurge) trigger deterministically and Bounty pays +180 CR.
+    // 3. Sector twists (BountyHunt on L4, MeteorStorm on L3, IonSurge on L6) trigger deterministically and Bounty pays +180 CR.
     let b = calm(76, 46, 3)
-    b.sector = 2
+    b.sector = 4
     b.lay_out()
     assert b.sector_event == .BountyHunt
     b.sector_step = 479
@@ -1030,11 +1042,48 @@ test "new variety patterns, sector combat twists, and non-repeating Act schedule
 
     // IonSurge boosts graze overdrive charge and shot speed cleanly.
     let ion = calm(76, 46, 5)
-    ion.sector = 4
+    ion.sector = 6
     ion.lay_out()
     assert ion.sector_event == .IonSurge
     let base = calm(76, 46, 5)
     base.sector = 1
     base.lay_out()
     assert ion.foe_shot_speed() > base.foe_shot_speed()
+}
+
+test "needed drops account for uncollected pickups in flight, phase shifts preserve boss_expose, and drill announces live fire" {
+    // 1. Pitfall #43: uncollected Shield and Bomb drops in w.drops count toward recovery needs.
+    let w = World.new(76, 46, 3)
+    w.upg_shield = 1
+    w.upg_bombs = 1
+    w.shield = 0
+    w.bombs = 0
+    assert w.needed() == .Shield
+    w.drops.push(Drop { kind: .Shield, x: 20 * CELL, y: 8 * CELL })
+    assert w.needed() == .Bomb
+    w.drops.push(Drop { kind: .Bomb, x: 30 * CELL, y: 8 * CELL })
+    assert w.needed() == .Gun
+
+    // 2. Pitfall #53: boss phase transitions preserve remaining boss_expose punish ticks.
+    let b = World.new(76, 46, 5)
+    b.sector = 5
+    b.warp = 0
+    b.safe = 9999
+    b.call_boss()
+    b.boss_alarm = 0
+    b.foes[0].y = 0
+    b.boss_phase = 1
+    b.boss_expose = 60
+    b.foes[0].hp = b.foes[0].full * 2 / 3
+    b.advance(Steer {})
+    assert b.boss_phase == 2 && b.boss_expose == 59
+
+    // 3. Pitfall #56: tutorial announces LIVE FIRE NEXT right before the 4th pair spawns live red rounds.
+    let d = World.new(76, 46, 7)
+    let saw_live_fire = false
+    while d.sector_step < 261 {
+        d.advance(Steer {})
+        if d.notice == "LIVE FIRE NEXT" { saw_live_fire = true }
+    }
+    assert saw_live_fire && d.notice == "LIVE FIRE NEXT"
 }

@@ -3,8 +3,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-version=0.0.19
-checksum=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+version=0.0.28
+checksum=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
 
 if [ "$(uname -sm)" != "Linux x86_64" ]; then
     echo "This installer needs Linux x86-64. See docs/development.md." >&2

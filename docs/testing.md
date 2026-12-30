@@ -20,12 +20,13 @@ SDL_AUDIO_DRIVER=dummy blood test --release
 blood build starfall.main --release -o ./starfall
 ./starfall --version
 cc -std=c23 -Wall -Wextra -Werror -fsyntax-only gpu/audio.c gpu/video.c gpu/window.c gpu/hud.c
+blood lint src/ tests/
 git diff --exit-code -- package.lock
 ```
 
 Tests cover the paths they reach. `SDL_AUDIO_DRIVER=dummy` lets the native SDL3 audio stream tests run cleanly on headless hosts and CI. The executable build also exercises the entry point and native link. When you need every test to execute again, use `BLOOD_NO_VERDICT_CACHE=1 blood test --release`.
 
-Run `blood lint src/ tests/` separately (configured by [`blood-lint.json`](../blood-lint.json) with `{"lexicon": true}`). Intentional `unwired_export` warnings remain on `Replay` / `Playback` / `Game.replay` until Replay Theater wires them into `main`, so Blood 0.0.19 still exits nonzero; verify zero new warnings and inspect new advice. See [`invariants.md`](invariants.md) for the review bar and the [CI workflow](../.github/workflows/ci.yml) for automated gates.
+`blood lint src/ tests/` (configured by [`blood-lint.json`](../blood-lint.json) with `{"lexicon": true}`) must exit `0` with zero warnings now that Replay Theater wires all `Replay` exports into `main`; inspect any new advice. To verify a saved `.sfr` replay headlessly, run `./starfall --replay-check FILE` (prints the deterministic `SFR11` run summary and exits `0`, or exits `1` on malformed/out-of-dock replays), or inspect it interactively with `./starfall --replay FILE`. See [`invariants.md`](invariants.md) for the review bar and the [CI workflow](../.github/workflows/ci.yml) for automated gates.
 
 ## Offscreen rendering
 
@@ -57,10 +58,11 @@ printf '%s\n' "$capture_dir/canyon.png"
 | `STARFALL_SECTOR` | Starting level 1–100. Use a positive start step |
 | `STARFALL_STYLE` | 0 shaded ASCII, 1 clean 3D, 2 ultra 3D, 3 dense ASCII, 4 retro low |
 | `STARFALL_DENSITY` | ASCII density from −5 to +7 |
-| `STARFALL_SCREEN` | `pilot`, `pause`, `hangar`, `medal`, `demo`, `victory` or `over` |
+| `STARFALL_SCREEN` | `pilot`, `pause`, `hangar`, `hangar_bought`, `catalog`, `medal`, `demo`, `victory`, `over`, `over_boss`, `boost`, `replay`, `title_replay`, `seeded`, `practice` or `practice_clear` |
+| `STARFALL_CAT_TAB` / `STARFALL_CAT_ITEM` | Catalog tab (`0–3`) and item index when `STARFALL_SCREEN=catalog` |
 | `STARFALL_CAPTURE` | Output PNG path. Use a new path for each capture |
 
-Use `STARFALL_SCREEN=pilot` for the real autopilot with normal collision and scoring during warmup and measurement. The default benchmark instead grants continuous protection and steers a fixed sweep. Keep the input mode consistent for comparisons.
+Use `STARFALL_SCREEN=pilot` for the real autopilot with normal collision and scoring during warmup and measurement. The default benchmark instead grants continuous protection and steers a fixed sweep. Keep the input mode consistent for comparisons. `STARFALL_SCREEN=title_replay` needs a positive `STARFALL_STEP` so a warmup run finishes into `last_replay` before returning to Title. `STARFALL_SCREEN=replay` records a reproducible flight and pauses on the first impact crosshair.
 
 For the first Break, use `STARFALL_STEP=412 STARFALL_FRAMES=1 STARFALL_SCREEN=pilot` at 1280×720. For the victory report, use `STARFALL_SECTOR=100 STARFALL_STEP=1660 STARFALL_SCREEN=victory STARFALL_FRAMES=240`. The latter stages the final kill, so the report counts only the level played.
 

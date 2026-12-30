@@ -35,7 +35,7 @@ static const char quad[] = "#version 450 core\n"
 enum { SKY, MESH, FX, CELLS, BLUR, FINISH, PROGRAMS };
 enum { IMAGE, GLOW, HALO, GRID, GRAIN, LETTERS, STROKES, WARP, TEXTURES };
 enum { MODELS = 41 };
-enum { MAX_INSTANCES = 1024, MAX_PARTICLES = 8192, MAX_LAMPS = 64 };
+enum { MAX_INSTANCES = 1024, MAX_PARTICLES = 8192, MAX_LAMPS = 64, LAMP_RING_SLOTS = 256 };
 enum { WARP_W = 64, WARP_H = 36 };
 
 static GLuint prog[PROGRAMS], tex[TEXTURES], scene_fbo, depth, empty_vao;
@@ -55,6 +55,7 @@ static GLsync ring_fence[RING_SLOTS];
 static GLuint gpu_query[RING_SLOTS];
 static bool gpu_query_armed[RING_SLOTS];
 static int ring_slot;
+static size_t inst_used, lamp_used, lamp_stride = 8;
 
 static int sw, sh, bw, bh, cols, rows;
 static bool image_nearest;
@@ -330,9 +331,14 @@ bool renderer_open(void) {
     glCreateRenderbuffers(1, &depth);
     glCreateVertexArrays(1, &empty_vao);
 
+    GLint ssbo_align = 256;
+    glGetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &ssbo_align);
+    size_t align_bytes = (size_t)SDL_max(ssbo_align, 32);
+    lamp_stride = (align_bytes + 31u) / 32u;
+
     inst_map = (Instance *)ring_create(&inst_ssbo, (size_t)RING_SLOTS * MAX_INSTANCES * sizeof(Instance));
     fx_map = (Particle *)ring_create(&fx_ssbo, (size_t)RING_SLOTS * MAX_PARTICLES * sizeof(Particle));
-    lamp_map = (float *)ring_create(&lamp_ssbo, (size_t)RING_SLOTS * MAX_LAMPS * 8 * sizeof(float));
+    lamp_map = (float *)ring_create(&lamp_ssbo, (size_t)RING_SLOTS * LAMP_RING_SLOTS * 8 * sizeof(float));
     if (!inst_map || !fx_map || !lamp_map)
         return false;
     glGenQueries(RING_SLOTS, gpu_query);
@@ -487,7 +493,7 @@ static bool alloc_tex(int id, GLenum format, int w, int h, GLint filter_mode) {
 }
 
 static bool fit(const FrameData *s) {
-    viewport_fit(s->width, s->height);
+    viewport_fit(s->width, s->height, s->phase == 7);
     float w = screen.w, h = screen.h;
     // Dynamic internal 3D scene resolution by quality/detail tier:
     // - ULTRA 3D (style 2) or detail -5: crisp QHD (2560x1440, locked 60fps on 4K Radeon)
@@ -547,6 +553,8 @@ static bool fit(const FrameData *s) {
     float base_cell = fmaxf(4.f, fminf(h / 200.f, w / 296.f));
     float style_mult = (screen.style == 4) ? 1.55f : 1.f;
     float size = fmaxf(2.f, roundf(base_cell * powf(1.22f, screen.density) * style_mult));
+    // Keep fine hardware visible in the small preview windows even on the coarsest grid.
+    if (s->phase == 4) size = fminf(size, fmaxf(2.f, roundf(fminf(w, h) / 280.f)));
     x = SDL_max(1, (int)roundf(w / size));
     y = SDL_max(1, (int)roundf(h / (size * 1.66f)));
     if (x != cols || y != rows) {
@@ -555,7 +563,7 @@ static bool fit(const FrameData *s) {
         if (!alloc_tex(GRID, GL_RGBA8, cols, rows, GL_NEAREST))
             return false;
     }
-    float shake = s->reduced_motion ? 0.f : s->shake;
+    float shake = (s->reduced_motion || s->phase == 4 || s->phase == 6 || s->phase == 7) ? 0.f : s->shake;
     view[0] = (screen.left + shake * sinf(s->step * 1.758f) * screen.unit) / w;
     view[1] = (screen.top + shake * cosf(s->step * 2.351f) * screen.unit) / h;
     view[2] = screen.unit / w;
@@ -590,9 +598,10 @@ static void draw_fx(int offset, int count, float time) {
 }
 
 static void models(const Instance *objects, size_t count, const Particle *fx, size_t n) {
-    if (!count || !mesh_vao)
+    if (!count || !mesh_vao || inst_used >= (size_t)MAX_INSTANCES)
         return;
-    size_t clamped = SDL_min(count, (size_t)MAX_INSTANCES);
+    size_t avail_inst = (size_t)MAX_INSTANCES - inst_used;
+    size_t clamped = SDL_min(count, avail_inst);
     int buckets[MODELS] = {0};
     for (size_t j = 0; j < clamped; j++) {
         unsigned id = (unsigned)objects[j].mesh;
@@ -609,7 +618,7 @@ static void models(const Instance *objects, size_t count, const Particle *fx, si
         return;
 
     // Bucket-sort instances by mesh ID in L1 cache, compute world AABB for light culling,
-    // then stream once into persistent SSBO.
+    // then stream once into persistent SSBO at the frame's sub-allocated offset.
     static Instance sorted[MAX_INSTANCES];
     float min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f;
     for (size_t j = 0; j < clamped; j++) {
@@ -624,15 +633,21 @@ static void models(const Instance *objects, size_t count, const Particle *fx, si
             max_y = fmaxf(max_y, o->y + pad);
         }
     }
-    stream_copy(inst_map + (size_t)ring_slot * MAX_INSTANCES, sorted, (size_t)total * sizeof(Instance));
+    size_t inst_base = inst_used;
+    stream_copy(inst_map + (size_t)ring_slot * MAX_INSTANCES + inst_base, sorted, (size_t)total * sizeof(Instance));
+    inst_used += (size_t)total;
 
     // Collect up to 64 nearby full-spectrum RGB dynamic lights (explosions & shockwaves prioritized first;
     // skip dim background star streaks and lights far outside the mesh bounding box).
     float lights[MAX_LAMPS * 8];
     int num = 0;
-    for (int pass = 0; pass < 2 && num < MAX_LAMPS; pass++) {
+    size_t lamp_base = lamp_used;
+    int max_lamps = (lamp_base < (size_t)LAMP_RING_SLOTS)
+                        ? (int)SDL_min((size_t)MAX_LAMPS, (size_t)LAMP_RING_SLOTS - lamp_base)
+                        : 0;
+    for (int pass = 0; pass < 2 && num < max_lamps; pass++) {
         float reach = pass == 0 ? 28.f : 15.f;
-        for (size_t i = 0; i < n && num < MAX_LAMPS; i++) {
+        for (size_t i = 0; i < n && num < max_lamps; i++) {
             int k = (int)fx[i].kind;
             bool major = (k == 6 || k == 5);
             bool minor = (k == 3 || k == 4 || k == 8) || (k == 2 && fx[i].power >= 0.45f);
@@ -653,8 +668,14 @@ static void models(const Instance *objects, size_t count, const Particle *fx, si
             num++;
         }
     }
-    if (num)
-        stream_copy(lamp_map + (size_t)ring_slot * MAX_LAMPS * 8, lights, (size_t)num * 8 * sizeof(float));
+    size_t lamp_bind_base = 0;
+    if (num > 0) {
+        lamp_bind_base = lamp_base;
+        stream_copy(lamp_map + ((size_t)ring_slot * LAMP_RING_SLOTS + lamp_base) * 8, lights,
+                    (size_t)num * 8 * sizeof(float));
+        size_t step = ((size_t)num + lamp_stride - 1u) / lamp_stride * lamp_stride;
+        lamp_used = SDL_min((size_t)LAMP_RING_SLOTS, lamp_base + step);
+    }
 
     GLuint p = prog[MESH];
     glUseProgram(p);
@@ -665,13 +686,13 @@ static void models(const Instance *objects, size_t count, const Particle *fx, si
                       (GLintptr)((size_t)ring_slot * MAX_INSTANCES * sizeof(Instance)),
                       (GLsizeiptr)(MAX_INSTANCES * sizeof(Instance)));
     glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 1, lamp_ssbo,
-                      (GLintptr)((size_t)ring_slot * MAX_LAMPS * 8 * sizeof(float)),
-                      (GLsizeiptr)(MAX_LAMPS * 8 * sizeof(float)));
+                      (GLintptr)(((size_t)ring_slot * LAMP_RING_SLOTS + lamp_bind_base) * 8 * sizeof(float)),
+                      (GLsizeiptr)(((size_t)LAMP_RING_SLOTS - lamp_bind_base) * 8 * sizeof(float)));
     glBindVertexArray(mesh_vao);
     for (int id = 0; id < MODELS; id++) {
         if (!buckets[id] || !mesh_count[id])
             continue;
-        glUniform1i(1, starts[id]);
+        glUniform1i(1, (GLint)inst_base + starts[id]);
         glDrawArraysInstanced(GL_TRIANGLES, mesh_first[id], mesh_count[id], buckets[id]);
     }
     glDisable(GL_DEPTH_TEST);
@@ -777,6 +798,132 @@ static void ring_mark(void) {
     ring_slot = (ring_slot + 1) % RING_SLOTS;
 }
 
+// Renders a live rotating 3D preview of each Hangar upgrade's actual hardware mesh inside its card viewport.
+static void hangar_card_parts(const FrameData *s) {
+    HudRect boxes[6];
+    sf_hangar_part_boxes(screen.w, screen.h, boxes);
+    int ranks[6] = {
+        s->upgrades & 15,
+        s->upgrades2 & 15,
+        (s->upgrades >> 4) & 15,
+        (s->upgrades2 >> 4) & 15,
+        (s->upgrades2 >> 8) & 15,
+        (s->upgrades >> 8) & 15,
+    };
+    int pick = (s->upgrades2 >> 12) & 15;
+    int bought_slot = s->hangar_used > 0 ? (s->hangar_used - 1) : -1;
+    // Local bounding centers (cy, cz) and half-extents for upgrade meshes 26..35 (models.blood).
+    static const float part_cy[10] = {-0.25f, -0.65f, 0.10f, 0.75f, -0.85f, 0.15f, 0.35f, 1.05f, 2.10f, 2.20f};
+    static const float part_cz[10] = {0.06f, 0.02f, 0.40f, 0.28f, 0.10f, 0.45f, 0.28f, 0.40f, 0.22f, 0.06f};
+    static const float part_rad[10] = {2.15f, 3.05f, 1.72f, 3.15f, 2.35f, 3.25f, 1.78f, 2.55f, 1.65f, 2.55f};
+    static const float accent_rgb[6][3] = {
+        {0.55f, 1.55f, 0.85f}, {0.35f, 1.45f, 1.65f}, {1.55f, 0.45f, 0.75f},
+        {1.65f, 1.25f, 0.38f}, {1.65f, 0.78f, 0.32f}, {0.48f, 1.15f, 1.65f},
+    };
+    float pf = SDL_clamp(s->panel, 0.f, 1.f);
+    if (pf < 0.02f)
+        return;
+    float t = s->reduced_motion ? 0.f : s->clock;
+
+    glEnable(GL_SCISSOR_TEST);
+    for (int i = 0; i < 6; i++) {
+        HudRect b = boxes[i];
+        if (b.w < 12.f || b.h < 12.f)
+            continue;
+        int sx = SDL_clamp((int)floorf(b.x * sw / screen.w), 0, sw);
+        int sy = SDL_clamp((int)floorf(b.y * sh / screen.h), 0, sh);
+        int sx1 = SDL_clamp((int)ceilf((b.x + b.w) * sw / screen.w), 0, sw);
+        int sy1 = SDL_clamp((int)ceilf((b.y + b.h) * sh / screen.h), 0, sh);
+        if (sx1 <= sx || sy1 <= sy)
+            continue;
+
+        bool is_sel = (pick == i);
+        bool is_inst = (bought_slot == i);
+        bool locked = (i == 4 && ranks[3] == 0);
+        int lv = ranks[i];
+        int show_lv = (is_inst && lv > 0) ? (lv - 1) : lv;
+
+        // Pick the exact 3D mesh IDs (26..35) representing this upgrade slot's hardware!
+        int m0 = 26, m1 = -1;
+        switch (i) {
+        case 0: m0 = show_lv == 0 ? 26 : 27; if (show_lv >= 2) { m0 = 26; m1 = 27; } break;
+        case 1: m0 = show_lv == 0 ? 28 : 29; if (show_lv >= 2) { m0 = 28; m1 = 29; } break;
+        case 2: m0 = show_lv == 0 ? 30 : 31; if (show_lv >= 2) { m0 = 30; m1 = 31; } break;
+        case 3: m0 = 32; break;
+        case 4: m0 = 33; break;
+        default: m0 = show_lv == 0 ? 34 : 35; if (show_lv >= 2) { m0 = 34; m1 = 35; } break;
+        }
+        int idx0 = SDL_clamp(m0 - 26, 0, 9);
+        int idx1 = m1 >= 26 ? SDL_clamp(m1 - 26, 0, 9) : idx0;
+        float cy = m1 >= 0 ? (part_cy[idx0] + part_cy[idx1]) * 0.5f : part_cy[idx0];
+        float cz = m1 >= 0 ? (part_cz[idx0] + part_cz[idx1]) * 0.5f : part_cz[idx0];
+        float rad = m1 >= 0 ? fmaxf(part_rad[idx0], part_rad[idx1]) * 1.05f : part_rad[idx0];
+
+        float tag_pad = fminf(b.h * 0.22f, 16.f);
+        float cx_px = b.x + b.w * 0.5f;
+        float cy_px = b.y + (b.h - tag_pad) * 0.5f;
+        float wx = (cx_px - screen.left) / fmaxf(1.f, screen.unit);
+        float wy = (cy_px - screen.top) / fmaxf(1.f, screen.unit);
+        float fit_units = fminf(b.w, b.h - tag_pad) / fmaxf(1.f, screen.unit);
+        float scale = fit_units * ((is_sel || is_inst) ? 0.43f : 0.41f) / fmaxf(rad, 1.f);
+
+        float yaw = (is_sel || is_inst) ? (0.35f + t * 0.95f) : (0.42f + 0.30f * sinf(t * 0.65f + i * 1.15f));
+        float pitch = (is_sel || is_inst) ? (-0.42f + 0.14f * sinf(t * 1.15f)) : -0.38f;
+        float roll = (is_sel || is_inst) ? (0.24f * cosf(t * 0.85f)) : -0.18f;
+
+        // Exact same column-major rotation + depth perspective as mesh.vert so every part rotates dead-center!
+        float cx = cosf(pitch), sx_a = sinf(pitch);
+        float cy_a = cosf(roll), sy_a = sinf(roll);
+        float cz_a = cosf(yaw), sz_a = sinf(yaw);
+        float p1x = sy_a * cz;
+        float p1y = cy;
+        float p1z = cy_a * cz;
+        float p2x = p1x;
+        float p2y = cx * p1y - sx_a * p1z;
+        float p2z = sx_a * p1y + cx * p1z;
+        float inv_p = 1.f / fmaxf(0.5f, 1.f - 0.045f * p2z);
+        float ox = (cz_a * p2x - sz_a * p2y) * scale * inv_p;
+        float oy = (sz_a * p2x + cz_a * p2y) * scale * inv_p;
+
+        float tr = (locked ? 0.48f : (is_sel || is_inst) ? 1.18f : 0.98f) * pf;
+        float tg = (locked ? 0.62f : (is_sel || is_inst) ? 1.24f : 1.04f) * pf;
+        float tb = (locked ? 0.95f : (is_sel || is_inst) ? 1.34f : 1.12f) * pf;
+        float glow = (locked ? 0.80f : (is_sel || is_inst) ? 1.90f : 1.35f) * pf;
+        float hit = locked ? -0.78f
+                  : is_inst ? (0.14f + 0.08f * sinf(t * 7.f))
+                  : (is_sel ? 0.07f : 0.0f);
+
+        glScissor(sx, sy, sx1 - sx, sy1 - sy);
+        if (is_sel || is_inst)
+            glClearColor(0.018f * pf, 0.045f * pf, 0.102f * pf, 1.f);
+        else
+            glClearColor(0.010f * pf, 0.022f * pf, 0.052f * pf, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+        Particle lamp = {
+            .x = wx - fit_units * 0.25f, .y = wy - fit_units * 0.25f,
+            .w = fit_units * 0.9f, .h = fit_units * 0.9f,
+            .r = accent_rgb[i][0], .g = accent_rgb[i][1], .b = accent_rgb[i][2],
+            .power = ((is_sel || is_inst) ? 1.50f : 0.82f) * pf, .kind = 4.f,
+        };
+        Instance parts[2];
+        size_t pcount = 0;
+        parts[pcount++] = (Instance){
+            .x = wx - ox, .y = wy - oy, .scale = scale, .yaw = yaw, .pitch = pitch, .roll = roll,
+            .hit = hit, .mesh = (float)m0 + 0.045f, .r = tr, .g = tg, .b = tb, .glow = glow,
+        };
+        if (m1 >= 0) {
+            parts[pcount++] = (Instance){
+                .x = wx - ox, .y = wy - oy, .scale = scale, .yaw = yaw, .pitch = pitch, .roll = roll,
+                .hit = hit, .mesh = (float)m1 + 0.045f, .r = tr, .g = tg, .b = tb, .glow = glow,
+            };
+        }
+        models(parts, pcount, &lamp, 1);
+    }
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.f, 0.f, 0.f, 1.f);
+}
+
 int sf_frame(const FrameData *s, const Instance *objects, size_t n, const Particle *fx, size_t count,
              size_t behind, const Marker *marks, size_t total, const uint8_t *name, size_t n1,
              const uint8_t *wave, size_t n2, const uint8_t *text, size_t n3, const uint8_t *news, size_t n4,
@@ -784,13 +931,23 @@ int sf_frame(const FrameData *s, const Instance *objects, size_t n, const Partic
     if (!bake_meshes() || !fit(s) || behind > count)
         return 0;
 
-    // A demo takes the same buttons as the title behind it.
-    screen.phase = s->demo ? 0 : s->phase;
-    if (screen.phase != 0) screen.title_hover = 0;
-    if (screen.phase != 6) screen.cat_hover = -1;
+    // A demo accepts title controls, but hides the title links.
+    int phase = s->demo ? 0 : s->phase;
     // A final-shot victory with no ships left offers the usual retry controls.
-    if (s->phase == 5 && s->lives == 0) screen.phase = 3;
+    if (phase == 5 && s->lives == 0) phase = 3;
+    if (!diagnostic && screen.phase != phase) {
+        if (phase == 1) SDL_HideCursor();
+        else SDL_ShowCursor();
+    }
+    screen.phase = phase;
+    screen.demo = s->demo;
+    screen.ready = s->ready && s->panel > 0.f;
+    screen.over_flags = s->over_flags;
+    if (screen.phase != 0 || screen.demo) screen.title_hover = 0;
+    if (screen.phase != 6) screen.cat_hover = -1;
     ring_wait();
+    inst_used = 0;
+    lamp_used = 0;
     if (gpu_query[ring_slot] && gpu_query_armed[ring_slot]) {
         GLuint avail = 0;
         glGetQueryObjectuiv(gpu_query[ring_slot], GL_QUERY_RESULT_AVAILABLE, &avail);
@@ -850,6 +1007,8 @@ int sf_frame(const FrameData *s, const Instance *objects, size_t n, const Partic
     if (fx_total > fx_behind)
         draw_fx((int)fx_behind, (int)(fx_total - fx_behind), s->time);
     glDisable(GL_SCISSOR_TEST);
+    if (s->phase == 4)
+        hangar_card_parts(s);
 
     finish(s);
 

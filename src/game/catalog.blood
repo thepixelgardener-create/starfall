@@ -40,25 +40,25 @@ pub fn catalog_ship_world(idx: i32) -> World {
     w.warp = 0
     w.safe = 0
     w.lives = 1
-    w.shield = 1
+    w.shield = 0
     w.gun = 1
-    w.bombs = 1
+    w.bombs = 0
     match idx {
         1 => { w.upg_fire = 1; w.gun = 2 }
         2 => { w.upg_fire = 2; w.gun = 3 }
-        3 => { w.upg_fire = 4; w.gun = 4 }
-        4 => { w.upg_shield = 1; w.shield = 2 }
+        3 => { w.upg_fire = 4; w.gun = 5 }
+        4 => { w.upg_shield = 1; w.shield = 1 }
         5 => { w.upg_shield = 4; w.shield = 4 }
         6 => { w.upg_hull = 1; w.lives = 2 }
         7 => { w.upg_hull = 4; w.lives = 5 }
-        8 => { w.upg_bombs = 4; w.bombs = 5 }
-        9 => { w.upg_blast = 4 }
+        8 => { w.upg_bombs = 4; w.bombs = 4 }
+        9 => { w.upg_bombs = 1; w.upg_blast = 4 }
         10 => { w.upg_engine = 1 }
         11 => { w.upg_engine = 4 }
         12 => {
             w.upg_fire = 4; w.upg_shield = 4; w.upg_hull = 4
             w.upg_bombs = 4; w.upg_blast = 4; w.upg_engine = 4
-            w.gun = 4; w.shield = 4; w.lives = 5; w.bombs = 5
+            w.gun = 5; w.shield = 4; w.lives = 5; w.bombs = 4
         }
         _ => {}
     }
@@ -181,8 +181,8 @@ pub fn catalog_item_title(tab: i32, idx: i32) -> str {
     if tab == 0 {
         return match idx {
             0 => "VALKYRIE-IX STOCK MK.I"
-            1 => "WEAPONS LV1: RAIL-CANNONS"
-            2 => "WEAPONS LV2: QUAD + LANCE"
+            1 => "WEAPONS LV1: RAPID SINGLE"
+            2 => "WEAPONS LV2: TWIN SHOT"
             3 => "WEAPONS LV4: 5-WAY APEX"
             4 => "SHIELD LV1: AEGIS FINS"
             5 => "SHIELD LV4: AEGIS MATRIX"
@@ -193,7 +193,7 @@ pub fn catalog_item_title(tab: i32, idx: i32) -> str {
             10 => "THRUSTERS LV1: SHROUDS"
             11 => "THRUSTERS LV4: 5-NOZZLE MACH"
             12 => "VALKYRIE-IX APEX MK.V"
-            13 => "PICKUP: GUN CORE"
+            13 => "PICKUP: TEMP GUN BOOST"
             _ => "PICKUP: SHIELD + NOVA PODS"
         }
     }
@@ -322,21 +322,21 @@ pub fn catalog_item_subtitle(tab: i32, idx: i32) -> str {
 pub fn catalog_item_spec1(tab: i32, idx: i32) -> str {
     if tab == 0 {
         return match idx {
-            0 => "START NORMAL: 1 HULL | 1 SHIELD | 1 GUN | 1 NOVA"
-            1 => "GUN CAP 2 | RELOAD 8 | COST 75 CR"
-            2 => "GUN CAP 3 | RELOAD 7 | COST 160 CR"
-            3 => "GUN CAP 4 | 5-WAY BARRAGE | RELOAD 4"
-            4 => "MAX SHIELD 2 | FULL REFILL | COST 75 CR"
+            0 => "START BARE: 1 HULL | 0 SHIELD | 0 NOVA | 1 SINGLE GUN"
+            1 => "RAPID SINGLE | RELOAD 8 | COST 75 CR"
+            2 => "TWIN SHOT | RELOAD 7 | COST 160 CR (TRI AT LV3)"
+            3 => "5-WAY BARRAGE | RELOAD 5 | MAX WEAPONS"
+            4 => "UNLOCK SHIELD CAP 0->1 | COLLECT IN FLIGHT"
             5 => "MAX SHIELD 4 | +1 SHIELD EVERY CLEAR"
-            6 => "MAX HULL 2 | +1 REPAIR | COST 75 CR"
+            6 => "MAX HULL +1 | +1 REPAIR | COST 75 CR"
             7 => "MAX HULL 5 | RESPAWN SHIELD + BOSS REPAIR"
-            8 => "MAX BOMBS 5 | COOLDOWN 8S -> 4S"
-            9 => "RADIUS 16C -> FULL-SCREEN | DMG 12 -> 28"
+            8 => "UNLOCK NOVA CAP 0->4 | COOLDOWN 7S -> 4S"
+            9 => "REQUIRES NOVA LV1 | RADIUS 16C -> FULL | DMG 28"
             10 => "SPEED +12% | OVERDRIVE CHARGE +15%"
             11 => "SPEED +48% | OVERDRIVE CHARGE +60%"
             12 => "5 HULL | 4 SHIELD | 5-WAY GUN | FULL NOVA"
-            13 => "RAISES GUN RANK UP TO EARNED CAP (+60 CR FULL)"
-            _ => "RESTORES +1 SHIELD OR +1 NOVA BOMB (+60 CR FULL)"
+            13 => "10S TEMP GUN BOOST (+1 TIER + CADENCE)"
+            _ => "CHARGES UNLOCKED SHIELD OR NOVA SLOTS (+60 CR FULL)"
         }
     }
     if tab == 1 {
@@ -411,20 +411,20 @@ pub fn catalog_item_spec1(tab: i32, idx: i32) -> str {
 pub fn catalog_item_spec2(tab: i32, idx: i32) -> str {
     if tab == 0 {
         return match idx {
-            0 => "LEAN STARTER FIGHTER - GROW THROUGH THE HANGAR"
-            1 => "BOLTS TWIN MID-WING RAIL-CANNONS ONTO AIRFRAME"
+            0 => "BARE STARTER FIGHTER - 1 UPGRADE PER STAGE DOCK"
+            1 => "BOLTS TWIN RAIL-CANNONS; COMBOS & BOOSTS SURGE HIGHER"
             2 => "ADDS WINGTIP QUAD BLASTERS + TWIN NOSE LANCE"
             3 => "ENERGIZED EMERALD COILS + 5-WAY NOSE SUPERCHARGER"
-            4 => "BOLTS SWEPT CYAN DORSAL AEGIS EMITTER FINS"
+            4 => "INSTALLS AEGIS FINS - CATCH BONUS SHIELDS TO CHARGE"
             5 => "FULL LEADING-EDGE RAILS + DORSAL AEGIS CROWN"
             6 => "BOLTS FORWARD STEALTH CANARDS + SHOULDER ARMOR"
             7 => "ADDS TALL ACE V-TAILS + CANTED WINGTIP WINGLETS"
-            8 => "UNDERSLUNG GOLDEN PODS + QUAD WARHEAD BEACONS"
+            8 => "UNDERSLUNG GOLDEN PODS - COLLECT NOVA DROPS TO ARM"
             9 => "DORSAL FUSION CONTAINMENT CORE + SOLAR RINGS"
             10 => "FLARED AFTERBURNER SHROUDS + DORSAL VERNIER"
             11 => "OUTBOARD MACH NACELLES + 5-NOZZLE PLASMA DRIVE"
             12 => "MAXIMUM VALKYRIE-IX CONFIGURATION IN FULL GLORY"
-            13 => "DROPPED BY SUPPLY CARRIERS AND CRYSTAL ROCKS"
+            13 => "STACKS WITH X3 COMBO BOOST; REFRESHES FOR +40 CR"
             _ => "GLOWING 3D SILHOUETTES CLEAR OF NEARBY BULLETS"
         }
     }

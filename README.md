@@ -20,7 +20,7 @@ blood build starfall.main --release -o ./starfall
 ./starfall --windowed
 ```
 
-Already have Blood 0.0.19 on your PATH? Skip the setup script and the export. For desktop installation or help with dependencies, see the [Linux setup guide](docs/development.md).
+Already have Blood 0.0.28 on your PATH? Skip the setup script and the export. For desktop installation or help with dependencies, see the [Linux setup guide](docs/development.md).
 
 Press **C** to choose a starting Act and **Space** to launch. Steer with **WASD**, the arrows, a mouse or a gamepad. Your ship fires automatically. Press **Space** again to drop a bomb, **P** to pause, **R** for reduced motion or **Q** to quit.
 

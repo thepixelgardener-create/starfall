@@ -37,10 +37,13 @@ pub fn SectorEvent.name(e: SectorEvent) -> str {
 /// Deterministic sector twist for `level` so consecutive levels vary rhythm and risk/reward.
 pub fn sector_event_for(level: u64) -> SectorEvent {
     let n = level_number(level)
-    if n == 1 || is_boss_level(n) { return .Standard }
-    if n == 2 { return .BountyHunt }
+    if n <= 2 || is_boss_level(n) { return .Standard }
     if n == 3 { return .MeteorStorm }
-    if n == 4 { return .IonSurge }
+    if n == 4 { return .BountyHunt }
+    if n == 6 { return .IonSurge }
+    if n == 7 { return .Siege }
+    if n == 8 { return .BountyHunt }
+    if n == 9 { return .SwarmRush }
     match (n * 7 + level_zone(n) * 3) % 6 {
         1 => .MeteorStorm
         2 => .BountyHunt
@@ -322,22 +325,43 @@ pub fn level_script(level: u64) -> Vec<Wave> {
     let pool = faction_pool(f, surface)
     let idx = (s - 1) % TOTAL_LEVELS
     let flip = ((idx + idx / 5) % 2) == 1
-    // Hand-crafted Act I opening (Levels 1-4) showcases varied ships, asteroid turret/rocket stations & missiles early!
+    // Smooth Act I onboarding gradient (Levels 1-9): starts lean for a bare single-shot fighter,
+    // guarantees early supply drops for newly unlocked Shield/Nova bays, and ramps heavy classes cleanly.
     if s == 1 {
         return [wave(.Patrol, 210, false), wave(.Vee, 210, false), wave(.Ambush, 240, true),
                 wave(.Wall, 420, false), wave(.Lull, 120, false)]
     }
     if s == 2 {
-        return [wave(.Outposts, 300, false), wave(.ViperWing, 270, true), wave(.MissileRun, 270, false),
-                wave(.Gauntlet, 240, true), wave(.Lull, 120, false)]
+        return [wave(.Patrol, 240, true), wave(.Weave, 270, false), wave(.Supply, 240, true),
+                wave(.Vee, 330, false), wave(.Lull, 120, false)]
     }
     if s == 3 {
-        return [wave(.Dive, 270, true), wave(.Outposts, 270, false), wave(.Blockade, 270, true),
-                wave(.Gunships, 270, false), wave(.Lull, 120, false)]
+        return [wave(.ViperWing, 270, true), wave(.Dive, 270, false), wave(.Shower, 270, true),
+                wave(.Battery, 270, false), wave(.Lull, 120, false)]
     }
     if s == 4 {
-        return [wave(.Squadron, 300, false), wave(.MissileRun, 240, true), wave(.Armada, 270, false),
+        return [wave(.Outposts, 270, false), wave(.Squadron, 300, true), wave(.Supply, 240, false),
                 wave(.Crossfire, 270, true), wave(.Lull, 120, false)]
+    }
+    if s == 5 {
+        return [wave(.Vee, 270, false), wave(.Battery, 270, true), wave(.Supply, 240, false),
+                wave(.ViperWing, 270, true), wave(.Outposts, 300, false), wave(.Lull, 150, false)]
+    }
+    if s == 6 {
+        return [wave(.MissileRun, 270, true), wave(.Gauntlet, 270, false), wave(.Pincer, 270, true),
+                wave(.Ambush, 270, false), wave(.Lull, 120, false)]
+    }
+    if s == 7 {
+        return [wave(.Dive, 270, false), wave(.Blockade, 300, true), wave(.Weave, 240, false),
+                wave(.ViperWing, 270, true), wave(.Lull, 120, false)]
+    }
+    if s == 8 {
+        return [wave(.Squadron, 300, false), wave(.Gunships, 270, true), wave(.Supply, 240, false),
+                wave(.Outposts, 270, true), wave(.Lull, 120, false)]
+    }
+    if s == 9 {
+        return [wave(.Armada, 270, true), wave(.MissileRun, 270, false), wave(.Blockade, 270, true),
+                wave(.Crossfire, 270, false), wave(.Lull, 120, false)]
     }
     // Non-repeating mixed hash across the 15-entry faction pool so all 80 regular levels stay distinct.
     let stride = 1 + (idx / 15) % 4 * 2
@@ -497,6 +521,9 @@ priv fn World.lead(mut w: World) {
 /// They dissipate against the nose. Only a clean pass pays, exactly as with live fire.
 priv fn World.wing_drill(mut w: World) {
     let at = w.sector_step
+    if at == 245 {
+        w.say("LIVE FIRE NEXT", 90)
+    }
     // The fourth clean pair can ignite Break. Flank it with live rounds
     // inside the cancel radius, clear of both the old lane and the new one.
     if at == 261 {
@@ -632,17 +659,34 @@ priv fn World.settle(mut w: World) {
         w.announce("PERFECT +${w.worth(points)}", 70)
         // A cleared swarm leaves something behind.
         if p == .Swarm {
-            w.drops.push(Drop { kind: w.needed(), x: (w.width / 2 - 1) * CELL, y: CELL })
+            let kind = w.needed()
+            w.drop_cycle += 1
+            w.drops.push(Drop { kind, x: (w.width / 2 - 1) * CELL, y: CELL })
         }
     }
 }
 
-/// The pickup the ship is shortest of (respecting earned capacity limits).
+/// The pickup the ship needs most: prioritizes filling unlocked Shield/Nova slots while counting
+/// uncollected drops already in flight so simultaneous drops don't duplicate unnecessarily.
 pub fn World.needed(w: World) -> DropKind {
-    if w.gun < w.max_gun() { .Gun }
-    else if w.shield < w.max_shield() { .Shield }
-    else if w.bombs < w.max_bombs() { .Bomb }
-    else { .Gun }
+    let pending_shields: u64 = 0
+    let pending_bombs: u64 = 0
+    for d in w.drops {
+        if !d.live { continue }
+        if d.kind == .Shield { pending_shields += 1 }
+        else if d.kind == .Bomb { pending_bombs += 1 }
+    }
+    let eff_shield = w.shield + pending_shields
+    let eff_bombs = w.bombs + pending_bombs
+    if eff_shield < w.max_shield() {
+        if w.gun_boost == 0 && eff_shield > 0 && w.drop_cycle % 2 == 1 { return .Gun }
+        return .Shield
+    }
+    if eff_bombs < w.max_bombs() {
+        if w.gun_boost == 0 && eff_bombs > 0 && w.drop_cycle % 2 == 1 { return .Gun }
+        return .Bomb
+    }
+    .Gun
 }
 
 /// A column across the sky, `num / den` of the way over, mirrored when `flip`.
@@ -1064,7 +1108,6 @@ priv fn World.watch_boss(mut w: World) {
         w.special_left = 0
         w.beam_x1 = -1
         w.beam_x2 = -1
-        w.boss_expose = 0
         w.lane_left = 0
         w.foe_shots.clear()
         w.cue(.Warning, f.x + 12 * CELL)

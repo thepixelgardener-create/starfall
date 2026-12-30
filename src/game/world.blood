@@ -8,16 +8,20 @@ namespace starfall
 pub const STEPS_PER_SECOND: u64 = 60
 pub const CELL: i64 = 120
 pub const MAX_LIVES: u64 = 5
-pub const MAX_GUN: u64 = 4
+pub const MAX_GUN: u64 = 5
 pub const MAX_SHIELD: u64 = 4
-pub const MAX_BOMBS: u64 = 5
+pub const MAX_BOMBS: u64 = 4
 /// The highest level of each ship bay upgrade, and total number of upgradeable ship systems.
 pub const MAX_UPGRADE: u64 = 4
 pub const UPGRADE_COUNT: u64 = 6
 /// How long a post-pickup/upgrade stat change badge and HUD gauge pulse stay visible.
 pub const CHANGE_STEPS: u64 = 110
-/// Minimum ticks between random enemy powerup drops so pickups stay scarce and meaningful.
-priv const DROP_COOLDOWN: u64 = 420
+/// How long a field Gun power-up boosts weapon tier and cadence (10 seconds at 60 Hz).
+pub const GUN_BOOST_STEPS: u64 = 600
+/// Kills in a combo chain needed to gain +1 temporary weapon tier (x3 chain).
+pub const COMBO_BOOST_KILLS: u64 = 6
+/// Minimum ticks between random enemy powerup drops so pickups stay meaningful without spamming.
+priv const DROP_COOLDOWN: u64 = 210
 pub const MIN_WIDTH: i64 = 50
 pub const MIN_HEIGHT: i64 = 18
 
@@ -226,6 +230,8 @@ pub struct World {
     lean: i64 = 0,
     run_x: u64 = 0,
     run_y: u64 = 0,
+    last_steer_x: i64 = 0,
+    last_steer_y: i64 = 0,
     /// The ship's sideways speed, smoothed over the last few steps, for foes that aim ahead of it.
     ship_dx: i64 = 0,
     /// Actual ship displacement on the current step, for swept collision checks.
@@ -233,18 +239,22 @@ pub struct World {
     ship_went_y: i64 = 0,
     safe: u64 = SAFE_STEPS,
     lives: u64 = 1,
-    shield: u64 = 1,
-    bombs: u64 = 1,
+    shield: u64 = 0,
+    bombs: u64 = 0,
     bomb_cd: u64 = 0,
     gun: u64 = 1,
-    /// Alternates the wing barrel for Gun 2 (-1 left, +1 right) alongside the center barrel.
+    /// Remaining ticks of an active temporary field Gun power-up (+1 weapon tier & cadence).
+    gun_boost: u64 = 0,
+    /// Alternates the wing barrel for Twin Shot (-1 left, +1 right) alongside the center barrel.
     gun_side: i64 = -1,
+    fire_cd: u64 = 0,
     fired: u64 = 0,
     score: u64 = 0,
     /// Earned salvage Credits spent in the Ship Upgrade Bay.
     credits: u64 = 0,
-    /// Ticks remaining before another random enemy drop may spawn.
+    /// Ticks remaining before another random enemy drop may spawn, plus deterministic drop cycle counter.
     drop_cd: u64 = 0,
+    drop_cycle: u64 = 0,
     /// Post-pickup / post-upgrade HUD delta readout (`change_stat`: 1=GUN 2=SHLD 3=HULL 4=BOMB 5=RAD 6=SPD 7=CR).
     change_text: str = "",
     change_stat: u64 = 0,
@@ -288,7 +298,7 @@ pub struct World {
     ramming: bool = false,
     /// 0 = Easy, 1 = Normal, 2 = Hard.
     difficulty: i32 = 1,
-    /// Permanent earned ship bay upgrades (0..4 each) and pending upgrade bay trigger.
+    /// Permanent earned ship bay upgrades (0..4 each), pending upgrade bay trigger, and 1-per-dock undo state.
     upg_fire: u64 = 0,
     upg_shield: u64 = 0,
     upg_hull: u64 = 0,
@@ -296,6 +306,11 @@ pub struct World {
     upg_blast: u64 = 0,
     upg_engine: u64 = 0,
     upgrade_pending: bool = false,
+    hangar_bought: bool = false,
+    hangar_slot: i64 = -1,
+    hangar_cost: u64 = 0,
+    hangar_prev_lives: u64 = 0,
+    hangar_prev_gun: u64 = 0,
     /// Active sector tactical twist and bounty spawn tracker.
     sector_event: SectorEvent = .Standard,
     bounty_sent: bool = false,
@@ -360,15 +375,39 @@ priv fn FoeKind.credits(kind: FoeKind) -> u64 {
 }
 
 /// Earned capacity ceilings and tactical bomb parameters driven by Ship Upgrade Bay ranks.
-pub fn World.max_gun(w: World) -> u64 { std.num.min(1 + w.upg_fire, MAX_GUN) }
-pub fn World.max_shield(w: World) -> u64 { std.num.min(1 + w.upg_shield, MAX_SHIELD) }
-pub fn World.max_lives(w: World) -> u64 { std.num.min(1 + w.upg_hull, MAX_LIVES) }
-pub fn World.max_bombs(w: World) -> u64 { std.num.min(1 + w.upg_bombs, MAX_BOMBS) }
+pub fn World.max_shield(w: World) -> u64 { std.num.min(w.upg_shield, MAX_SHIELD) }
+pub fn World.max_lives(w: World) -> u64 { std.num.min(1 + w.upg_hull + (if w.difficulty == 0 { 1 } else { 0 }), MAX_LIVES) }
+pub fn World.max_bombs(w: World) -> u64 { std.num.min(w.upg_bombs, MAX_BOMBS) }
 pub fn World.bomb_cooldown_steps(w: World) -> u64 { 480 - std.num.min(w.upg_bombs, MAX_UPGRADE) * 60 }
 pub fn World.bomb_radius(w: World) -> i64 {
     match std.num.min(w.upg_blast, MAX_UPGRADE) { 0 => 16, 1 => 24, 2 => 34, 3 => 46, _ => 90 }
 }
+pub fn World.bomb_full_screen(w: World) -> bool { w.upg_blast >= MAX_UPGRADE }
 pub fn World.bomb_damage(w: World) -> i64 { 12 + std.num.min(w.upg_blast, MAX_UPGRADE).to_i64() * 4 }
+
+/// Permanent weapon tier from Hangar Weapons upgrades (1=Single, 2=Rapid Single, 3=Twin, 4=Tri, 5=5-Way).
+pub fn World.base_gun(w: World) -> u64 { std.num.min(1 + w.upg_fire, MAX_GUN) }
+
+/// Temporary weapon tier bonus (+1 from field Gun power-up, +1 from x3+ combo chain).
+pub fn World.gun_tier_bonus(w: World) -> u64 {
+    (if w.gun_boost > 0 { 1u64 } else { 0 }) + (if w.combo >= COMBO_BOOST_KILLS { 1u64 } else { 0 })
+}
+
+/// Live weapon tier (1..=5) combining permanent hangar upgrades with combo and timed power-up boosts.
+pub fn World.effective_gun(w: World) -> u64 {
+    std.num.min(std.num.max(w.gun, w.base_gun()) + w.gun_tier_bonus(), MAX_GUN)
+}
+
+/// Short human-readable label for weapon tier `1..=5`.
+pub fn gun_tier_name(tier: u64) -> str {
+    match tier {
+        1 => "SINGLE"
+        2 => "RAPID SINGLE"
+        3 => "TWIN SHOT"
+        4 => "TRI-SHOT"
+        _ => "5-WAY BARRAGE"
+    }
+}
 
 /// Records a concrete stat/equipment change for the HUD delta indicator and gauge flash.
 pub fn World.note_change(mut w: World, stat: u64, text: str) {
@@ -501,46 +540,32 @@ pub fn World.tell(mut w: World) {
 }
 
 /// Applies difficulty settings (0 = Easy, 1 = Normal, 2 = Hard) at the start of a run.
+/// Every tier starts in a bare Stock MK.I airframe (0 upgrades, 0 shields, 0 bombs, single gun).
 pub fn World.set_difficulty(mut w: World, diff: i32) {
     w.difficulty = std.num.clamp(diff, 0, 2)
     if w.step != 0 { return }
+    w.upg_fire = 0
+    w.upg_shield = 0
+    w.upg_hull = 0
+    w.upg_bombs = 0
+    w.upg_blast = 0
+    w.upg_engine = 0
+    w.shield = 0
+    w.bombs = 0
+    w.gun = 1
+    w.gun_boost = 0
+    w.fire_cd = 0
+    w.hangar_bought = false
+    w.hangar_slot = -1
+    w.hangar_cost = 0
+    w.hangar_prev_lives = 0
+    w.hangar_prev_gun = 0
     if w.difficulty == 0 {
-        w.upg_fire = 1
-        w.upg_shield = 1
-        w.upg_hull = 1
-        w.upg_bombs = 0
-        w.upg_blast = 0
-        w.upg_engine = 0
         w.lives = 2
-        w.shield = 2
-        w.bombs = 1
-        w.gun = 2
-        w.credits = 120
+        w.credits = 75
         w.safe = SAFE_STEPS + 35
-    } else if w.difficulty == 2 {
-        w.upg_fire = 0
-        w.upg_shield = 0
-        w.upg_hull = 0
-        w.upg_bombs = 0
-        w.upg_blast = 0
-        w.upg_engine = 0
-        w.lives = 1
-        w.shield = 0
-        w.bombs = 1
-        w.gun = 1
-        w.credits = 0
-        w.safe = SAFE_STEPS
     } else {
-        w.upg_fire = 0
-        w.upg_shield = 0
-        w.upg_hull = 0
-        w.upg_bombs = 0
-        w.upg_blast = 0
-        w.upg_engine = 0
         w.lives = 1
-        w.shield = 1
-        w.bombs = 1
-        w.gun = 1
         w.credits = 0
         w.safe = SAFE_STEPS
     }
@@ -578,8 +603,10 @@ pub fn World.upgrade_rank(w: World, slot: u64) -> u64 {
 }
 
 /// Whether a maxed system slot is currently offering a paid repair/restock service.
+/// A slot freshly upgraded to LV4 on this dock stays reserved for undo/cancel until launch.
 pub fn World.upgrade_is_service(w: World, slot: u64) -> bool {
     if w.upgrade_rank(slot) < MAX_UPGRADE { return false }
+    if w.can_cancel_upgrade() && w.hangar_slot == slot.to_i64() { return false }
     match slot {
         1 => w.shield < w.max_shield()
         2 => w.lives < w.max_lives()
@@ -599,52 +626,63 @@ pub fn World.upgrade_cost(w: World, slot: u64) -> u64 {
     match slot { 1 => 60, 2 => 100, 3 => 75, _ => 0 }
 }
 
-/// Whether the pilot has enough earned Credits to install or service slot `0..=5`.
+/// Whether the pilot has enough earned Credits and dock allowance to install or service slot `0..=5`.
+/// Regular upgrades are limited to 1 per hangar dock; optional paid recharge/repair services once maxed remain open.
 pub fn World.can_buy_upgrade(w: World, slot: u64) -> bool {
+    if !w.upgrade_pending { return false }
+    if slot >= UPGRADE_COUNT { return false }
+    if slot == 4 && w.upg_bombs == 0 { return false }
+    let service = w.upgrade_is_service(slot)
+    if !service && w.hangar_bought { return false }
     let cost = w.upgrade_cost(slot)
     cost > 0 && w.credits >= cost
 }
 
-/// Concise human-readable description of what buying slot `0..=5` will change right now.
-pub fn World.upgrade_delta_text(w: World, slot: u64) -> str {
-    let lv = w.upgrade_rank(slot)
+/// Concise human-readable description of what buying slot `0..=5` at `rank` will change.
+pub fn World.upgrade_delta_for(w: World, slot: u64, rank: u64) -> str {
     match slot {
-        0 => match lv {
-            0 => "GUN CAP 1->2 + WING RAILS"
-            1 => "GUN CAP 2->3 + QUAD PODS"
-            2 => "GUN CAP 3->4 + RAPID FIRE"
+        0 => match rank {
+            0 => "RAPID SINGLE + WING RAILS"
+            1 => "TWIN SHOT + QUAD PODS"
+            2 => "TRI-SHOT SPREAD + COILS"
             3 => "5-WAY BARRAGE + OVERCLOCK"
             _ => "WEAPONS MAXED"
         }
-        1 => match lv {
-            0 => "MAX SHIELD 1->2 + EMITTERS"
-            1 => "MAX SHIELD 2->3 + AEGIS RAILS"
-            2 => "MAX SHIELD 3->4 + FULL"
-            3 => "+1 SHIELD EVERY CLEAR"
+        1 => match rank {
+            0 => "UNLOCK SHIELD 0->1 (COLLECT)"
+            1 => "SHIELD CAP 1->2 (COLLECT)"
+            2 => "SHIELD CAP 2->3 (COLLECT)"
+            3 => "SHIELD CAP 3->4 + AUTO-CHG"
             _ => if w.shield < w.max_shield() { "RECHARGE SHIELD TO FULL" } else { "SHIELD MAXED" }
         }
-        2 => match lv {
-            0 => "MAX HULL 1->2 + CANARDS"
-            1 => "MAX HULL 2->3 + ACE V-TAIL"
-            2 => "MAX HULL 3->4 + RESPAWN SHD"
-            3 => "MAX HULL 4->5 + AUTO-REPAIR"
-            _ => if w.lives < w.max_lives() { "REPAIR +1 HULL" } else { "HULL MAXED" }
+        2 => {
+            let bonus: u64 = if w.difficulty == 0 { 1 } else { 0 }
+            let cur_cap = std.num.min(1 + rank + bonus, MAX_LIVES)
+            let next_cap = std.num.min(1 + rank + 1 + bonus, MAX_LIVES)
+            let gains_cap = next_cap > cur_cap
+            match rank {
+                0 => if gains_cap { "MAX HULL +1 + CANARDS" } else { "REPAIR +1 + CANARDS" }
+                1 => if gains_cap { "MAX HULL +1 + ACE V-TAIL" } else { "REPAIR +1 + ACE V-TAIL" }
+                2 => if gains_cap { "MAX HULL +1 + RESPAWN SHD" } else { "RESPAWN SHIELD + REPAIR" }
+                3 => if gains_cap { "MAX HULL +1 + AUTO-REPAIR" } else { "BOSS AUTO-REPAIR + REPAIR" }
+                _ => if w.lives < w.max_lives() { "REPAIR +1 HULL" } else { "HULL MAXED" }
+            }
         }
-        3 => match lv {
-            0 => "MAX BOMBS 1->2 + WING PODS"
-            1 => "MAX BOMBS 2->3 / CD 6S"
-            2 => "MAX BOMBS 3->4 / CD 5S"
-            3 => "MAX BOMBS 4->5 / CD 4S"
+        3 => match rank {
+            0 => "UNLOCK NOVA 0->1 (COLLECT)"
+            1 => "NOVA CAP 1->2 / CD 6S"
+            2 => "NOVA CAP 2->3 / CD 5S"
+            3 => "NOVA CAP 3->4 / CD 4S"
             _ => if w.bombs < w.max_bombs() { "LOAD +1 NOVA BOMB" } else { "NOVA BAY MAXED" }
         }
-        4 => match lv {
+        4 => if w.upg_bombs == 0 { "REQUIRES NOVA STOCK LV1" } else { match rank {
             0 => "RADIUS 16->24 + DORSAL CORE"
             1 => "RADIUS 24->34 / DMG 20"
             2 => "RADIUS 34->46 / DMG 24"
             3 => "FULL-SCREEN NOVA / DMG 28"
             _ => "BLAST YIELD MAXED"
-        }
-        _ => match lv {
+        } }
+        _ => match rank {
             0 => "+12% SPEED + SHROUD CONES"
             1 => "+24% SPEED + MACH BOOSTERS"
             2 => "+36% SPEED / +45% DRIVE"
@@ -654,22 +692,40 @@ pub fn World.upgrade_delta_text(w: World, slot: u64) -> str {
     }
 }
 
-/// Purchases one Ship Upgrade Bay system (`0..=5`) using earned Credits. Stays in the bay so the
-/// pilot can install multiple earned upgrades before launching.
+/// Concise human-readable description of what buying slot `0..=5` will change right now.
+pub fn World.upgrade_delta_text(w: World, slot: u64) -> str {
+    w.upgrade_delta_for(slot, w.upgrade_rank(slot))
+}
+
+/// Whether the regular upgrade installed during this hangar dock can still be canceled and refunded.
+pub fn World.can_cancel_upgrade(w: World) -> bool {
+    w.upgrade_pending && w.hangar_bought && w.hangar_slot >= 0 && w.hangar_slot < UPGRADE_COUNT.to_i64()
+}
+
+/// Purchases one Ship Upgrade Bay system (`0..=5`) using earned Credits. Regular upgrades are limited
+/// to 1 per stage dock and may be canceled before launching; optional paid services on previously maxed slots remain available.
 pub fn World.buy_upgrade(mut w: World, slot: u64) -> bool {
-    if slot >= UPGRADE_COUNT || !w.can_buy_upgrade(slot) { return false }
+    if !w.can_buy_upgrade(slot) { return false }
     let cost = w.upgrade_cost(slot)
     let service = w.upgrade_is_service(slot)
     w.credits -= cost
+    if !service {
+        w.hangar_bought = true
+        w.hangar_slot = slot.to_i64()
+        w.hangar_cost = cost
+        w.hangar_prev_lives = w.lives
+        w.hangar_prev_gun = w.gun
+    }
     if slot == 0 {
-        let old_cap = w.max_gun()
         w.upg_fire = std.num.min(w.upg_fire + 1, MAX_UPGRADE)
-        let new_cap = w.max_gun()
-        w.gun = std.num.min(w.gun + 1, new_cap)
+        w.gun = w.base_gun()
         w.ship_cue(.GunUp)
-        let msg = if w.upg_fire >= MAX_UPGRADE { "WEAPONS MAX - 5-WAY READY" }
-            else if new_cap > old_cap { "GUN CAP $old_cap->$new_cap - LV${w.gun}" }
-            else { "FIRE RATE UP - WEAPONS LV${w.upg_fire}" }
+        let msg = match w.upg_fire {
+            1 => "WEAPONS LV1 - RAPID SINGLE"
+            2 => "WEAPONS LV2 - TWIN SHOT"
+            3 => "WEAPONS LV3 - TRI-SHOT"
+            _ => "WEAPONS MAX - 5-WAY BARRAGE"
+        }
         w.note_change(1, msg)
     } else if slot == 1 {
         if service {
@@ -680,9 +736,9 @@ pub fn World.buy_upgrade(mut w: World, slot: u64) -> bool {
             let old_cap = w.max_shield()
             w.upg_shield = std.num.min(w.upg_shield + 1, MAX_UPGRADE)
             let new_cap = w.max_shield()
-            w.shield = new_cap
             w.ship_cue(.ShieldUp)
-            let msg = if new_cap > old_cap { "MAX SHIELD $old_cap->$new_cap - FULL" } else { "SHIELD MAX - AUTO-CHARGE" }
+            let msg = if w.upg_shield >= MAX_UPGRADE { "SHIELD CAP $old_cap->$new_cap - AUTO-CHARGE" }
+                else { "SHIELD CAP $old_cap->$new_cap - COLLECT SHD" }
             w.note_change(2, msg)
         }
     } else if slot == 2 {
@@ -710,7 +766,6 @@ pub fn World.buy_upgrade(mut w: World, slot: u64) -> bool {
             let old_cap = w.max_bombs()
             w.upg_bombs = std.num.min(w.upg_bombs + 1, MAX_UPGRADE)
             let new_cap = w.max_bombs()
-            w.bombs = std.num.min(w.bombs + 1, new_cap)
             w.ship_cue(.BombUp)
             let cd_s = w.bomb_cooldown_steps() / STEPS_PER_SECOND
             w.note_change(4, "NOVA CAP $old_cap->$new_cap / CD ${cd_s}S")
@@ -731,10 +786,48 @@ pub fn World.buy_upgrade(mut w: World, slot: u64) -> bool {
     true
 }
 
+/// Cancels and fully refunds the regular upgrade installed during the current hangar dock.
+pub fn World.cancel_upgrade(mut w: World) -> bool {
+    if !w.can_cancel_upgrade() { return false }
+    let slot = w.hangar_slot
+    let refund = w.hangar_cost
+    w.credits += refund
+    if slot == 0 {
+        w.upg_fire = less(w.upg_fire)
+        w.gun = std.num.min(w.hangar_prev_gun, w.base_gun())
+    } else if slot == 1 {
+        w.upg_shield = less(w.upg_shield)
+        w.shield = std.num.min(w.shield, w.max_shield())
+    } else if slot == 2 {
+        w.upg_hull = less(w.upg_hull)
+        w.lives = std.num.min(w.hangar_prev_lives, w.max_lives())
+    } else if slot == 3 {
+        w.upg_bombs = less(w.upg_bombs)
+        w.bombs = std.num.min(w.bombs, w.max_bombs())
+    } else if slot == 4 {
+        w.upg_blast = less(w.upg_blast)
+    } else {
+        w.upg_engine = less(w.upg_engine)
+    }
+    w.hangar_bought = false
+    w.hangar_slot = -1
+    w.hangar_cost = 0
+    w.hangar_prev_lives = 0
+    w.hangar_prev_gun = 0
+    w.ship_cue(.Shield)
+    w.note_change(7, "UPGRADE CANCELED +${refund} CR")
+    true
+}
+
 /// Closes the Ship Upgrade Bay and launches into the next sector.
 pub fn World.leave_hangar(mut w: World) {
     if !w.upgrade_pending { return }
     w.upgrade_pending = false
+    w.hangar_bought = false
+    w.hangar_slot = -1
+    w.hangar_cost = 0
+    w.hangar_prev_lives = 0
+    w.hangar_prev_gun = 0
     w.later.clear()
     if w.sector > 1 && is_act_finale(w.sector - 1) {
         let f = level_faction(w.sector)
@@ -773,6 +866,9 @@ pub fn World.advance(mut w: World, steer: Steer) {
     if !w.is_over() {
         w.move_ship(steer)
         w.fire()
+        if w.victory == 0 && w.warp == 0 && !w.boss_waiting() {
+            w.gun_boost = less(w.gun_boost)
+        }
     }
     w.move_shots()
     w.hit_foes()
@@ -810,8 +906,10 @@ priv fn World.age_effects(mut w: World) {
     w.graze_flash = less(w.graze_flash)
     w.change_left = less(w.change_left)
     if w.change_left == 0 { w.change_stat = 0 }
-    // Preserve the earned six seconds through celebration, hangar and warp.
-    if w.victory == 0 && w.warp == 0 && !w.boss_waiting() { w.overdrive_left = less(w.overdrive_left) }
+    // Preserve active Overdrive timer through celebration, hangar and warp.
+    if w.victory == 0 && w.warp == 0 && !w.boss_waiting() {
+        w.overdrive_left = less(w.overdrive_left)
+    }
     for s in mut w.sparks {
         if s.delay > 0 { s.delay -= 1 } else {
             s.age += 1
@@ -848,9 +946,13 @@ priv fn World.move_ship(mut w: World, steer: Steer) {
         w.ship_y += std.num.clamp(gap_y, -lim_y, lim_y)
         w.run_x = 0
         w.run_y = 0
+        w.last_steer_x = 0
+        w.last_steer_y = 0
     } else {
-        w.run_x = if steer.x == 0 { 0 } else { w.run_x + 1 }
-        w.run_y = if steer.y == 0 { 0 } else { w.run_y + 1 }
+        w.run_x = if steer.x == 0 { 0 } else if steer.x * w.last_steer_x < 0 { 1 } else { w.run_x + 1 }
+        w.run_y = if steer.y == 0 { 0 } else if steer.y * w.last_steer_y < 0 { 1 } else { w.run_y + 1 }
+        w.last_steer_x = steer.x
+        w.last_steer_y = steer.y
         let sx = (if w.run_x <= RUN_UP { CELL / 2 } else { CELL }) * boost / 100
         let sy = std.num.min(surge(w.run_y) * boost / 100, TOP_SURGE)
         w.ship_x += steer.x * sx
@@ -864,33 +966,50 @@ priv fn World.move_ship(mut w: World, steer: Steer) {
     w.lean = if w.ship_x < from { -1 } else if w.ship_x > from { 1 } else { 0 }
 }
 
-/// Steps between shots (accelerated by Rapid Fire upgrades and Hyper-Stream Break).
+/// Steps between shots (accelerated by weapon upgrades, combo chain, temp power-up and Overdrive Break).
 pub fn World.reload(w: World) -> u64 {
     if w.overdrive_left > 0 { return 3 }
-    let base: u64 = if w.gun >= 4 { 7 } else { 9 }
-    let cut = std.num.min(w.upg_fire, MAX_UPGRADE)
-    if base > cut + 4 { base - cut } else { 4 }
+    let base: u64 = match w.effective_gun() {
+        1 => 10
+        2 => 8
+        3 => 7
+        4 => 7
+        _ => 5
+    }
+    let speed_bonus: u64 = (if w.gun_boost > 0 { 1u64 } else { 0 })
+        + (if w.combo >= COMBO_FULL { 2u64 } else if w.combo >= 3 { 1u64 } else { 0 })
+    if base > speed_bonus + 4 { base - speed_bonus } else { 4 }
 }
 
 priv fn World.fire(mut w: World) {
+    let cd = less(w.reload())
+    if w.fire_cd > cd { w.fire_cd = cd }
     // The guns rest while a boss blows up: nothing is left to shoot.
-    if w.victory > 0 || w.step % w.reload() != 0 { return }
+    if w.victory > 0 {
+        w.fire_cd = less(w.fire_cd)
+        return
+    }
+    if w.fire_cd > 0 {
+        w.fire_cd -= 1
+        return
+    }
+    w.fire_cd = cd
     w.fired = w.step
+    let tier = w.effective_gun()
     let nose = w.ship_x + 2 * CELL
     w.cue(.Gun, nose)
     let y = w.ship_y - CELL
-    // Every rank fires down the nose so upgrading never loses center coverage.
+    // Every tier fires down the nose so upgrading or boosting never loses center coverage.
     w.shots.push(Shot { x: nose, y, dx: 0, dy: -CELL })
-    if w.gun == 2 {
+    if tier == 3 {
         w.shots.push(Shot { x: nose + w.gun_side * 2 * CELL, y: y + CELL, dx: 0, dy: -CELL })
         w.gun_side = -w.gun_side
-    } else if w.gun >= 3 {
+    } else if tier >= 4 {
         let lean: i64 = CELL / 6
         w.shots.push(Shot { x: nose - 2 * CELL, y: y + CELL, dx: -lean, dy: -CELL })
         w.shots.push(Shot { x: nose + 2 * CELL, y: y + CELL, dx: lean, dy: -CELL })
     }
-    // A full gun can't reload any faster, so the last level of Rapid Fire widens it.
-    if w.gun >= MAX_GUN && w.upg_fire >= MAX_UPGRADE {
+    if tier >= MAX_GUN {
         w.shots.push(Shot { x: nose - 2 * CELL, y: y + CELL, dx: -CELL / 3, dy: -CELL })
         w.shots.push(Shot { x: nose + 2 * CELL, y: y + CELL, dx: CELL / 3, dy: -CELL })
     }
@@ -1013,12 +1132,18 @@ priv fn World.repel_bulwarks(mut w: World) {
         let top = f.y
         let front = f.y + 5 * CELL
         if w.ship_x + SHIP_WIDTH * CELL > left && w.ship_x < right && w.ship_y < front && w.ship_y + SHIP_HEIGHT * CELL > top {
-            if w.ship_y >= f.y + 2 * CELL {
-                w.ship_y = std.num.min(front, (w.height - SHIP_HEIGHT) * CELL)
-            } else if w.ship_x + SHIP_WIDTH * CELL / 2 < f.x + 11 * CELL / 2 {
-                w.ship_x = std.num.max(left - SHIP_WIDTH * CELL, 0)
+            let max_y = (w.height - SHIP_HEIGHT) * CELL
+            if w.ship_y >= f.y + 2 * CELL && front <= max_y {
+                w.ship_y = front
             } else {
-                w.ship_x = std.num.min(right, (w.width - SHIP_WIDTH) * CELL)
+                let go_left = w.ship_x + SHIP_WIDTH * CELL / 2 < f.x + 11 * CELL / 2
+                let can_left = left >= SHIP_WIDTH * CELL
+                let can_right = right <= (w.width - SHIP_WIDTH) * CELL
+                if (go_left && can_left) || !can_right {
+                    w.ship_x = std.num.max(left - SHIP_WIDTH * CELL, 0)
+                } else {
+                    w.ship_x = std.num.min(right, (w.width - SHIP_WIDTH) * CELL)
+                }
             }
             if w.step % 6 == 0 {
                 let sx = w.ship_x + 2 * CELL
@@ -1057,6 +1182,9 @@ priv fn World.settle_hit(mut w: World, at: u64) {
     w.combo += 1
     w.combo_left = COMBO_STEPS
     w.max_combo = std.num.max(w.max_combo, w.combo)
+    if w.combo == COMBO_BOOST_KILLS {
+        w.note_change(1, "COMBO BOOST - ${gun_tier_name(w.effective_gun())}")
+    }
     // Space Aliens Faction Resonance: kills during Overdrive extend Hyper-Stream!
     if w.overdrive_left > 0 {
         if level_faction(w.sector) == .SpaceAliens {
@@ -1071,7 +1199,7 @@ priv fn World.settle_hit(mut w: World, at: u64) {
 
 /// Charges the Slipstream Overdrive core (0..100). Ignites Overdrive Break at 100!
 pub fn World.charge_overdrive(mut w: World, amount: u64) {
-    if w.overdrive_left > 0 || w.is_over() || w.victory > 0 { return }
+    if w.overdrive_left > 0 || w.is_over() || w.victory > 0 || w.ramming { return }
     let scaled = (amount * (100 + w.upg_engine * 15) + 50) / 100
     w.overdrive = std.num.min(w.overdrive + scaled, 100)
     if w.overdrive >= 100 { w.ignite_overdrive() }
@@ -1134,10 +1262,10 @@ pub fn World.start_at_faction(mut w: World, faction_id: i32) {
     w.upg_bombs = std.num.max(w.upg_bombs, k)
     w.upg_blast = std.num.max(w.upg_blast, k)
     w.upg_engine = std.num.max(w.upg_engine, k)
-    w.gun = std.num.min(1 + k, w.max_gun())
+    w.gun = w.base_gun()
     w.lives = std.num.min(std.num.max(w.lives, 1 + k), w.max_lives())
-    w.shield = std.num.min(std.num.max(w.shield + 1, 1 + k), w.max_shield())
-    w.bombs = std.num.min(w.bombs + 1, w.max_bombs())
+    w.shield = std.num.min(k, w.max_shield())
+    w.bombs = std.num.min(k, w.max_bombs())
     w.credits += k * 140
     w.lay_out()
     w.say("ACT ${f.act_roman()}: ${f.short_name()}", 120)
@@ -1195,7 +1323,9 @@ priv fn World.break_part(mut w: World, at: u64, part: BossPart) {
     }
     if cleared { w.foe_shots.retain { s => s.y < w.height * CELL } }
     if part.kind.is_pod() {
-        w.drops.push(Drop { kind: w.needed(), x: std.num.clamp(x - CELL, 0, (w.width - 3) * CELL), y })
+        let kind = w.needed()
+        w.drop_cycle += 1
+        w.drops.push(Drop { kind, x: std.num.clamp(x - CELL, 0, (w.width - 3) * CELL), y })
     }
     let stripped = part.kind == .ShieldPod && w.foes[at].armor > 0
     if stripped {
@@ -1447,6 +1577,11 @@ priv fn World.next_sector(mut w: World) {
     w.sector_step = 0
     w.boss_called = false
     w.upgrade_pending = opens_hangar_after(cleared, w.boss_cleared)
+    w.hangar_bought = false
+    w.hangar_slot = -1
+    w.hangar_cost = 0
+    w.hangar_prev_lives = 0
+    w.hangar_prev_gun = 0
     w.boss_cleared = false
     w.warp = if w.upgrade_pending { 150 } else { 75 }
     w.lay_out()
@@ -1461,13 +1596,20 @@ priv fn World.next_sector(mut w: World) {
 
 priv fn World.maybe_drop(mut w: World, foe: Foe) {
     if foe.loot || foe.crystal {
-        w.drops.push(Drop { kind: w.needed(), x: std.num.clamp(foe.x + CELL, 0, (w.width - 3) * CELL), y: foe.y })
+        let kind = w.needed()
+        w.drop_cycle += 1
+        w.drops.push(Drop { kind, x: std.num.clamp(foe.x + CELL, 0, (w.width - 3) * CELL), y: foe.y })
         return
     }
     if w.drop_cd > 0 { return }
-    let chance: i64 = match foe.kind { .Gunship => 15, .Bulwark => 14, .Cruiser | .Bomber | .Silo => 12, .Outpost => 10, .Gunner => 6, .Pebble | .Missile => 0, _ => 2 }
+    let chance: i64 = match foe.kind {
+        .Gunship => 30, .Bulwark => 28, .Cruiser | .Bomber | .Silo => 24,
+        .Outpost => 20, .Gunner | .Striker | .Turret => 14,
+        .Pebble | .Missile => 0, _ => 8
+    }
     if chance == 0 || w.roll(100) >= chance { return }
     let kind = w.needed()
+    w.drop_cycle += 1
     w.drop_cd = DROP_COOLDOWN
     w.drops.push(Drop { kind, x: std.num.clamp(foe.x + CELL, 0, (w.width - 3) * CELL), y: foe.y })
 }
@@ -2024,22 +2166,29 @@ priv fn World.take_drops(mut w: World) {
             w.cue(match d.kind { .Gun => .GunUp, .Shield => .ShieldUp, .Bomb => .BombUp }, d.x + CELL)
             w.ring(6, 20)
             match d.kind {
-                .Gun => if w.gun < w.max_gun() {
-                    w.gun += 1
-                    let desc = match w.gun {
-                        2 => "GUN LV2 - CENTER + SIDE"
-                        3 => "GUN LV3 - TRIPLE SPREAD"
-                        _ => if w.upg_fire >= MAX_UPGRADE { "GUN MAX - 5-WAY BARRAGE" } else { "GUN LV4 - RAPID SPREAD" }
+                .Gun => {
+                    let had = w.gun_boost > 0
+                    w.gun_boost = GUN_BOOST_STEPS
+                    if had {
+                        w.credits += 40
+                        w.prizes.push(Prize { x: d.x, y: d.y, points: w.worth(150) })
+                        w.earn(150)
+                        w.note_change(1, "OVERCHARGE 10S +40 CR")
+                    } else {
+                        w.note_change(1, "GUN BOOST 10S - ${gun_tier_name(w.effective_gun())}")
                     }
-                    w.note_change(1, desc)
-                } else { w.bonus(d, "GUN FULL") }
+                }
                 .Shield => if w.shield < w.max_shield() {
                     w.shield += 1
                     w.note_change(2, "SHIELD ${w.shield}/${w.max_shield()}")
+                } else if w.max_shield() == 0 {
+                    w.bonus(d, "NO SHIELD BAY")
                 } else { w.bonus(d, "SHIELD FULL") }
                 .Bomb => if w.bombs < w.max_bombs() {
                     w.bombs += 1
                     w.note_change(4, "NOVA ${w.bombs}/${w.max_bombs()} / ${w.bomb_radius()}C")
+                } else if w.max_bombs() == 0 {
+                    w.bonus(d, "NO NOVA BAY")
                 } else { w.bonus(d, "NOVA FULL") }
             }
         }
@@ -2212,13 +2361,20 @@ priv fn World.hurt_ship(mut w: World) {
     w.ring(20, 40, .Impact)
     w.lives -= 1
     w.ship_cue(.Lost)
-    if w.gun > 1 { w.gun -= 1 }
+    w.gun_boost = 0
     if w.lives > 0 && w.upg_hull >= 3 && w.shield == 0 && w.max_shield() > 0 { w.shield = 1 }
     if w.lives > 0 { w.say("SHIP LOST", 90) }
 }
 
+/// Whether a foe has entered the visible playfield (not wholly above row 0).
+priv fn foe_on_screen(f: Foe) -> bool {
+    let (_, fh) = f.kind.size()
+    f.y + fh * CELL > 0
+}
+
 /// Whether axis-aligned box `[x0, x1] x [y0, y1]` intersects the ship's current Nova Bomb radius.
 priv fn World.in_bomb_range(w: World, x0: i64, y0: i64, x1: i64, y1: i64) -> bool {
+    if w.bomb_full_screen() { return true }
     let cx = w.ship_x + SHIP_WIDTH * CELL / 2
     let cy = w.ship_y + SHIP_HEIGHT * CELL / 2
     let nx = std.num.clamp(cx, x0, x1)
@@ -2229,23 +2385,24 @@ priv fn World.in_bomb_range(w: World, x0: i64, y0: i64, x1: i64, y1: i64) -> boo
     dx * dx + dy * dy <= r * r
 }
 
-/// Whether there is a live threat inside the ship's current Nova Bomb blast radius.
+/// Whether there is a live visible threat inside the ship's current Nova Bomb blast radius.
 pub fn World.has_targets(w: World) -> bool {
     let boss_offscreen = w.boss_waiting()
+    let full_screen = w.bomb_full_screen()
     for f in w.foes {
-        if boss_offscreen && f.kind == .Boss { continue }
+        if (boss_offscreen && f.kind == .Boss) || !foe_on_screen(f) { continue }
         let (fw, fh) = f.kind.size()
         if w.in_bomb_range(f.x, f.y, f.x + fw * CELL, f.y + fh * CELL) { return true }
     }
     for shot in w.foe_shots {
-        if shot.guide == 0 && w.in_bomb_range(shot.x, shot.y, shot.x, shot.y) { return true }
+        if shot.guide == 0 && (full_screen || w.in_bomb_range(shot.x, shot.y, shot.x, shot.y)) { return true }
     }
     false
 }
 
 /// Detonates a tactical Nova Bomb around the ship: cancels hostile shots and damages foes/parts
-/// within `bomb_radius()`, then enters `bomb_cooldown_steps()`. Never spent while cooling down or
-/// with no threats in range.
+/// within `bomb_radius()` (or full screen at LV4), then enters `bomb_cooldown_steps()`. Never spent
+/// while cooling down or with no visible threats in range.
 pub fn World.bomb(mut w: World) -> bool {
     if w.bombs == 0 || w.bomb_cd > 0 || w.is_over() || !w.has_targets() { return false }
     w.bombs -= 1
@@ -2253,6 +2410,7 @@ pub fn World.bomb(mut w: World) -> bool {
     w.ship_cue(.Bomb)
     w.flash = 12
     let rad = w.bomb_radius()
+    let full_screen = w.bomb_full_screen()
     w.ring(std.num.min(rad, 64), 42)
     let r = rad * CELL
     let r2 = r * r
@@ -2264,7 +2422,7 @@ pub fn World.bomb(mut w: World) -> bool {
         if s.guide != 0 { continue }
         let dx = s.x - cx
         let dy = s.y - cy
-        if dx * dx + dy * dy <= r2 {
+        if full_screen || dx * dx + dy * dy <= r2 {
             w.foe_shots[i].live = false
             canceled = true
             w.sparks.push(Spark { x: s.x, y: s.y, dx: w.jitter(22), dy: w.jitter(22), char: '*', life: 14 })
@@ -2274,7 +2432,7 @@ pub fn World.bomb(mut w: World) -> bool {
     let dmg = w.bomb_damage()
     let boss_offscreen = w.boss_waiting()
     // The parts go first, so a boss that loses its shield pod takes the full force.
-    if !boss_offscreen && w.boss_index() is .Some(bi) {
+    if !boss_offscreen && w.boss_index() is .Some(bi) && foe_on_screen(w.foes[bi]) {
         let boss = w.foes[bi]
         for i in 0..w.parts.len() {
             if i < w.parts.len() && w.parts[i].alive {
@@ -2288,7 +2446,7 @@ pub fn World.bomb(mut w: World) -> bool {
     // Rocks add pebbles to the list as they break, and those survive.
     for i in 0..w.foes.len() {
         let f = w.foes[i]
-        if boss_offscreen && f.kind == .Boss { continue }
+        if (boss_offscreen && f.kind == .Boss) || !foe_on_screen(f) { continue }
         let (fw, fh) = f.kind.size()
         if w.in_bomb_range(f.x, f.y, f.x + fw * CELL, f.y + fh * CELL) {
             w.damage(i, dmg)
@@ -2299,7 +2457,7 @@ pub fn World.bomb(mut w: World) -> bool {
 }
 
 /// Enough to last through three phases, scaling smoothly across all 20 faction bosses (levels 5..100).
-pub fn boss_hp(sector: u64) -> i64 { 140 + level_tier(sector).to_i64() * 24 }
+pub fn boss_hp(sector: u64) -> i64 { 115 + level_tier(sector).to_i64() * 26 }
 
 /// The armor a boss wears over its hull.
 pub fn boss_armor(sector: u64) -> i64 { boss_hp(sector) * ARMOR_SHARE / 100 }

@@ -8,9 +8,10 @@ priv fn heard(w: World, cue: Cue) -> bool {
 test "a salvo, the three pickups, a boss kill and the fanfare after it emit positional cues" {
     let w = World.new(60, 24, 5)
     w.upg_shield = 1
-    w.upg_bombs = 1
+    w.upg_bombs = 2
+    w.bombs = 1
     w.upg_blast = MAX_UPGRADE
-    w.step = 8
+    w.step = 9
     for kind in [DropKind.Gun, .Shield, .Bomb] {
         w.drops.push(Drop { kind, x: w.ship_x, y: w.ship_y })
     }
@@ -413,6 +414,41 @@ test "independent music and effect volume controls clamp and silence either bus"
     assert peak16(b) > 100
     fx.render(ScoreState { theme: .End, effects_volume: 0 }, [SoundEvent { cue: .Bomb, pan: 0.0 }], mut b)
     assert peak16(b) == 0
+}
+
+test "muted or scaled SFX never ducks music at zero gain, and Replay Theater tracks deck world music state" {
+    // 1. Pitfall #34: effects_volume == 0 triggers zero SFX voices and produces bit-identical music (zero ducking).
+    let st_muted = ScoreState { theme: .Flight, sector: 1, music_volume: 10, effects_volume: 0 }
+    let m_clean = Mixer.new()
+    let m_bomb = Mixer.new()
+    let b_clean = std.bytes.Bytes.new()
+    let b_bomb = std.bytes.Bytes.new()
+    m_clean.render(st_muted, [], mut b_clean)
+    m_bomb.render(st_muted, [SoundEvent { cue: .Bomb, pan: 0.0 }], mut b_bomb)
+    assert m_bomb.duck == 0.0 && !m_bomb.sfx.is_active()
+    assert b_clean.view_of() == b_bomb.view_of()
+
+    // Half-volume SFX scales duck depth proportionally below full-volume SFX.
+    let m_half = Mixer.new()
+    let m_full = Mixer.new()
+    let b_tmp = std.bytes.Bytes.new()
+    m_half.render(ScoreState { theme: .Flight, sector: 1, music_volume: 10, effects_volume: 5 }, [SoundEvent { cue: .Bomb, pan: 0.0 }], mut b_tmp)
+    m_full.render(ScoreState { theme: .Flight, sector: 1, music_volume: 10, effects_volume: 10 }, [SoundEvent { cue: .Bomb, pan: 0.0 }], mut b_tmp)
+    assert m_half.duck > 0.0 && m_half.duck < m_full.duck * 0.6
+
+    // 2. ScoreState in Phase.Replay reflects deck.world and pauses when deck is paused or done.
+    let g = Game.new(76, 46, 12)
+    let w = World.new(76, 46, 12)
+    let rec = Recorder.new(w)
+    for _ in 0..30 { rec.step(Steer {}); w.advance(Steer {}); w.sounds.clear() }
+    g.open_replay(rec.replay, false, false, false)
+    let ss_play = score_state(g)
+    assert ss_play.theme == .Flight && ss_play.sector == 1 && !ss_play.paused
+    let _ = g.replay_slot_action(4)
+    assert score_state(g).paused
+    let _ = g.replay_slot_action(4)
+    let _ = g.replay_slot_action(1100)
+    assert score_state(g).paused
 }
 
 priv const BAR_FRAMES: u64 = 16 * PULSE * 2

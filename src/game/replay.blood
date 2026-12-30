@@ -5,18 +5,25 @@
 /// change to the rules makes old replays play out differently: bump `VERSION` with it.
 namespace starfall
 
-priv const VERSION: str = "SFR8"
-/// A day of play, more than any run lasts.
-priv const MAX_STEPS: u64 = 24 * 3600 * STEPS_PER_SECOND
+priv const VERSION: str = "SFR11"
+/// Maximum encoded replay size on disk or wire (256 KiB).
+pub const MAX_REPLAY_BYTES: u64 = 262_144
+/// Maximum number of recorded events accepted by `Replay.decode`.
+priv const MAX_REPLAY_EVENTS: u64 = 65_536
+/// Maximum number of events accepted on any single simulation step.
+priv const MAX_EVENTS_PER_STEP: u64 = 64
+/// Two hours of play, more than any run lasts.
+priv const MAX_STEPS: u64 = 2 * 3600 * STEPS_PER_SECOND
 /// The largest sky a replay may ask for.
-priv const MAX_SIDE: i64 = 2000
+priv const MAX_REPLAY_WIDTH: i64 = 200
+priv const MAX_REPLAY_HEIGHT: i64 = 100
 /// The largest mouse position a replay may hold, far outside any sky.
 priv const MAX_AT: i64 = 100_000_000
 /// Leaves room for the numbers `World.new` adds to a seed.
 priv const MAX_SEED: u64 = std.u64.MAX - 10_000_000
 
 @derive(Copy, Eq)
-pub enum ReplayAction { Keys(i64, i64), Mouse(i64, i64), Bomb, Upgrade(u64), Launch }
+pub enum ReplayAction { Keys(i64, i64), Mouse(i64, i64), Bomb, Upgrade(u64), CancelUpgrade, Launch }
 
 /// Something the player did `wait` steps after the event before it, or after the start. Steering
 /// stays as it is until the next `Keys` or `Mouse`.
@@ -52,6 +59,7 @@ pub fn Replay.encode(r: Replay) -> str {
             }
             .Bomb => out.push("b")
             .Upgrade(c) => out.push("u${std.num.min(c, UPGRADE_COUNT - 1)}")
+            .CancelUpgrade => out.push("x")
             .Launch => out.push("l")
         }
     }
@@ -60,17 +68,19 @@ pub fn Replay.encode(r: Replay) -> str {
 }
 
 priv fn fits_sky(width: i64, height: i64) -> bool {
-    width >= MIN_WIDTH && height >= MIN_HEIGHT && width <= MAX_SIDE && height <= MAX_SIDE
+    width >= MIN_WIDTH && height >= MIN_HEIGHT && width <= MAX_REPLAY_WIDTH && height <= MAX_REPLAY_HEIGHT
 }
 
 priv fn within(n: i64, most: i64) -> bool { n >= -most && n <= most }
 
 /// Reads a replay, or `.None` when the text isn't one that can be played safely.
 pub fn Replay.decode(text: str) -> Option<Replay> {
+    if text.len() > MAX_REPLAY_BYTES { return .None }
     try { read_replay(text)? } catch { std.Malformed | std.Overflow => .None }
 }
 
 priv fn read_replay(text: str) -> Option<Replay> fails { std.Malformed, std.Overflow } {
+    if text.len() > MAX_REPLAY_BYTES { return .None }
     let lines = text.trim().lines()
     if lines.is_empty() { return .None }
     let head = lines[0].trim().split(" ")
@@ -103,6 +113,7 @@ priv fn read_replay(text: str) -> Option<Replay> fails { std.Malformed, std.Over
     }
     if !fits_sky(r.width, r.height) || r.steps > MAX_STEPS || r.seed > MAX_SEED { return .None }
     let at: u64 = 0
+    let step_events: u64 = 0
     let (mouse_x, mouse_y) = (0i64, 0i64)
     for i in 1..lines.len() {
         for word in lines[i].trim().split(" ") {
@@ -112,7 +123,10 @@ priv fn read_replay(text: str) -> Option<Replay> fails { std.Malformed, std.Over
             if digits == word.len() || !word.is_char_boundary(digits + 1) { return .None }
             let wait: u64 = if digits > 0 { std.num.parse_u64(word[0..digits])? } else { 0 }
             if wait > r.steps - at { return .None }
+            if wait > 0 { step_events = 0 }
             at += wait
+            if r.events.len() >= MAX_REPLAY_EVENTS || step_events >= MAX_EVENTS_PER_STEP { return .None }
+            step_events += 1
             let letter = word.byte(digits)
             let rest = word[digits + 1..word.len()].clone()
             if letter == 'b' {
@@ -123,6 +137,11 @@ priv fn read_replay(text: str) -> Option<Replay> fails { std.Malformed, std.Over
             if letter == 'l' {
                 if !rest.is_empty() { return .None }
                 r.events.push(ReplayEvent { wait, action: .Launch })
+                continue
+            }
+            if letter == 'x' {
+                if !rest.is_empty() { return .None }
+                r.events.push(ReplayEvent { wait, action: .CancelUpgrade })
                 continue
             }
             if letter == 'u' {
@@ -194,12 +213,57 @@ pub fn Recorder.bomb(mut r: Recorder) { r.note(.Bomb) }
 /// Goes before `World.buy_upgrade(choice)`.
 pub fn Recorder.upgrade(mut r: Recorder, choice: u64) { r.note(.Upgrade(std.num.min(choice, UPGRADE_COUNT - 1))) }
 
+/// Goes before `World.cancel_upgrade()`.
+pub fn Recorder.cancel_upgrade(mut r: Recorder) { r.note(.CancelUpgrade) }
+
 /// Goes before `World.leave_hangar()`.
 pub fn Recorder.launch(mut r: Recorder) { r.note(.Launch) }
 
+/// Outcome of validating and saving a replay to disk.
+@derive(Copy, Eq)
+pub enum ReplaySaveResult { Saved, Unencodable, IoFailed }
+
+/// Validates that `r` encodes within all decoder limits and saves atomically under a sibling
+/// `.lock` file. Refuses unencodable or oversized payloads before touching the filesystem,
+/// preserving any prior readable file on error.
+pub fn Replay.save_file_checked(r: Replay, path: str) -> ReplaySaveResult needs { std.sys.Fs } {
+    let text = r.encode()
+    if text.len() > MAX_REPLAY_BYTES || Replay.decode(text) is .None {
+        return .Unencodable
+    }
+    if path.is_empty() { return .IoFailed }
+    try {
+        if path.contains("/") {
+            let folder = std.path.parent(path)?
+            if !folder.is_empty() { std.sys.Fs.make_dir_all(folder)? }
+        }
+        std.sys.Fs.with_lock("${path}.lock", std.os.FlockMode.Exclusive) {
+            std.sys.Fs.write_atomic(path, text)?
+            ReplaySaveResult.Saved
+        }?
+    } catch {
+        std.sys.IoError | std.NotFound => .IoFailed
+    }
+}
+
+/// Saves a replay atomically under a sibling `.lock` file, refusing unencodable or oversized
+/// payloads and preserving any prior readable file on error.
+pub fn Replay.save_file(r: Replay, path: str) -> bool needs { std.sys.Fs } {
+    r.save_file_checked(path) == .Saved
+}
+
+/// Reads and decodes a bounded `.sfr` replay file, or `.None` if missing, oversized, or invalid.
+pub fn Replay.load_file(path: str) -> Option<Replay> needs { std.sys.Fs } {
+    if path.is_empty() { return .None }
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, MAX_REPLAY_BYTES)? } catch {
+        std.sys.IoError => return .None
+    }
+    let text = try { bytes.to_str()? } catch { std.Malformed => return .None }
+    Replay.decode(text)
+}
+
 /// Where a replay has got to.
-@derive(Copy)
-pub struct Playback { step: u64 = 0, next: u64 = 0, waited: u64 = 0, steer: Steer = Steer {} }
+pub struct Playback { step: u64 = 0, next: u64 = 0, waited: u64 = 0, steer: Steer = Steer {}, invalid: bool = false }
 
 /// The world a replay starts from.
 pub fn Replay.start(r: Replay) -> World {
@@ -209,24 +273,90 @@ pub fn Replay.start(r: Replay) -> World {
     w
 }
 
-/// Plays one step of `r` into `w`. Returns `false`, having done nothing but the last bombs,
-/// upgrades and hangar launches, once it is over.
-pub fn Playback.advance(mut p: Playback, r: Replay, mut w: World) -> bool {
+/// Applies all recorded events due at `(p.step, p.waited)`. Returns `false` if any action is invalid.
+priv fn Playback.apply_due(mut p: Playback, r: Replay, mut w: World) -> bool {
+    if p.invalid { return false }
     while p.next < r.events.len() && r.events[p.next].wait == p.waited {
         match r.events[p.next].action {
             .Keys(x, y) => p.steer = Steer { x, y }
             .Mouse(x, y) => p.steer = Steer { target: .Some((x, y)) }
             .Bomb => { let _ = w.bomb() }
-            .Upgrade(choice) => { let _ = w.buy_upgrade(choice) }
-            .Launch => w.leave_hangar()
+            .Upgrade(choice) => {
+                if !w.upgrade_pending || !w.buy_upgrade(choice) { p.invalid = true }
+            }
+            .CancelUpgrade => {
+                if !w.upgrade_pending || !w.cancel_upgrade() { p.invalid = true }
+            }
+            .Launch => {
+                if !w.upgrade_pending { p.invalid = true }
+                else { w.leave_hangar() }
+            }
         }
         p.next += 1
         p.waited = 0
+        if p.invalid { return false }
     }
-    if p.step >= r.steps { return false }
+    true
+}
+
+/// Consumes any recorded EOF actions at `r.steps` once `p.step >= r.steps`, validating each action
+/// and rejecting leftover events scheduled past `r.steps`.
+pub fn Playback.drain_eof(mut p: Playback, r: Replay, mut w: World) -> bool {
+    if p.invalid { return false }
+    if p.step < r.steps { return true }
+    if !p.apply_due(r, mut w) { return false }
+    if p.next < r.events.len() {
+        p.invalid = true
+        return false
+    }
+    true
+}
+
+/// Plays one step of `r` into `w`. Returns `false`, having done nothing but the last bombs,
+/// upgrades and hangar launches, once it is over. Rejects out-of-dock or failing hangar actions
+/// and refuses to advance past an unresolved dock without mutating `w`.
+pub fn Playback.advance(mut p: Playback, r: Replay, mut w: World) -> bool {
+    if !p.apply_due(r, mut w) { return false }
+    if p.step >= r.steps {
+        if p.next < r.events.len() { p.invalid = true }
+        return false
+    }
+    if w.upgrade_pending {
+        p.invalid = true
+        return false
+    }
     p.step += 1
     p.waited += 1
     w.advance(p.steer)
+    true
+}
+
+/// Plays `r` to completion and validates all actions including EOF actions, returning `.None`
+/// if the replay has invalid dimensions/bounds, invalid dock actions, or leftover events.
+pub fn Replay.play_checked(r: Replay) -> Option<World> {
+    if !fits_sky(r.width, r.height) || r.steps > MAX_STEPS || r.seed > MAX_SEED { return .None }
+    let w = r.start()
+    let p = Playback {}
+    while p.advance(r, mut w) { w.sounds.clear() }
+    if !p.drain_eof(r, mut w) || p.invalid || w.step != r.steps { return .None }
+    .Some(move w)
+}
+
+/// Returns whether `w = r.play()` completed validly with no invalid dock actions or leftover events.
+pub fn Replay.is_valid_playback(r: Replay, w: World) -> bool {
+    if !fits_sky(r.width, r.height) || r.steps > MAX_STEPS || r.seed > MAX_SEED { return false }
+    if w.step != r.steps { return false }
+    let at: u64 = 0
+    for e in r.events {
+        if e.wait > r.steps - at { return false }
+        at += e.wait
+        if at == r.steps {
+            match e.action {
+                .Upgrade(_) | .CancelUpgrade | .Launch => return r.play_checked() is .Some(_)
+                _ => {}
+            }
+        }
+    }
     true
 }
 
@@ -235,7 +365,322 @@ pub fn Replay.play(r: Replay) -> World {
     let w = r.start()
     let p = Playback {}
     while p.advance(r, mut w) { w.sounds.clear() }
+    let _ = p.drain_eof(r, mut w)
     w
+}
+
+/// Notable moments discovered in a replay for instant bookmark navigation.
+@derive(Copy, Eq)
+pub enum BookmarkKind { Start, Boss, Break, Hit, Kill, End }
+
+pub fn BookmarkKind.id(k: BookmarkKind) -> i32 {
+    match k { .Start => 0, .Boss => 1, .Break => 2, .Hit => 3, .Kill => 4, .End => 5 }
+}
+
+pub fn BookmarkKind.label(k: BookmarkKind) -> str {
+    match k { .Start => "START", .Boss => "BOSS", .Break => "BREAK", .Hit => "HIT", .Kill => "KILL", .End => "END" }
+}
+
+pub struct Bookmark {
+    step: u64 = 0,
+    kind: BookmarkKind = .Start,
+    x: i64 = 0,
+    y: i64 = 0,
+    level: u64 = 1,
+    label: str = "",
+}
+
+/// Interactive Replay Theater controller owning an isolated playback world and scanned bookmarks.
+pub struct ReplayDeck {
+    replay: Replay,
+    world: World,
+    pb: Playback = Playback {},
+    marks: Vec<Bookmark> = [],
+    speed_idx: i32 = 2,
+    subtick: u64 = 0,
+    paused: bool = false,
+    done: bool = false,
+    invalid: bool = false,
+    final_level: u64 = 1,
+    final_score: u64 = 0,
+    from_over: bool = false,
+    standalone: bool = false,
+    saved_msg: str = "",
+    saved_until: u64 = 0,
+}
+
+priv fn note_bookmarks(mut marks: Vec<Bookmark>, w: World, st: u64,
+    prev_boss: bool, prev_breaks: u64, prev_hits: u64, prev_kills: u64) {
+    let lv = level_number(w.sector)
+    if !prev_boss && w.boss_called {
+        marks.push(Bookmark {
+            step: st, kind: .Boss,
+            x: w.width * CELL / 2, y: 3 * CELL,
+            level: lv, label: level_boss_name(w.sector),
+        })
+    }
+    if w.overdrive_breaks > prev_breaks {
+        marks.push(Bookmark {
+            step: st, kind: .Break,
+            x: w.ship_x + 2 * CELL, y: w.ship_y + CELL,
+            level: lv, label: "BREAK",
+        })
+    }
+    if w.hits > prev_hits {
+        let hlbl = w.last_hazard.label(w.sector)
+        let lbl = if hlbl.is_empty() { "HIT" } else { "HIT: $hlbl" }
+        marks.push(Bookmark {
+            step: st, kind: .Hit,
+            x: w.last_hit_x, y: w.last_hit_y,
+            level: lv, label: lbl,
+        })
+    }
+    if w.bosses_beaten > prev_kills {
+        marks.push(Bookmark {
+            step: st, kind: .Kill,
+            x: w.width * CELL / 2, y: 4 * CELL,
+            level: lv, label: "BOSS DOWN",
+        })
+    }
+}
+
+/// Scans `replay` for Start/Boss/Break/Hit/Kill/End bookmarks and opens an interactive playback deck.
+/// When `start_near_hit` is true and a Hit bookmark exists, seeks to 3 seconds before the final impact.
+pub fn ReplayDeck.open(replay: Replay, from_over: bool, standalone: bool, start_near_hit: bool) -> ReplayDeck {
+    let scan_w = replay.start()
+    let scan_pb = Playback {}
+    let marks: Vec<Bookmark> = [Bookmark {
+        step: 0, kind: .Start,
+        x: scan_w.ship_x + 2 * CELL, y: scan_w.ship_y + CELL,
+        level: level_number(scan_w.sector), label: "START",
+    }]
+    loop {
+        let prev_boss = scan_w.boss_called
+        let prev_breaks = scan_w.overdrive_breaks
+        let prev_hits = scan_w.hits
+        let prev_kills = scan_w.bosses_beaten
+        let stepped = scan_pb.advance(replay, mut scan_w)
+        scan_w.sounds.clear()
+        if !stepped {
+            if !scan_pb.invalid {
+                let _ = scan_pb.drain_eof(replay, mut scan_w)
+                scan_w.sounds.clear()
+            }
+            if !scan_pb.invalid {
+                note_bookmarks(mut marks, scan_w, scan_pb.step, prev_boss, prev_breaks, prev_hits, prev_kills)
+            }
+            break
+        }
+        note_bookmarks(mut marks, scan_w, scan_pb.step, prev_boss, prev_breaks, prev_hits, prev_kills)
+    }
+    let invalid = scan_pb.invalid || scan_pb.step != replay.steps
+    let final_level = level_number(scan_w.sector)
+    let final_score = scan_w.score
+    marks.push(Bookmark {
+        step: scan_pb.step, kind: .End,
+        x: scan_w.ship_x + 2 * CELL, y: scan_w.ship_y + CELL,
+        level: final_level, label: "END",
+    })
+    let w0 = replay.start()
+    let deck = ReplayDeck {
+        replay: replay.clone(),
+        world: move w0,
+        marks: move marks,
+        invalid,
+        final_level,
+        final_score,
+        from_over,
+        standalone,
+    }
+    if !invalid {
+        if start_near_hit {
+            let hit_step: Option<u64> = .None
+            for m in deck.marks {
+                if m.kind == .Hit { hit_step = .Some(m.step) }
+            }
+            if hit_step is .Some(hs) {
+                let target = if hs > 180 { hs - 180 } else { 0 }
+                deck.seek_to(target)
+            } else if deck.replay.steps == 0 {
+                deck.seek_to(0)
+            }
+        } else if deck.replay.steps == 0 {
+            deck.seek_to(0)
+        }
+    }
+    deck
+}
+
+/// Opens an interactive playback deck, returning `.None` if `replay` fails deterministic validation.
+pub fn ReplayDeck.try_open(replay: Replay, from_over: bool, standalone: bool, start_near_hit: bool) -> Option<ReplayDeck> {
+    if !fits_sky(replay.width, replay.height) || replay.steps > MAX_STEPS || replay.seed > MAX_SEED { return .None }
+    let deck = ReplayDeck.open(replay, from_over, standalone, start_near_hit)
+    if deck.invalid { return .None }
+    .Some(move deck)
+}
+
+/// Seeks playback deterministically to `target`, rewinding from step 0 when seeking backward
+/// and silencing queued audio cues along the seek path.
+pub fn ReplayDeck.seek_to(mut d: ReplayDeck, target: u64) {
+    let goal = std.num.min(target, d.replay.steps)
+    if goal < d.pb.step {
+        d.world = d.replay.start()
+        d.pb = Playback {}
+    }
+    d.subtick = 0
+    d.done = false
+    while d.pb.step < goal {
+        if !d.pb.advance(d.replay, mut d.world) {
+            d.done = true
+            break
+        }
+        d.world.sounds.clear()
+    }
+    if d.pb.step >= d.replay.steps {
+        let _ = d.pb.drain_eof(d.replay, mut d.world)
+        d.world.sounds.clear()
+        d.done = true
+    }
+    d.world.sounds.clear()
+}
+
+/// Advances playback by one 60 Hz display frame according to `speed_idx` (`0.25x..4x`).
+/// Returns `true` when the simulation advanced at least one step.
+pub fn ReplayDeck.step_frame(mut d: ReplayDeck) -> bool {
+    if d.paused || d.done {
+        d.world.sounds.clear()
+        return false
+    }
+    let idx = std.num.clamp(d.speed_idx, 0, 4)
+    if idx == 0 {
+        d.subtick = (d.subtick + 1) % 4
+        if d.subtick != 0 {
+            d.world.sounds.clear()
+            return false
+        }
+    } else if idx == 1 {
+        d.subtick = (d.subtick + 1) % 2
+        if d.subtick != 0 {
+            d.world.sounds.clear()
+            return false
+        }
+    } else {
+        d.subtick = 0
+    }
+    let steps: u64 = if idx == 3 { 2 } else if idx == 4 { 4 } else { 1 }
+    let stepped = false
+    for _ in 0..steps {
+        if d.pb.advance(d.replay, mut d.world) {
+            stepped = true
+            if d.pb.step >= d.replay.steps {
+                let _ = d.pb.drain_eof(d.replay, mut d.world)
+                d.done = true
+                break
+            }
+        } else {
+            let _ = d.pb.drain_eof(d.replay, mut d.world)
+            d.done = true
+            break
+        }
+        if idx >= 3 { d.world.sounds.clear() }
+    }
+    if idx >= 3 || d.done { d.world.sounds.clear() }
+    stepped
+}
+
+/// Toggles playback pause, or rewinds to step 0 and resumes when already at the end.
+pub fn ReplayDeck.toggle_pause(mut d: ReplayDeck) {
+    if d.done {
+        d.seek_to(0)
+        d.paused = false
+        return
+    }
+    d.paused = !d.paused
+}
+
+/// Single-step or short-jump relative to the current step, auto-pausing for frame inspection.
+pub fn ReplayDeck.step_by(mut d: ReplayDeck, delta: i64) {
+    d.paused = true
+    let goal = std.num.clamp(d.pb.step.to_i64() + delta, 0, d.replay.steps.to_i64()).to_u64()
+    d.seek_to(goal)
+}
+
+/// Jumps to the next (`dir > 0`) or previous (`dir < 0`) scanned bookmark.
+pub fn ReplayDeck.jump_mark(mut d: ReplayDeck, dir: i32) {
+    if d.marks.is_empty() { return }
+    if dir > 0 {
+        for m in d.marks {
+            if m.step > d.pb.step {
+                d.seek_to(m.step)
+                return
+            }
+        }
+        d.seek_to(d.marks[d.marks.len() - 1].step)
+        return
+    }
+    let target: u64 = 0
+    for m in d.marks {
+        if m.step < d.pb.step { target = m.step }
+    }
+    d.seek_to(target)
+}
+
+/// Adjusts playback speed index (`0=0.25x, 1=0.5x, 2=1x, 3=2x, 4=4x`) by `delta`.
+pub fn ReplayDeck.cycle_speed(mut d: ReplayDeck, delta: i32) {
+    d.speed_idx = std.num.clamp(d.speed_idx + delta, 0, 4)
+    d.subtick = 0
+}
+
+/// Impact coordinates `(x, y)` for the nearest Hit bookmark when within `+/-15` ticks (or `+/-30` when paused).
+pub fn ReplayDeck.active_hit_marker(d: ReplayDeck) -> Option<(i64, i64)> {
+    let window: u64 = if d.paused { 30 } else { 15 }
+    let best_dist: u64 = std.u64.MAX
+    let found: Option<(i64, i64)> = .None
+    for m in d.marks {
+        if m.kind != .Hit { continue }
+        let dist = if d.pb.step >= m.step { d.pb.step - m.step } else { m.step - d.pb.step }
+        if dist <= window && dist < best_dist {
+            best_dist = dist
+            found = .Some((m.x, m.y))
+        }
+    }
+    found
+}
+
+/// Zero-based index of the most recent bookmark at or before the current step.
+pub fn ReplayDeck.current_mark_index(d: ReplayDeck) -> i32 {
+    let idx: i32 = 0
+    for i in 0..d.marks.len() {
+        if d.marks[i].step <= d.pb.step { idx = i.to_i32() }
+    }
+    idx
+}
+
+/// Short 7-bit ASCII label for the active playback speed.
+pub fn ReplayDeck.speed_label(d: ReplayDeck) -> str {
+    match std.num.clamp(d.speed_idx, 0, 4) {
+        0 => "0.25X"
+        1 => "0.5X"
+        2 => "1X"
+        3 => "2X"
+        _ => "4X"
+    }
+}
+
+/// Packs Replay Theater HUD metadata into one integer for the OpenGL host:
+/// bits 0..3 speed (`0..4`), bit 4 paused, bit 5 done, bits 8..15 `current_mark_idx + 1`,
+/// bits 16..23 `min(marks.len(), 255)`, bits 24..27 active mark `kind.id()`.
+pub fn ReplayDeck.replay_meta_packed(d: ReplayDeck) -> i32 {
+    let spd = std.num.clamp(d.speed_idx, 0, 4)
+    let p_bit: i32 = if d.paused { 1 << 4 } else { 0 }
+    let d_bit: i32 = if d.done { 1 << 5 } else { 0 }
+    let total = std.num.min(d.marks.len(), 255).to_i32()
+    let cur_idx = d.current_mark_index()
+    let cur_one = if total == 0 { 0 } else { std.num.clamp(cur_idx + 1, 1, 255) }
+    let kind_id: i32 = if !d.marks.is_empty() {
+        d.marks[std.num.clamp(cur_idx, 0, d.marks.len().to_i32() - 1).to_u64()].kind.id()
+    } else { 0 }
+    spd | p_bit | d_bit | (cur_one << 8) | (total << 16) | (kind_id << 24)
 }
 
 /// How far ahead the pilot looks for shots and for foes, in steps.

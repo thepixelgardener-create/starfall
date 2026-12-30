@@ -333,24 +333,44 @@ static int faction_color(int f) {
     return cols[SDL_clamp(f, 0, 3)];
 }
 
-typedef struct {
-    float x, y, w, h;
-} HudRect;
-
 static bool hit_rect(HudRect r, float px, float py) {
     return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
 }
 
-static HudRect title_catalog_rect(float w, float h) {
+void sf_test_actions(int ready, int flags, int demo) {
+    screen.ready = ready;
+    screen.over_flags = flags;
+    screen.demo = demo;
+}
+
+static HudRect title_rect(float w, float h, int slot) {
     float base = fminf(w / 1280.f, h / 720.f);
     float x = w * .092f, y = h * .345f - 110.f * base;
-    return (HudRect){x + 312.f * base, y + 286.f * base, 168.f * base, 52.f * base};
+    return (HudRect){x + (slot == 1 ? 312.f : 492.f) * base, y + 286.f * base,
+                     (slot == 1 ? 168.f : 216.f) * base, 52.f * base};
 }
 
 int sf_title_slot(int w, int h, float px, float py) {
-    if (w <= 0 || h <= 0)
+    if (w <= 0 || h <= 0 || screen.demo)
         return 0;
-    return hit_rect(title_catalog_rect((float)w, (float)h), px, py) ? 1 : 0;
+    if (hit_rect(title_rect(w, h, 1), px, py)) return 1;
+    return (screen.over_flags & 1) && hit_rect(title_rect(w, h, 2), px, py) ? 2 : 0;
+}
+
+static void title_link(int slot, float base, const char *key, const char *label, const char *detail, int color) {
+    HudRect r = title_rect(W, H, slot);
+    bool hi = screen.title_hover == slot;
+    int edge = hi ? WHITE : color;
+    rect(r.x, r.y, r.w, r.h, hi ? 0x132E5E : 0x081530, 236);
+    rect(r.x, r.y, r.w, 2.f, edge, 255);
+    rect(r.x, r.y + r.h - 2.f, r.w, 2.f, edge, 220);
+    rect(r.x, r.y, 3.5f * base, r.h, color, 255);
+    rect(r.x + r.w - 1.5f, r.y, 1.5f, r.h, edge, 200);
+    rect(r.x + 11.f * base, r.y + 9.f * base, 21.f * base, 20.f * base, edge, 248);
+    center(r.x + 21.5f * base, r.y + 13.f * base, fmaxf(1, 1.65f * base), key, DARK);
+    text(r.x + 39.f * base, r.y + 12.f * base, fmaxf(1, 1.90f * base), label, hi ? color : WHITE);
+    if (base >= .76f)
+        text(r.x + 11.f * base, r.y + 35.f * base, fmaxf(1, base), detail, edge);
 }
 
 static void title(const FrameData *s, const char *news) {
@@ -360,20 +380,9 @@ static void title(const FrameData *s, const char *news) {
     wordmark(x, y, base * 4.85f);
     text(x + 2 * base, y + 252 * base, 1.50f * base, "SKIM SHOTS WITH YOUR WINGS  //  IGNITE OVERDRIVE", CYAN);
     launch(x - 10 * base, y + 286 * base, u, "LAUNCH", s->clock);
-    // Clickable link button right beside SPACE LAUNCH to open the interactive Asset Catalog!
-    HudRect cat = title_catalog_rect(W, H);
-    bool cat_hi = screen.title_hover == 1;
-    int cfill = cat_hi ? 0x132E5E : 0x081530;
-    int cedge = cat_hi ? WHITE : CYAN;
-    rect(cat.x, cat.y, cat.w, cat.h, cfill, 236);
-    rect(cat.x, cat.y, cat.w, 2.f, cedge, 255);
-    rect(cat.x, cat.y + cat.h - 2.f, cat.w, 2.f, cedge, 220);
-    rect(cat.x, cat.y, 3.5f * base, cat.h, cat_hi ? AMBER : CYAN, 255);
-    rect(cat.x + cat.w - 1.5f, cat.y, 1.5f, cat.h, cedge, 200);
-    rect(cat.x + 11.f * base, cat.y + 9.f * base, 21.f * base, 20.f * base, cat_hi ? AMBER : CYAN, 248);
-    center(cat.x + 21.5f * base, cat.y + 13.f * base, 1.65f * base, "K", DARK);
-    text(cat.x + 39.f * base, cat.y + 12.f * base, 1.90f * base, "CATALOG", cat_hi ? AMBER : WHITE);
-    text(cat.x + 11.f * base, cat.y + 35.f * base, 1.00f * base, "SHIP  FOES  SFX  OST", cat_hi ? WHITE : CYAN);
+    title_link(1, base, "K", "CATALOG", "SHIP  FOES  SFX  OST", CYAN);
+    if (s->over_flags & 1)
+        title_link(2, base, "L", base < .45f ? "REPLAY" : "WATCH REPLAY", "LAST FLIGHT  //  THEATER", AMBER);
     if (s->best > 0 || s->medals > 0) {
         char best[96];
         int n = snprintf(best, sizeof best, "BEST  %07d", s->best);
@@ -432,12 +441,59 @@ static void title(const FrameData *s, const char *news) {
 static void gauge(float x, float y, float u, const char *name, int value, int max, int color) {
     text(x, y, u, name, DIM);
     y += 10 * u;
+    if (max <= 0) {
+        text(x, y - 2.f * u, .76f * u, "LOCKED", 0x526486);
+        rect(x, y + 4.5f * u, 28 * u, 1.8f * u, 0x1A253D, 220);
+        return;
+    }
     for (int i = 0; i < max; i++) {
         float len = 30 * u / max;
         strip(x + 2 * u, y, x, y + 5 * u, len - 1.6f * u, len - 1.6f * u, i < value ? color : 0x263552,
               i < value ? color : 0x263552, 255);
         x += len;
     }
+}
+
+static void gun_gauge(float x, float y, float u, int live_gun, int base_gun, int max_gun, int base_col, int boost_col, bool boosted) {
+    text(x, y, u, boosted ? "GUN+" : "GUN", boosted ? boost_col : DIM);
+    y += 10 * u;
+    int cap = SDL_clamp(max_gun, 1, 5);
+    for (int i = 0; i < cap; i++) {
+        float len = 30 * u / cap;
+        int col = i < base_gun ? base_col : (i < live_gun ? boost_col : 0x263552);
+        strip(x + 2 * u, y, x, y + 5 * u, len - 1.6f * u, len - 1.6f * u, col, col, 255);
+        x += len;
+    }
+}
+
+// Active temporary Gun Power-Up countdown bar on the left wing (clear of the playfield).
+static void gun_boost_meter(const FrameData *s, float u) {
+    if (s->phase != 1 || s->gun_boost <= 0)
+        return;
+    float fill = SDL_clamp((float)s->gun_boost / 600.f, 0.f, 1.f);
+    float pulse = s->reduced_motion ? .5f : (.5f + .5f * sinf(s->clock * 12.f));
+    int accent = blend(0x8EFF99, AMBER, .35f * pulse);
+    int tenths = (s->gun_boost + 5) / 6;
+    char rem[16];
+    snprintf(rem, sizeof rem, "%d.%dS", tenths / 10, tenths % 10);
+    float w = 104 * u, x = screen.left - 14 * u - w;
+    float y = screen.top + screen.tall * .6f + (s->chain >= 2 ? 50 * u : 0.f);
+    if (x < 4 * u) {
+        // Stack below Overdrive. Leave the right side free for the full pickup description.
+        float bw = 46 * u, bx = 4 * u, by = header_height() + 17 * u;
+        rect(bx, by, bw, 11 * u, 0x061420, 225);
+        rect(bx + 2 * u, by + 7.5f * u, bw - 4 * u, 1.8f * u, 0x1D2942, 240);
+        rect(bx + 2 * u, by + 7.5f * u, (bw - 4 * u) * fill, 1.8f * u, accent, 255);
+        center(bx + bw * .5f, by + 1.2f * u, .72f * u, "GUN BOOST", accent);
+        return;
+    }
+    float h = 26 * u;
+    rect(x, y, w, h, 0x061622, 225);
+    rect(x + w - 1.5f * u, y, 1.5f * u, h, accent, 255);
+    text(x + 6 * u, y + 5 * u, .86f * u, "GUN BOOST", accent);
+    right(x + w - 6 * u, y + 5 * u, .86f * u, rem, WHITE);
+    rect(x + 6 * u, y + 17 * u, w - 12 * u, 3.8f * u, 0x1D2942, 245);
+    rect(x + 6 * u, y + 17 * u, (w - 12 * u) * fill, 3.8f * u, accent, 255);
 }
 
 // Slipstream Overdrive core meter + Graze readout on the left side wing (above the Chain meter).
@@ -519,6 +575,8 @@ static void chain_meter(const FrameData *s, float u, float hx, float hy) {
     rect(x, y, w, 45 * u, 0x060B20, 205);
     rect(x + w - 1.4f * u, y, 1.4f * u, 45 * u, color, 255);
     text(x + 6 * u, y + 5 * u, u, "CHAIN", DIM);
+    if (s->chain >= 6)
+        right(x + w - 6 * u, y + 5 * u, .82f * u, "GUN+1", 0x8EFF99);
     text(x + 6 * u, y + 26 * u - 3.5f * size, size, kills, blend(WHITE, color, pop));
     right(x + w - 7 * u, y + 24 * u, 1.7f * u, pays, color);
     rect(x + 6 * u, y + 39 * u, w - 13 * u, 2.2f * u, 0x263653, 255);
@@ -634,14 +692,15 @@ static bool boss_targets(const FrameData *s, float u) {
 }
 
 // What just happened. Alarms (`!`), good news (`*`) and the name of a new sector are written large
-// across the sky, and everything else small under the header.
-static void message(const FrameData *s, const char *sector, const char *wave, const char *notice, float u,
-                    bool parts_below_header) {
+// across the sky, and everything else small under the header. Return the bottom
+// of the under-header banner so the pickup badge can clear it.
+static float message(const FrameData *s, const char *sector, const char *wave, const char *notice, float u,
+                     bool parts_below_header) {
     bool alarm = notice[0] == '!', cheer = notice[0] == '*', arrival = !strcmp(notice, sector);
     // The banner of an approaching boss says its alarm already.
     bool banner = s->boss == 2;
     if (s->phase != 1 || !s->notice || !notice[0] || !strcmp(notice, wave) || (banner && alarm))
-        return;
+        return 0.f;
     char line[64];
     size_t n = strlen(notice);
     if (cheer && n > 4)
@@ -671,14 +730,14 @@ static void message(const FrameData *s, const char *sector, const char *wave, co
             text(x + 6 * u, top + 6 * u, .9f * u, tag, color);
             text(x + 6 * u, top + 19 * u, k, body, WHITE);
             fade = 1.f;
-            return;
+            return 0.f;
         }
         rect(W * .5f - w * .5f, y - 3 * size, w, 13 * size, DARK, 207);
         rect(W * .5f - w * .5f, y - 3 * size, size, 13 * size, color, 255);
         rect(W * .5f + w * .5f - size, y - 3 * size, size, 13 * size, color, 255);
         center(W * .5f, y, size, line, color);
         fade = 1.f;
-        return;
+        return y + 10 * size;
     }
     float room = fmaxf(screen.wide * .94f, W * .5f);
     float size = fminf(2.45f * u, room / (strlen(line) * 6.f + 9.f));
@@ -698,6 +757,7 @@ static void message(const FrameData *s, const char *sector, const char *wave, co
         center(W * .5f, y - 3 * size - 9 * k, k, number, DARK);
     }
     fade = 1.f;
+    return 0.f;
 }
 
 // The pilot flies on its own: say so, and how to take over.
@@ -735,15 +795,55 @@ static void victory_sky(const FrameData *s, float t) {
     }
 }
 
+static HudRect results_rect(float w, float h) {
+    float t = fminf(h / 660, w / 750);
+    return (HudRect){w * .5f - 348 * t, (h + header_for(w, h)) * .5f - 240 * t, 696 * t, 480 * t};
+}
+
+// Pack the visible buttons while keeping their original action indices.
+static void over_actions(HudRect report, int flags, HudRect buttons[4]) {
+    static const int required[] = {1, 2, 4, 1};
+    int count = 0;
+    for (int i = 0; i < 4; i++)
+        if (flags & required[i]) count++;
+    float t = report.w / 696.f, width = 156 * t, gap = 8 * t;
+    float x = report.x + .5f * (report.w - count * width - (count - 1) * gap);
+    for (int i = 0; i < 4; i++) {
+        buttons[i] = (HudRect){0};
+        if (!(flags & required[i])) continue;
+        buttons[i] = (HudRect){x, report.y + 312 * t, width, 38 * t};
+        x += width + gap;
+    }
+}
+
+int sf_over_slot(int w, int h, float px, float py) {
+    if (w <= 0 || h <= 0 || !screen.ready) return -1;
+    HudRect buttons[4];
+    over_actions(results_rect(w, h), screen.over_flags, buttons);
+    for (int i = 0; i < 4; i++)
+        if (buttons[i].w > 0 && hit_rect(buttons[i], px, py))
+            return i;
+    return -1;
+}
+
+static void action_button(HudRect r, float u, const char *label, int accent, bool primary) {
+    float k = fminf(u, (r.w - 6.f) / span(label, 1));
+    rect(r.x, r.y, r.w, r.h, primary ? accent : 0x112748, 252);
+    rect(r.x, r.y + r.h - 2, r.w, 2, accent, 245);
+    center(r.x + .5f * r.w, r.y + .5f * (r.h - 7 * k), k, label, primary ? DARK : accent);
+}
+
 // The run report stays on screen until the player chooses a retry or the next loop.
 // The goal and medal text come from the same rules as the terminal display.
 static void results(const FrameData *s, const char *sector, const char *next, const char *goal, const char *news) {
     bool won = s->phase == 5;
     bool keep_flying = won && s->lives > 0;
-    const int accent = won ? AMBER : PINK;
-    float t = fminf(H / 660, W / 750);
-    float mid = W * .5f, x = mid - 348 * t, y = (H + header_height()) * .5f - 240 * t;
-    float w = 696 * t, h = 480 * t;
+    bool cleared = s->over_flags & 16;
+    const int accent = won || cleared ? AMBER : PINK;
+    HudRect report = results_rect(W, H);
+    float t = report.w / 696.f;
+    float mid = W * .5f, x = report.x, y = report.y;
+    float w = report.w, h = report.h;
     float pulse = s->reduced_motion ? .5f : .5f + .5f * sinf(s->clock * 4.f);
     char buf[128];
     fade = SDL_clamp(s->panel, 0.f, 1.f);
@@ -770,7 +870,7 @@ static void results(const FrameData *s, const char *sector, const char *next, co
     }
     snprintf(buf, sizeof buf, "LEVEL %02d/100  //  %s  [%s]", s->sector, sector, faction_short(s->faction));
     center(mid, y + 24 * t, 1.94f * t, buf, won ? AMBER : faction_color(s->faction));
-    const char *heading = won ? "THE ARCHITECT FALLS" : "GAME OVER";
+    const char *heading = cleared ? "PRACTICE CLEAR!" : won ? "THE ARCHITECT FALLS" : "GAME OVER";
     float title_size = (won ? 4.9f : 5.9f) * t;
     center(mid + 2 * t, y + 54 * t, title_size, heading, blend(DARK, accent, .55f));
     center(mid, y + 51 * t, title_size, heading, WHITE);
@@ -796,24 +896,36 @@ static void results(const FrameData *s, const char *sector, const char *next, co
     if (!news[0]) news = won ? "VICTORY" : "FLIGHT REPORT";
     center(mid, y + 255 * t, fminf(t * 1.9f, (w - 48 * t) / span(news, 1.f)), news, AMBER);
     center(mid, y + 283 * t, fminf(t * 2.15f, (w - 48 * t) / span(goal, 1.f)), goal, WHITE);
+    if (!keep_flying && s->ready) {
+        const char *actions[] = {"[L] WATCH REPLAY", "[B] PRACTICE BOSS", "[E] RETRY SEED",
+                                 s->over_flags & 8 ? "SAVED .SFR" : "[X] SAVE .SFR"};
+        HudRect buttons[4];
+        over_actions(report, s->over_flags, buttons);
+        for (int i = 0; i < 4; i++) {
+            if (buttons[i].w <= 0) continue;
+            action_button(buttons[i], fmaxf(1, 1.4f * t), actions[i], i == 3 ? AMBER : CYAN, false);
+        }
+    }
     if (keep_flying)
         snprintf(buf, sizeof buf, "KEEP YOUR SHIP, UPGRADES AND SCORE  //  %s", diff_label(s->difficulty));
+    else if (s->run_mode)
+        snprintf(buf, sizeof buf, "%s  //  UNRANKED", s->run_mode == 2 ? "BOSS PRACTICE" : "SEEDED RETRY");
     else
         snprintf(buf, sizeof buf, "RETRY ACT [C]  %s     DIFFICULTY [TAB]  %s",
                  faction_short(s->start_faction), diff_label(s->difficulty));
-    center(mid, y + 329 * t, t * 1.94f, buf, diff_color(s->difficulty));
-    const char *action = keep_flying ? next : "RETRY";
-    float size = t * 2.65f;
+    center(mid, y + (keep_flying ? 329 : 363) * t, t * 1.88f, buf, diff_color(s->difficulty));
+    const char *action = keep_flying ? next : s->run_mode == 2 ? "REMATCH" : "RETRY";
+    float size = t * (keep_flying ? 2.65f : 2.2f);
     if (s->ready)
-        launch(mid - (42 + 3 * strlen(action)) * size, y + 364 * t, size, action, s->reduced_motion ? 0.f : s->clock);
-    center(mid, y + 445 * t, t * 1.9f, "M  AUDIO MODE      T  TITLE      Q  QUIT", DIM);
+        launch(mid - (42 + 3 * strlen(action)) * size, y + (keep_flying ? 364 : 390) * t, size, action, s->reduced_motion ? 0.f : s->clock);
+    center(mid, y + 451 * t, t * 1.9f, "M  AUDIO MODE      T  TITLE      Q  QUIT", DIM);
     fade = 1.f;
 }
 
 typedef struct {
     bool portrait;
     float t;
-    HudRect bay, panel, cards[6], launch;
+    HudRect bay, panel, cards[6], part_box[6], cancel, launch;
 } HangarLayout;
 
 // Crisp BackOut easing curve (adapted from fletch/pkg/fletch/tween.blood, MIT/Apache-2.0).
@@ -825,9 +937,25 @@ static float ease_back_out(float x) {
     return 1.f + c3 * u * u * u + c1 * u * u;
 }
 
+static void rect_around(HudRect outer, HudRect hole, int c, int alpha) {
+    if (hole.w <= 0.f || hole.h <= 0.f) {
+        rect(outer.x, outer.y, outer.w, outer.h, c, alpha);
+        return;
+    }
+    float ox0 = outer.x, oy0 = outer.y, ox1 = outer.x + outer.w, oy1 = outer.y + outer.h;
+    float hx0 = SDL_clamp(hole.x, ox0, ox1), hy0 = SDL_clamp(hole.y, oy0, oy1);
+    float hx1 = SDL_clamp(hole.x + hole.w, ox0, ox1), hy1 = SDL_clamp(hole.y + hole.h, oy0, oy1);
+    if (hy0 > oy0) rect(ox0, oy0, ox1 - ox0, hy0 - oy0, c, alpha);
+    if (oy1 > hy1) rect(ox0, hy1, ox1 - ox0, oy1 - hy1, c, alpha);
+    if (hx0 > ox0 && hy1 > hy0) rect(ox0, hy0, hx0 - ox0, hy1 - hy0, c, alpha);
+    if (ox1 > hx1 && hy1 > hy0) rect(hx1, hy0, ox1 - hx1, hy1 - hy0, c, alpha);
+}
+
+int sf_hangar_is_portrait(int w, int h) { return w < h * 1.15f; }
+
 static void hangar_layout(float w, float h, HangarLayout *L) {
-    L->portrait = w < h * 1.15f;
-    float top = header_height();
+    L->portrait = sf_hangar_is_portrait(w, h);
+    float top = header_for(w, h);
     float avail_h = fmaxf(120.f, h - top);
     if (L->portrait) {
         float t = fminf(avail_h / 780.f, w / 560.f);
@@ -849,9 +977,20 @@ static void hangar_layout(float w, float h, HangarLayout *L) {
         float card_h = (grid_h - gy * 2.f) / 3.f;
         for (int i = 0; i < 6; i++) {
             int col = i & 1, row = i >> 1;
-            L->cards[i] = (HudRect){inner_x + col * (card_w + gx), grid_y + row * (card_h + gy), card_w, card_h};
+            HudRect c = {inner_x + col * (card_w + gx), grid_y + row * (card_h + gy), card_w, card_h};
+            L->cards[i] = c;
+            float pbh = c.h - 39.f * t;
+            float pbw = fminf(c.w * 0.32f, pbh * 1.12f);
+            if (pbw >= 22.f * t && pbh >= 22.f * t)
+                L->part_box[i] = (HudRect){c.x + c.w - pbw - 8.f * t, c.y + 31.f * t, pbw, pbh};
+            else
+                L->part_box[i] = (HudRect){0.f, 0.f, 0.f, 0.f};
         }
-        L->launch = (HudRect){inner_x, L->panel.y + L->panel.h - launch_h - 24.f * t, inner_w, launch_h};
+        float act_y = L->panel.y + L->panel.h - launch_h - 24.f * t;
+        float gap = 10.f * t;
+        float cancel_w = (inner_w - gap) * 0.34f;
+        L->cancel = (HudRect){inner_x, act_y, cancel_w, launch_h};
+        L->launch = (HudRect){inner_x + cancel_w + gap, act_y, inner_w - cancel_w - gap, launch_h};
     } else {
         float t = fminf(avail_h / 660.f, w / 1180.f);
         L->t = t;
@@ -869,14 +1008,49 @@ static void hangar_layout(float w, float h, HangarLayout *L) {
         float head_h = 74.f * t;
         float launch_h = 54.f * t;
         float grid_y = L->panel.y + head_h;
-        float grid_h = fmaxf(120.f * t, L->panel.h - head_h - launch_h - 30.f * t);
+        float grid_h = fmaxf(120.f * t, L->panel.h - head_h - launch_h - 36.f * t);
         float card_h = (grid_h - gy * 2.f) / 3.f;
         for (int i = 0; i < 6; i++) {
             int col = i & 1, row = i >> 1;
-            L->cards[i] = (HudRect){inner_x + col * (card_w + gx), grid_y + row * (card_h + gy), card_w, card_h};
+            HudRect c = {inner_x + col * (card_w + gx), grid_y + row * (card_h + gy), card_w, card_h};
+            L->cards[i] = c;
+            float pbh = c.h - 42.f * t;
+            float pbw = fminf(c.w * 0.34f, pbh * 1.12f);
+            if (pbw >= 26.f * t && pbh >= 26.f * t)
+                L->part_box[i] = (HudRect){c.x + c.w - pbw - 8.f * t, c.y + 33.f * t, pbw, pbh};
+            else
+                L->part_box[i] = (HudRect){0.f, 0.f, 0.f, 0.f};
         }
-        L->launch = (HudRect){inner_x, L->panel.y + L->panel.h - launch_h - 16.f * t, inner_w, launch_h};
+        float act_y = L->panel.y + L->panel.h - launch_h - 22.f * t;
+        float gap = 12.f * t;
+        float cancel_w = (inner_w - gap) * 0.33f;
+        L->cancel = (HudRect){inner_x, act_y, cancel_w, launch_h};
+        L->launch = (HudRect){inner_x + cancel_w + gap, act_y, inner_w - cancel_w - gap, launch_h};
     }
+    // Narrow cards need the full last row for the cancel action below the part.
+    for (int i = 0; i < 6; i++)
+        if (L->cards[i].w < 190.f)
+            L->part_box[i].h = fmaxf(0, L->part_box[i].h - 10);
+}
+
+void sf_hangar_part_boxes(int w, int h, HudRect boxes[6]) {
+    if (w <= 0 || h <= 0) {
+        memset(boxes, 0, sizeof(HudRect) * 6);
+        return;
+    }
+    HangarLayout L;
+    hangar_layout((float)w, (float)h, &L);
+    for (int i = 0; i < 6; i++)
+        boxes[i] = L.part_box[i];
+}
+
+int sf_test_part_box(int w, int h, int slot, Input *out) {
+    if (!out || slot < 0 || slot >= 6) return 0;
+    HudRect boxes[6];
+    sf_hangar_part_boxes(w, h, boxes);
+    HudRect b = boxes[slot];
+    *out = (Input){.x = (int)lroundf(b.x + .5f * b.w), .y = (int)lroundf(b.y + .5f * b.h)};
+    return b.w > 0 && b.h > 0;
 }
 
 int sf_hangar_slot(int w, int h, float px, float py) {
@@ -890,6 +1064,8 @@ int sf_hangar_slot(int w, int h, float px, float py) {
     }
     if (hit_rect(L.launch, px, py))
         return 6;
+    if (hit_rect(L.cancel, px, py))
+        return 7;
     return -1;
 }
 
@@ -915,6 +1091,30 @@ static int change_color(int stat) {
     }
 }
 
+// At fractional scales below one pixel the glyph grid loses entire strokes.
+// Wrap long hardware and stat lines within the available rows.
+static void card_caption(float x, float y, float width, float height, float scale, const char *label, int color) {
+    float fit;
+    for (;;) {
+        if (!label || !label[0] || width <= 0.f) return;
+        fit = width / span(label, 1.f);
+        if (fit >= 1.f || height < 16.f) break;
+        char line[64];
+        int cut = SDL_min((int)((width + 1.f) / 6.f), (int)sizeof line - 1);
+        cut = SDL_min(cut, (int)strlen(label));
+        while (cut > 0 && label[cut] != ' ' && label[cut - 1] != '-') cut--;
+        if (cut <= 0) break;
+        memcpy(line, label, (size_t)cut);
+        line[cut] = 0;
+        text(x, y, 1.f, line, color);
+        y += 9;
+        height -= 9;
+        label += cut;
+        while (*label == ' ') label++;
+    }
+    text(x, y, fminf(fmaxf(1, scale), fit), label, color);
+}
+
 static void draw_ship_upgrade_bay(const FrameData *s, const char *sector, const char *change, const Marker *marks,
                                   size_t total) {
     char buf[128];
@@ -932,8 +1132,11 @@ static void draw_ship_upgrade_bay(const FrameData *s, const char *sector, const 
     };
     int total_ranks = ranks[0] + ranks[1] + ranks[2] + ranks[3] + ranks[4] + ranks[5];
     int pick = (s->upgrades2 >> 12) & 15;
-    if (pick > 6) pick = 6;
+    if (pick > 7) pick = 6;
+    int bought_slot = (s->hangar_used > 0 && s->hangar_used <= 6) ? (s->hangar_used - 1) : -1;
+    bool can_cancel = bought_slot >= 0;
     static const char *names[6] = {"WEAPONS", "SHIELD", "HULL", "NOVA STOCK", "NOVA BLAST", "THRUSTERS"};
+    static const char *mounts[6] = {"WING PYLONS", "SIDE RAILS", "NOSE / TAIL", "WING BAYS", "DORSAL", "NOZZLES"};
     static const char *keys[6] = {"1", "2", "3", "4", "5", "6"};
     static const int cols[6] = {0x8EFF99, CYAN, PINK, AMBER, 0xFF8840, 0x70C8FF};
     static const int costs[4] = {75, 160, 280, 440};
@@ -941,7 +1144,9 @@ static void draw_ship_upgrade_bay(const FrameData *s, const char *sector, const 
     // 1. Orbital Dry-Dock 3D Showcase Viewport (left in landscape, top in portrait).
     HudRect b = L.bay;
     float corner = 18.f * t, ct = fmaxf(2.f, 2.2f * t);
-    int focus_col = (pick < 6) ? cols[pick] : CYAN;
+    int focus_col = (pick < 6) ? cols[pick]
+                  : (pick == 7 && can_cancel) ? AMBER
+                  : (bought_slot >= 0 ? cols[bought_slot] : CYAN);
     // Crisp architectural outer hairline + glowing corner brackets framing the live 3D starfighter.
     rect(b.x, b.y, b.w, 1.f, 0x264476, 175);
     rect(b.x, b.y + b.h - 1.f, b.w, 1.f, 0x264476, 175);
@@ -962,20 +1167,22 @@ static void draw_ship_upgrade_bay(const FrameData *s, const char *sector, const 
                    : total_ranks <= 3 ? "STRIKER MK.II"
                    : total_ranks <= 7 ? "VANGUARD MK.III"
                    : total_ranks <= 11 ? "ACE MK.IV" : "APEX MK.V";
-    text(b.x + 12.f * t, b.y + 10.f * t, 1.65f * t, "VALKYRIE-IX  //  DRY DOCK", WHITE);
-    right(b.x + b.w - 12.f * t, b.y + 11.f * t, 1.32f * t, mk, focus_col);
+    text(b.x + 12.f * t, b.y + 10.f * t, fmaxf(1, 1.65f * t),
+         b.w < 275 ? "VALKYRIE-IX" : "VALKYRIE-IX  //  DRY DOCK", WHITE);
+    right(b.x + b.w - 12.f * t, b.y + 11.f * t, fmaxf(1, 1.32f * t), mk, focus_col);
 
     // Compact live Ship Telemetry Strip docked cleanly at the bottom of the 3D bay.
     float spec_h = L.portrait ? 34.f * t : 92.f * t;
     float sy = b.y + b.h - spec_h;
 
-    // Projected 3D Hardpoint Blueprint Callout Pin (Marker kind 7) anchored directly to the hovered upgrade part!
+    // Projected 3D Hardpoint Blueprint Callout Pin (Marker kind 7) anchored directly to the hovered/installed part!
     for (size_t j = 0; j < total; j++) {
         if (marks[j].kind != 7) continue;
         int slot = marks[j].value & 15;
         int stage = (marks[j].value >> 4) & 15;
+        bool installed_focus = (marks[j].value & 256) != 0;
         if (slot < 0 || slot >= 6) continue;
-        int ccol = cols[slot];
+        int ccol = installed_focus ? AMBER : cols[slot];
         float hx = SDL_clamp(screen.left + marks[j].x * screen.unit, b.x + 16.f * t, b.x + b.w - 16.f * t);
         float hy = SDL_clamp(screen.top + marks[j].y * screen.unit, b.y + 42.f * t, sy - 18.f * t);
         const char *part_name = "";
@@ -987,7 +1194,8 @@ static void draw_ship_upgrade_bay(const FrameData *s, const char *sector, const 
         case 4: part_name = stage == 0 ? "DORSAL SUPERNOVA CORE" : stage == 1 ? "PLASMA CONTAINMENT RING" : stage == 2 ? "TWIN FUSION RINGS" : stage == 3 ? "SOLAR NOVA CROWN" : "SUPERNOVA MAXED"; break;
         default: part_name = stage == 0 ? "AFTERBURNER SHROUDS" : stage == 1 ? "OUTBOARD MACH BOOSTERS" : stage == 2 ? "MACH SHOCK CONES" : stage == 3 ? "5-NOZZLE OVERDRIVE" : "APEX THRUSTERS MAXED"; break;
         }
-        const char *tag = stage == 0 ? "HOLO PREVIEW // LV1"
+        const char *tag = installed_focus ? "INSTALLED // [X] TO CANCEL"
+                        : stage == 0 ? "HOLO PREVIEW // LV1"
                         : stage == 1 ? "HOLO PREVIEW // LV2"
                         : stage == 2 ? "OVERCLOCK PREVIEW // LV3"
                         : stage == 3 ? "APEX PREVIEW // LV4"
@@ -997,9 +1205,9 @@ static void draw_ship_upgrade_bay(const FrameData *s, const char *sector, const 
         strip(hx, hy - r, hx - r, hy, 0, 2.f * r, WHITE, ccol, 240);
         strip(hx - r, hy, hx, hy + r, 2.f * r, 0, ccol, 0x0A1A36, 240);
         if (!L.portrait) {
-            float pu = 1.18f * t, tu = 0.96f * t;
+            float pu = fmaxf(1, 1.18f * t), tu = fmaxf(1, 0.96f * t);
             float bw = fmaxf(span(part_name, pu), span(tag, tu)) + 20.f * t;
-            float bh = 35.f * t;
+            float bh = fmaxf(23, 35.f * t);
             bool on_right = (hx >= b.x + b.w * .48f);
             float bx = on_right ? (b.x + b.w - bw - 12.f * t) : (b.x + 12.f * t);
             float bay_mid_y = (b.y + 40.f * t + sy) * .5f;
@@ -1020,18 +1228,34 @@ static void draw_ship_upgrade_bay(const FrameData *s, const char *sector, const 
             rect(bx, by, 3.5f * t, bh, ccol, 255);
             rect(bx, by, bw, 1.f, ccol, 185);
             rect(bx, by + bh - 1.f, bw, 1.f, ccol, 155);
-            text(bx + 9.f * t, by + 6.f * t, pu, part_name, WHITE);
-            text(bx + 9.f * t, by + 20.5f * t, tu, tag, stage < 4 ? ccol : DIM);
+            text(bx + 9.f * t, by + .16f * bh, pu, part_name, WHITE);
+            text(bx + 9.f * t, by + .56f * bh, tu, tag, (installed_focus || stage < 4) ? ccol : DIM);
+        } else {
+            float pu = fmaxf(1.0f, 1.04f * t), tu = fmaxf(1.0f, 1.00f * t);
+            float bw = fminf(b.w * 0.48f, fmaxf(span(part_name, pu), span(tag, tu)) + 16.f * t);
+            float bh = 30.f * t;
+            float bx = b.x + b.w - bw - 8.f * t;
+            float by = b.y + 39.f * t;
+            rect(bx, by, bw, bh, 0x051024, 232);
+            rect(bx, by, 3.f * t, bh, ccol, 255);
+            rect(bx, by, bw, 1.f, ccol, 170);
+            text(bx + 7.f * t, by + 4.f * t, fminf(pu, (bw - 12.f * t) / fmaxf(1.f, span(part_name, 1.f))), part_name, WHITE);
+            text(bx + 7.f * t, by + 17.f * t, fminf(tu, (bw - 12.f * t) / fmaxf(1.f, span(tag, 1.f))), tag,
+                 (installed_focus || stage < 4) ? ccol : DIM);
         }
     }
 
     rect(b.x, sy, b.w, spec_h, 0x050B20, 224);
     rect(b.x, sy, b.w, 1.5f, 0x2B4878, 225);
-    if (L.portrait) {
-        snprintf(buf, sizeof buf, "HP %d/%d  SHD %d/%d  GUN %d/%d  NOVA %d/%d (%dC)",
-                 s->lives, s->max_lives, s->shield, s->max_shield, s->gun, s->max_gun,
-                 s->bombs, s->max_bombs, s->bomb_radius);
-        center(b.x + b.w * .5f, sy + 11.f * t, fminf(1.32f * t, (b.w - 16.f * t) / fmaxf(1.f, span(buf, 1.f))), buf, WHITE);
+    int base_gun = SDL_clamp(ranks[0] + 1, 1, 5);
+    if (L.portrait || t < .75f) {
+        char shield[24] = "--", nova[32] = "--";
+        if (s->max_shield) snprintf(shield, sizeof shield, "%d/%d", s->shield, s->max_shield);
+        if (s->max_bombs) snprintf(nova, sizeof nova, "%d/%d", s->bombs, s->max_bombs);
+        snprintf(buf, sizeof buf, b.w < 235 ? "HP%d/%d SHD%s GUN%d/%d NOVA%s" : "HP %d/%d  SHD %s  GUN %d/%d  NOVA %s",
+                 s->lives, s->max_lives, shield, base_gun, s->max_gun, nova);
+        float su = fminf(fmaxf(1, 1.32f * t), (b.w - 16.f * t) / span(buf, 1.f));
+        center(b.x + b.w * .5f, sy + (spec_h - 7 * su) * .5f, su, buf, WHITE);
     } else {
         float col_w = (b.w - 28.f * t) / 3.f;
         float sx = b.x + 14.f * t;
@@ -1039,14 +1263,16 @@ static void draw_ship_upgrade_bay(const FrameData *s, const char *sector, const 
         const char *spec_lbl[6] = {"HULL", "SHIELD", "WEAPONS", "NOVA", "BLAST", "THRUST"};
         char spec_val[6][24];
         snprintf(spec_val[0], sizeof spec_val[0], "%d/%d", s->lives, s->max_lives);
-        snprintf(spec_val[1], sizeof spec_val[1], "%d/%d", s->shield, s->max_shield);
-        snprintf(spec_val[2], sizeof spec_val[2], "%d/%d", s->gun, s->max_gun);
-        snprintf(spec_val[3], sizeof spec_val[3], "%d/%d %dS", s->bombs, s->max_bombs, cd_s);
-        snprintf(spec_val[4], sizeof spec_val[4], ranks[4] >= 4 ? "FULL" : "%dC", s->bomb_radius);
+        if (s->max_shield > 0) snprintf(spec_val[1], sizeof spec_val[1], "%d/%d", s->shield, s->max_shield);
+        else snprintf(spec_val[1], sizeof spec_val[1], "NONE");
+        snprintf(spec_val[2], sizeof spec_val[2], "LV%d/5", base_gun);
+        if (s->max_bombs > 0) snprintf(spec_val[3], sizeof spec_val[3], "%d/%d %dS", s->bombs, s->max_bombs, cd_s);
+        else snprintf(spec_val[3], sizeof spec_val[3], "NONE");
+        snprintf(spec_val[4], sizeof spec_val[4], ranks[3] == 0 ? "LOCKED" : (ranks[4] >= 4 ? "FULL" : "%dC"), s->bomb_radius);
         snprintf(spec_val[5], sizeof spec_val[5], "+%d%%", ranks[5] * 12);
-        int cur_pips[6] = {s->lives, s->shield, s->gun, s->bombs, ranks[4], ranks[5]};
-        int cap_pips[6] = {s->max_lives, s->max_shield, s->max_gun, s->max_bombs, 4, 4};
-        int max_pips[6] = {5, 4, 4, 5, 4, 4};
+        int cur_pips[6] = {s->lives, s->shield, base_gun, s->bombs, ranks[4], ranks[5]};
+        int cap_pips[6] = {s->max_lives, s->max_shield, 5, s->max_bombs, 4, 4};
+        int max_pips[6] = {5, 4, 5, 4, 4, 4};
         int spec_col[6] = {PINK, CYAN, 0x8EFF99, AMBER, 0xFF8840, 0x70C8FF};
         static const int stat_map[6] = {3, 2, 1, 4, 5, 6};
         for (int k = 0; k < 6; k++) {
@@ -1068,23 +1294,49 @@ static void draw_ship_upgrade_bay(const FrameData *s, const char *sector, const 
         }
     }
     if (s->change_left > 0 && change[0]) {
-        float c_env = ease_back_out((110.f - (float)s->change_left) / 14.f);
+        float c_env = s->reduced_motion ? 1.f : ease_back_out((110.f - (float)s->change_left) / 14.f);
         float c_alpha = SDL_clamp((float)s->change_left / 22.f, 0.f, 1.f);
         float prev_fade = fade;
         fade = prev_fade * c_alpha;
         int ccol = change_color(s->change_stat);
-        float cw = fminf(b.w - 16.f * t, span(change, 1.32f * t) + 26.f * t);
-        float cx = b.x + (b.w - cw) * .5f;
-        float cy = sy - 30.f * t - (1.f - c_env) * 8.f * t;
-        rect(cx, cy, cw, 24.f * t, 0x061428, 236);
-        rect(cx, cy, 3.f * t, 24.f * t, ccol, 255);
-        center(b.x + b.w * .5f, cy + 7.f * t, fminf(1.32f * t, (cw - 14.f * t) / fmaxf(1.f, span(change, 1.f))), change, ccol);
+        if (L.portrait) {
+            float cu_p = fmaxf(1.0f, 1.04f * t);
+            float cw = fminf(b.w * 0.47f, span(change, cu_p) + 18.f * t);
+            float cx = b.x + 8.f * t;
+            float cy = b.y + 39.f * t;
+            rect(cx, cy, cw, 22.f * t, 0x061428, 236);
+            rect(cx, cy, 3.f * t, 22.f * t, ccol, 255);
+            text(cx + 8.f * t, cy + 7.f * t, fminf(cu_p, (cw - 14.f * t) / fmaxf(1.f, span(change, 1.f))), change, ccol);
+        } else {
+            float cu = fmaxf(1, 1.32f * t);
+            float cw = fminf(b.w - 16.f * t, span(change, cu) + 26.f * t);
+            float cx = b.x + (b.w - cw) * .5f;
+            float cy = sy - 30.f * t - (1.f - c_env) * 8.f * t;
+            rect(cx, cy, cw, 24.f * t, 0x061428, 236);
+            rect(cx, cy, 3.f * t, 24.f * t, ccol, 255);
+            center(b.x + b.w * .5f, cy + 5.f * t, fminf(cu, (cw - 14.f * t) / span(change, 1.f)), change, ccol);
+        }
         fade = prev_fade;
     }
 
-    // 2. Right/Lower Upgrade Console Panel.
+    // 2. Right/Lower Upgrade Console Panel — painted around the 6 card slots so live 3D part boxes stay transparent!
     HudRect p = L.panel;
-    rect(p.x, p.y, p.w, p.h, 0x050B20, 240);
+    float gx0 = L.cards[0].x, gx1 = L.cards[1].x + L.cards[1].w;
+    float gy0 = L.cards[0].y, gy1 = L.cards[5].y + L.cards[5].h;
+    float col_gx0 = L.cards[0].x + L.cards[0].w, col_gx1 = L.cards[1].x;
+    rect(p.x, p.y, p.w, gy0 - p.y, 0x050B20, 240);
+    rect(p.x, gy1, p.w, p.y + p.h - gy1, 0x050B20, 240);
+    rect(p.x, gy0, gx0 - p.x, gy1 - gy0, 0x050B20, 240);
+    rect(gx1, gy0, p.x + p.w - gx1, gy1 - gy0, 0x050B20, 240);
+    for (int row = 0; row < 3; row++) {
+        HudRect rc = L.cards[row * 2];
+        rect(col_gx0, rc.y, col_gx1 - col_gx0, rc.h, 0x050B20, 240);
+        if (row < 2) {
+            float ry0 = rc.y + rc.h;
+            float ry1 = L.cards[(row + 1) * 2].y;
+            rect(gx0, ry0, gx1 - gx0, ry1 - ry0, 0x050B20, 240);
+        }
+    }
     rect(p.x, p.y, p.w, 3.f, CYAN, 245);
     rect(p.x, p.y + p.h - 2.f, p.w, 2.f, 0x2F5288, 220);
     rect(p.x, p.y, 2.f, p.h, 0x2F5288, 220);
@@ -1093,8 +1345,14 @@ static void draw_ship_upgrade_bay(const FrameData *s, const char *sector, const 
     float tx = p.x + (L.portrait ? 14.f : 20.f) * t;
     float ty = p.y + (L.portrait ? 11.f : 16.f) * t;
     text(tx, ty, (L.portrait ? 2.15f : 2.55f) * t, "SHIP UPGRADE BAY", WHITE);
-    snprintf(buf, sizeof buf, "NEXT: LV %02d/100  %s", s->sector, sector);
-    text(tx, ty + (L.portrait ? 22.f : 28.f) * t, (L.portrait ? 1.15f : 1.35f) * t, buf, CYAN);
+    if (p.w < 500)
+        snprintf(buf, sizeof buf, "NEXT: LV %02d  //  %s", s->sector, sector);
+    else
+        snprintf(buf, sizeof buf, "NEXT: LV %02d/100  %s  //  %s", s->sector, sector,
+                 can_cancel ? "INSTALLED (CANCELABLE)" : (s->hangar_used ? "DOCK UPGRADE USED" : "1 UPGRADE / DOCK"));
+    float sub_u = fminf(fmaxf(1, (L.portrait ? 1.05f : 1.22f) * t),
+                        (p.w - 150.f * t) / fmaxf(1.f, span(buf, 1.f)));
+    text(tx, ty + (L.portrait ? 22.f : 28.f) * t, sub_u, buf, s->hangar_used ? AMBER : CYAN);
 
     // Prominent Earned Credits Wallet Pill on top-right of the console.
     snprintf(buf, sizeof buf, "%d CR", s->credits);
@@ -1109,124 +1367,196 @@ static void draw_ship_upgrade_bay(const FrameData *s, const char *sector, const 
     rect(px_pill, py_pill + ch_pill - 1.5f, cw_pill, 1.5f, AMBER, 175);
     center(px_pill + cw_pill * .5f + 2.f * t, py_pill + (ch_pill - 7.f * cu) * .5f, cu, buf, AMBER);
 
-    // 6 Sleek Clickable Upgrade Modules (2x3 grid): Name + Cost + Rank Pips + Hardware Module + Stat Delta.
+    // 6 Sleek Clickable Upgrade Modules (2x3 grid): Name + Cost + Rank Pips + Hardware Module + Live 3D Part Preview!
     float card_pulse = s->reduced_motion ? .5f : (.5f + .5f * sinf(s->clock * 7.f));
     for (int i = 0; i < 6; i++) {
         HudRect c = L.cards[i];
+        HudRect pb = L.part_box[i];
         int lv = ranks[i];
         bool sel = (pick == i);
+        bool is_inst = (bought_slot == i);
         bool afford = ((s->upg_afford >> i) & 1) != 0;
-        bool service = ((s->upg_afford >> (i + 6)) & 1) != 0;
+        bool service = !is_inst && ((s->upg_afford >> (i + 6)) & 1) != 0;
         int accent = cols[i];
-        int bg = sel ? 0x11234D : (afford ? 0x091430 : 0x070D1F);
-        int border = sel ? accent : (afford ? 0x35588E : 0x1D2B46);
-        rect(c.x, c.y, c.w, c.h, bg, 242);
-        rect(c.x, c.y, sel ? 4.5f * t : 3.f * t, c.h, (lv >= 4 && !service) ? 0x4A5E82 : accent,
-             sel ? 255 : (afford ? 225 : 100));
-        rect(c.x, c.y, c.w, sel ? 2.f : 1.f, border, sel ? 255 : 185);
-        rect(c.x, c.y + c.h - (sel ? 2.f : 1.f), c.w, sel ? 2.f : 1.f, border, sel ? 255 : 185);
-        rect(c.x + c.w - (sel ? 2.f : 1.f), c.y, sel ? 2.f : 1.f, c.h, border, sel ? 255 : 185);
+        int bg = is_inst ? (sel ? 0x182848 : 0x11203B) : (sel ? 0x11234D : (afford ? 0x091430 : 0x070D1F));
+        int border = is_inst ? AMBER : (sel ? accent : (afford ? 0x35588E : 0x1D2B46));
+        rect_around(c, pb, bg, 242);
+        rect(c.x, c.y, (sel || is_inst) ? 4.5f * t : 3.f * t, c.h,
+             is_inst ? AMBER : ((lv >= 4 && !service) ? 0x4A5E82 : accent),
+             (sel || is_inst) ? 255 : (afford ? 225 : 100));
+        rect(c.x, c.y, c.w, (sel || is_inst) ? 2.f : 1.f, border, (sel || is_inst) ? 255 : 185);
+        rect(c.x, c.y + c.h - ((sel || is_inst) ? 2.f : 1.f), c.w, (sel || is_inst) ? 2.f : 1.f, border, (sel || is_inst) ? 255 : 185);
+        rect(c.x + c.w - ((sel || is_inst) ? 2.f : 1.f), c.y, (sel || is_inst) ? 2.f : 1.f, c.h, border, (sel || is_inst) ? 255 : 185);
 
         float ix = c.x + 12.f * t;
-        float iy = c.y + 10.f * t;
-        rect(ix, iy, 17.f * t, 17.f * t, sel ? accent : 0x162444, 245);
-        center(ix + 8.5f * t, iy + 4.f * t, 1.35f * t, keys[i], sel ? DARK : WHITE);
-        text(ix + 23.f * t, iy + 2.5f * t, (L.portrait ? 1.45f : 1.72f) * t, names[i], sel ? WHITE : accent);
+        float iy = c.y + 9.f * t;
+        rect(ix, iy, 17.f * t, 17.f * t, is_inst ? AMBER : (sel ? accent : 0x162444), 245);
+        float key_u = fmaxf(1, 1.35f * t);
+        center(ix + 8.5f * t, iy + 8.5f * t - 3.5f * key_u, key_u, keys[i], (sel || is_inst) ? DARK : WHITE);
+        static const char *short_names[] = {"GUNS", "SHIELD", "HULL", "NOVA", "BLAST", "THRUST"};
+        text(ix + 23.f * t, iy + 2.5f * t, fmaxf(1, (L.portrait ? 1.40f : 1.68f) * t),
+             c.w < 150 ? short_names[i] : names[i], (sel || is_inst) ? WHITE : accent);
 
         int cost = 0;
         if (lv < 4) cost = costs[lv];
         else if (service) cost = (i == 1) ? 60 : (i == 2) ? 100 : 75;
-        if (cost > 0) {
+        bool locked_blast = (i == 4 && ranks[3] == 0);
+        bool used_dock = (s->hangar_used != 0 && lv < 4 && !service);
+        if (is_inst) {
+            float cpu = fmaxf(1, (L.portrait ? 1.02f : 1.15f) * t);
+            float pill_w = span("INSTALLED", cpu) + 10.f * t;
+            float pill_x = c.x + c.w - pill_w - 8.f * t;
+            rect(pill_x, iy + 0.5f * t, pill_w, 16.f * t, 0x261C06, 242);
+            center(pill_x + pill_w * .5f, iy + 4.f * t, cpu, "INSTALLED", AMBER);
+        } else if (locked_blast) {
+            right(c.x + c.w - 10.f * t, iy + 3.5f * t, fmaxf(1, (L.portrait ? 1.08f : 1.20f) * t), "LOCKED", 0xB07888);
+        } else if (used_dock) {
+            right(c.x + c.w - 10.f * t, iy + 3.5f * t, fmaxf(1, (L.portrait ? 1.02f : 1.12f) * t), "NEXT DOCK", 0x829FC5);
+        } else if (cost > 0) {
             snprintf(buf, sizeof buf, "%d CR", cost);
-            float cpu = (L.portrait ? 1.22f : 1.36f) * t;
+            float cpu = fmaxf(1, (L.portrait ? 1.18f : 1.32f) * t);
             float pill_w = span(buf, cpu) + 10.f * t;
             float pill_x = c.x + c.w - pill_w - 8.f * t;
             rect(pill_x, iy + 0.5f * t, pill_w, 16.f * t, afford ? 0x221A07 : 0x1C1018, 235);
             center(pill_x + pill_w * .5f, iy + 3.5f * t, cpu, buf, afford ? AMBER : 0x8A5262);
         } else {
-            right(c.x + c.w - 10.f * t, iy + 3.5f * t, (L.portrait ? 1.2f : 1.35f) * t, "MAX", 0x6280A8);
+            right(c.x + c.w - 10.f * t, iy + 3.5f * t, fmaxf(1, (L.portrait ? 1.18f : 1.32f) * t), "MAX", 0x6280A8);
         }
 
-        // 4 Thick Slotted Rank Pips (next affordable slot glows softly).
-        float pip_y = iy + 25.f * t;
-        float pip_gap = 5.f * t;
-        float pip_w = (c.w - 24.f * t - pip_gap * 3.f) * .25f;
-        float pip_h = (L.portrait ? 6.f : 8.f) * t;
+        // Frame the recessed live 3D Hardware Part Viewport on the right side of the card!
+        float text_w = (pb.w > 0.f) ? fmaxf(60.f * t, pb.x - ix - 8.f * t) : (c.w - 22.f * t);
+        if (pb.w > 0.f && pb.h > 0.f) {
+            int pb_col = is_inst ? AMBER : (sel ? accent : (locked_blast ? 0x42384C : 0x35588E));
+            float brk = fminf(8.f * t, pb.w * 0.22f);
+            float bt = fmaxf(1.5f, 1.6f * t);
+            rect(pb.x, pb.y, pb.w, 1.f, pb_col, 165);
+            rect(pb.x, pb.y + pb.h - 1.f, pb.w, 1.f, pb_col, 165);
+            rect(pb.x, pb.y, 1.f, pb.h, pb_col, 165);
+            rect(pb.x + pb.w - 1.f, pb.y, 1.f, pb.h, pb_col, 165);
+            rect(pb.x, pb.y, brk, bt, pb_col, 250);
+            rect(pb.x, pb.y, bt, brk, pb_col, 250);
+            rect(pb.x + pb.w - brk, pb.y, brk, bt, pb_col, 250);
+            rect(pb.x + pb.w - bt, pb.y, bt, brk, pb_col, 250);
+            rect(pb.x, pb.y + pb.h - bt, brk, bt, pb_col, 240);
+            rect(pb.x, pb.y + pb.h - brk, bt, brk, pb_col, 240);
+            rect(pb.x + pb.w - brk, pb.y + pb.h - bt, brk, bt, pb_col, 240);
+            rect(pb.x + pb.w - bt, pb.y + pb.h - brk, bt, brk, pb_col, 240);
+            const char *ptag = is_inst ? "BOLTED" : locked_blast ? "LOCKED" : lv >= 4 ? "MAX" : pb.w < 46 ? "PART" : "3D PART";
+            float tag_h = fmaxf(10, 13.f * t);
+            rect(pb.x + 1.f, pb.y + pb.h - tag_h, pb.w - 2.f, tag_h - 1.f, 0x050C1C, 215);
+            float ptu = fminf(fmaxf(1.0f, 1.02f * t), (pb.w - 8.f * t) / fmaxf(1.f, span(ptag, 1.f)));
+            center(pb.x + pb.w * .5f, pb.y + pb.h - tag_h + (tag_h - 7.f * ptu) * .5f, ptu, ptag, is_inst ? AMBER : (sel ? accent : 0x8EB0D8));
+        }
+
+        // 4 Thick Slotted Rank Pips constrained to the left text column (never touching 3D part viewport).
+        float pip_y = iy + 24.f * t;
+        float pip_gap = 4.f * t;
+        float pip_w = (text_w - pip_gap * 3.f) * .25f;
+        float pip_h = (L.portrait ? 5.5f : 7.5f) * t;
         for (int k = 0; k < 4; k++) {
-            int pcol = k < lv ? accent
+            int pcol = k < lv ? (is_inst && k == lv - 1 ? blend(AMBER, WHITE, .25f * card_pulse) : accent)
                      : (k == lv && afford) ? blend(0x22365A, accent, .30f + .35f * card_pulse)
                                            : 0x1A2740;
             rect(ix + k * (pip_w + pip_gap), pip_y, pip_w, pip_h, pcol, 248);
         }
 
         // Visual Hardware Module line (what physically bolts onto the ship!).
+        int show_lv = (is_inst && lv > 0) ? (lv - 1) : lv;
         const char *hw = "";
         switch (i) {
-        case 0: hw = lv == 0 ? "+ TWIN RAIL-CANNONS" : lv == 1 ? "+ QUAD BLASTERS + LANCE" : lv == 2 ? "+ PLASMA COIL BARRELS" : lv == 3 ? "+ 5-WAY SUPERCHARGER" : "WEAPONS MAXED"; break;
-        case 1: hw = lv == 0 ? "+ AEGIS EMITTER FINS" : lv == 1 ? "+ AEGIS PROJECTOR RAILS" : lv == 2 ? "+ WINGTIP AEGIS ARCS" : lv == 3 ? "+ DORSAL AEGIS CROWN" : service ? "FIELD RECHARGE READY" : "SHIELD BAY MAXED"; break;
-        case 2: hw = lv == 0 ? "+ STEALTH CANARDS + ARMOR" : lv == 1 ? "+ TWIN ACE V-TAILS" : lv == 2 ? "+ ACE V-TAIL BEACONS" : lv == 3 ? "+ APEX WINGLET TRIM" : service ? "HULL REPAIR READY" : "HULL FRAME MAXED"; break;
-        case 3: hw = lv == 0 ? "+ WING NOVA PODS" : lv == 1 ? "+ DUAL WARHEAD RACKS" : lv == 2 ? "+ QUAD ORDNANCE ARRAY" : lv == 3 ? "+ RAPID SALVO HARNESS" : service ? "ORDNANCE RELOAD READY" : "NOVA BAY MAXED"; break;
-        case 4: hw = lv == 0 ? "+ DORSAL SUPERNOVA CORE" : lv == 1 ? "+ PLASMA CONTAINMENT RING" : lv == 2 ? "+ TWIN FUSION RINGS" : lv == 3 ? "+ SOLAR NOVA CROWN" : "SUPERNOVA MAXED"; break;
-        default: hw = lv == 0 ? "+ AFTERBURNER SHROUDS" : lv == 1 ? "+ OUTBOARD MACH BOOSTERS" : lv == 2 ? "+ MACH SHOCK CONES" : lv == 3 ? "+ 5-NOZZLE OVERDRIVE" : "ENGINES MAXED"; break;
+        case 0: hw = show_lv == 0 ? "+ TWIN RAIL-CANNONS" : show_lv == 1 ? "+ QUAD BLASTERS + LANCE" : show_lv == 2 ? "+ PLASMA COIL BARRELS" : show_lv == 3 ? "+ 5-WAY SUPERCHARGER" : "WEAPONS MAXED"; break;
+        case 1: hw = show_lv == 0 ? "+ AEGIS EMITTER FINS" : show_lv == 1 ? "+ AEGIS PROJECTOR RAILS" : show_lv == 2 ? "+ WINGTIP AEGIS ARCS" : show_lv == 3 ? "+ DORSAL AEGIS CROWN" : service ? "FIELD RECHARGE READY" : "SHIELD BAY MAXED"; break;
+        case 2: hw = show_lv == 0 ? "+ STEALTH CANARDS + ARMOR" : show_lv == 1 ? "+ TWIN ACE V-TAILS" : show_lv == 2 ? "+ ACE V-TAIL BEACONS" : show_lv == 3 ? "+ APEX WINGLET TRIM" : service ? "HULL REPAIR READY" : "HULL FRAME MAXED"; break;
+        case 3: hw = show_lv == 0 ? "+ WING NOVA PODS" : show_lv == 1 ? "+ DUAL WARHEAD RACKS" : show_lv == 2 ? "+ QUAD ORDNANCE ARRAY" : show_lv == 3 ? "+ RAPID SALVO HARNESS" : service ? "ORDNANCE RELOAD READY" : "NOVA BAY MAXED"; break;
+        case 4: hw = locked_blast ? "INSTALL NOVA STOCK FIRST" : show_lv == 0 ? "+ DORSAL SUPERNOVA CORE" : show_lv == 1 ? "+ PLASMA CONTAINMENT RING" : show_lv == 2 ? "+ TWIN FUSION RINGS" : show_lv == 3 ? "+ SOLAR NOVA CROWN" : "SUPERNOVA MAXED"; break;
+        default: hw = show_lv == 0 ? "+ AFTERBURNER SHROUDS" : show_lv == 1 ? "+ OUTBOARD MACH BOOSTERS" : show_lv == 2 ? "+ MACH SHOCK CONES" : show_lv == 3 ? "+ 5-NOZZLE OVERDRIVE" : "ENGINES MAXED"; break;
         }
         // Concrete Stat Delta line matching world.blood!
         const char *delta = "";
         switch (i) {
         case 0:
-            delta = lv == 0 ? "GUN CAP 1->2  + CADENCE" : lv == 1 ? "GUN CAP 2->3  + CADENCE"
-                  : lv == 2 ? "GUN CAP 3->4  + RAPID FIRE" : lv == 3 ? "UNLOCK 5-WAY BARRAGE" : "5-WAY + MAX CADENCE";
+            delta = show_lv == 0 ? "RAPID SINGLE  + CADENCE" : show_lv == 1 ? "TWIN SHOT  + WING BARRELS"
+                  : show_lv == 2 ? "TRI-SHOT SPREAD  + COILS" : show_lv == 3 ? "UNLOCK 5-WAY BARRAGE" : "5-WAY + MAX CADENCE";
             break;
         case 1:
-            delta = lv == 0 ? "MAX SHIELD 1->2  + FULL" : lv == 1 ? "MAX SHIELD 2->3  + FULL"
-                  : lv == 2 ? "MAX SHIELD 3->4  + FULL" : lv == 3 ? "+1 SHIELD EVERY CLEAR"
+            delta = show_lv == 0 ? "UNLOCK SHIELD 0->1 (COLLECT)" : show_lv == 1 ? "SHIELD CAP 1->2  (COLLECT)"
+                  : show_lv == 2 ? "SHIELD CAP 2->3  (COLLECT)" : show_lv == 3 ? "CAP 3->4 + CLEAR AUTO-CHG"
                   : service ? "RESTORE FULL SHIELD" : "AUTO-RECHARGE ACTIVE";
             break;
         case 2:
-            delta = lv == 0 ? "MAX HULL 1->2  + REPAIR" : lv == 1 ? "MAX HULL 2->3  + REPAIR"
-                  : lv == 2 ? "MAX HULL 3->4  + RESPAWN SHD" : lv == 3 ? "MAX HULL 4->5  + AUTO-REPAIR"
+            delta = show_lv == 0 ? "MAX HULL +1  + REPAIR" : show_lv == 1 ? "MAX HULL +1  + REPAIR"
+                  : show_lv == 2 ? "MAX HULL +1  + RESPAWN SHD"
+                  : show_lv == 3 ? (s->difficulty != 0 ? "MAX HULL +1  + AUTO-REPAIR" : "BOSS AUTO-REPAIR + REPAIR")
                   : service ? "REPAIR +1 HULL" : "BOSS AUTO-REPAIR ACTIVE";
             break;
         case 3:
-            delta = lv == 0 ? "MAX BOMBS 1->2  / CD 7S" : lv == 1 ? "MAX BOMBS 2->3  / CD 6S"
-                  : lv == 2 ? "MAX BOMBS 3->4  / CD 5S" : lv == 3 ? "MAX BOMBS 4->5  / CD 4S"
-                  : service ? "LOAD +1 NOVA BOMB" : "5 BOMBS / 4S COOLDOWN";
+            delta = show_lv == 0 ? "UNLOCK NOVA 0->1 (COLLECT)" : show_lv == 1 ? "NOVA CAP 1->2  / CD 6S"
+                  : show_lv == 2 ? "NOVA CAP 2->3  / CD 5S" : show_lv == 3 ? "NOVA CAP 3->4  / CD 4S"
+                  : service ? "LOAD +1 NOVA BOMB" : "4 BOMBS / 4S COOLDOWN";
             break;
         case 4:
-            delta = lv == 0 ? "RADIUS 16->24C  / DMG 16" : lv == 1 ? "RADIUS 24->34C  / DMG 20"
-                  : lv == 2 ? "RADIUS 34->46C  / DMG 24" : lv == 3 ? "FULL-SCREEN NOVA / DMG 28" : "FULL-SCREEN / DMG 28";
+            delta = locked_blast ? "REQUIRES NOVA STOCK LV1"
+                  : show_lv == 0 ? "RADIUS 16->24C  / DMG 16" : show_lv == 1 ? "RADIUS 24->34C  / DMG 20"
+                  : show_lv == 2 ? "RADIUS 34->46C  / DMG 24" : show_lv == 3 ? "FULL-SCREEN NOVA / DMG 28" : "FULL-SCREEN / DMG 28";
             break;
         default:
-            delta = lv < 4 ? "+12% SPEED  /  +15% DRIVE" : "+48% SPEED / +60% DRIVE";
+            delta = show_lv < 4 ? "+12% SPEED  /  +15% DRIVE" : "+48% SPEED / +60% DRIVE";
             break;
         }
-        float hwu = fminf((L.portrait ? 1.12f : 1.24f) * t, (c.w - 22.f * t) / fmaxf(1.f, span(hw, 1.f)));
-        text(ix, pip_y + pip_h + (L.portrait ? 9.f : 11.f) * t, hwu, hw,
-             (lv >= 4 && !service) ? 0x6280A8 : (afford ? blend(accent, WHITE, .22f) : blend(accent, 0x3A4A68, .55f)));
-        if (c.h >= 66.f * t) {
-            float du = fminf((L.portrait ? 1.06f : 1.18f) * t, (c.w - 22.f * t) / fmaxf(1.f, span(delta, 1.f)));
-            text(ix, pip_y + pip_h + (L.portrait ? 26.f : 30.f) * t, du, delta, afford ? WHITE : 0x7A90B2);
+        float desc_y = pip_y + pip_h + (L.portrait ? 8.f : 10.f) * t;
+        float row_h = (c.y + c.h - fmaxf(10, 18 * t) - desc_y) * .5f;
+        int hw_col = is_inst ? WHITE : (lv >= 4 && !service) ? 0x829FC5
+                   : afford ? blend(accent, WHITE, .22f) : blend(accent, 0x3A4A68, .44f);
+        bool tight = row_h < 17.f || text_w < 100;
+        if (text_w < 100 && strncmp(delta, "UNLOCK ", 7) == 0) delta += 7;
+        if (!tight)
+            card_caption(ix, desc_y, text_w, row_h, (L.portrait ? 1.06f : 1.18f) * t, hw, hw_col);
+        float delta_y = desc_y + (tight ? 0 : fminf(row_h, fmaxf(19.f, 17.f * t)));
+        card_caption(ix, delta_y, text_w, tight ? row_h * 2 : row_h, (L.portrait ? 1.f : 1.08f) * t, delta,
+                     (afford || is_inst) ? WHITE : 0x97ACCA);
+        if (c.h >= 84.f * t) {
+            if (is_inst) {
+                const char *undo_hint = "CLICK / [X] CANCEL";
+                float room = c.w < 190 ? c.w - 18 * t : text_w;
+                float uhu = fminf(fmaxf(1.0f, 1.05f * t), room / span(undo_hint, 1.f));
+                text(ix, c.y + c.h - fmaxf(10, (L.portrait ? 15.f : 17.f) * t), uhu, undo_hint, AMBER);
+            } else {
+                snprintf(buf, sizeof buf, "MOUNT: %s", mounts[i]);
+                float room = c.w < 190 ? c.w - 18 * t : text_w;
+                float mhu = fminf(fmaxf(1.0f, 1.02f * t), room / span(buf, 1.f));
+                text(ix, c.y + c.h - fmaxf(10, (L.portrait ? 15.f : 17.f) * t), mhu, buf, sel ? CYAN : 0x6E8CB6);
+            }
         }
     }
 
-    // Prominent Clickable LAUNCH Button (slot 6) + single unified control footer!
+    // Bottom Action Row: Clickable CANCEL Button (slot 7) + LAUNCH Button (slot 6) + unified control footer!
+    float pulse = s->reduced_motion ? .5f : (.5f + .5f * sinf(s->clock * 8.f));
+    HudRect cb = L.cancel;
+    bool csel = (pick == 7 && can_cancel);
+    int cfill = can_cancel ? (csel ? blend(AMBER, WHITE, .22f * pulse) : 0x261708) : 0x0B1122;
+    int cedge = can_cancel ? (csel ? WHITE : AMBER) : 0x253552;
+    rect(cb.x, cb.y, cb.w, cb.h, cfill, 245);
+    rect(cb.x, cb.y, cb.w, csel ? 3.f : 2.f, cedge, can_cancel ? 255 : 175);
+    rect(cb.x, cb.y + cb.h - 2.f, cb.w, 2.f, cedge, can_cancel ? 225 : 150);
+    const char *clbl = can_cancel ? "[X] CANCEL" : (s->hangar_used < 0 ? "LOCKED" : "NO INSTALL");
+    float clu = fminf(fmaxf(1, (L.portrait ? 1.38f : 1.62f) * t), (cb.w - 14.f * t) / span(clbl, 1.f));
+    center(cb.x + cb.w * .5f, cb.y + (cb.h - 7.f * clu) * .5f, clu, clbl,
+           can_cancel ? (csel ? DARK : AMBER) : 0x4E6282);
+
     HudRect lb = L.launch;
     bool lsel = (pick == 6);
-    float pulse = s->reduced_motion ? .5f : (.5f + .5f * sinf(s->clock * 8.f));
     int lfill = s->ready ? (lsel ? blend(CYAN, WHITE, .22f * pulse) : 0x10284E) : 0x121A2C;
     rect(lb.x, lb.y, lb.w, lb.h, lfill, 245);
     rect(lb.x, lb.y, lb.w, lsel ? 3.f : 2.f, s->ready ? CYAN : 0x3C4B68, 255);
     rect(lb.x, lb.y + lb.h - 2.f, lb.w, 2.f, s->ready ? CYAN : 0x3C4B68, 225);
     snprintf(buf, sizeof buf, "LAUNCH SECTOR %02d  >>>", s->sector);
-    float lu = (L.portrait ? 1.75f : 2.10f) * t;
+    float lu = fminf(fmaxf(1, (L.portrait ? 1.62f : 1.98f) * t), (lb.w - 16.f * t) / span(buf, 1.f));
     center(lb.x + lb.w * .5f, lb.y + (lb.h - 7.f * lu) * .5f, lu, buf,
            s->ready ? (lsel ? DARK : WHITE) : 0x586888);
-    if (L.portrait) {
-        snprintf(buf, sizeof buf, "[1-6] INSTALL   [L] LAUNCH   [O] OST: %s", ost_label(s->soundtrack));
-    } else {
-        snprintf(buf, sizeof buf, "[1-6 / CLICK] INSTALL    [L / SPACE] LAUNCH    [O] OST: %s", ost_label(s->soundtrack));
-    }
-    float fu = fminf((L.portrait ? 0.98f : 1.06f) * t, (p.w - 28.f * t) / fmaxf(1.f, span(buf, 1.f)));
-    center(p.x + p.w * .5f, p.y + p.h - (L.portrait ? 15.f : 12.f) * t, fu, buf, 0x6F8FB8);
+    const char *footer = p.w < 400 ? "[SPACE] BUY/CONFIRM   [L] LAUNCH"
+                                    : "[1-6] INSTALL   [SPACE] BUY/CONFIRM   [X] CANCEL   [L] LAUNCH";
+    float fu = fminf(fmaxf(1, 1.16f * t), (p.w - 28.f * t) / span(footer, 1.f));
+    center(p.x + p.w * .5f, p.y + p.h - fmaxf(9, (L.portrait ? 15.f : 14.f) * t), fu, footer, 0x93B4DE);
     fade = 1.f;
 }
 
@@ -1237,7 +1567,7 @@ typedef struct {
 } CatalogLayout;
 
 static void catalog_layout(float w, float h, CatalogLayout *L) {
-    L->portrait = w < h * 1.15f;
+    L->portrait = sf_hangar_is_portrait(w, h);
     if (L->portrait) {
         float t = fminf(h / 920.f, w / 580.f);
         L->t = t;
@@ -1328,11 +1658,11 @@ int sf_catalog_slot(int w, int h, float px, float py) {
 
 static const char *catalog_list_label(int tab, int idx) {
     static const char *ship_names[15] = {
-        "VALKYRIE-IX STOCK MK.I",      "WEAPONS LV1: RAIL-CANNONS",  "WEAPONS LV2: QUAD + LANCE",
+        "VALKYRIE-IX STOCK MK.I",      "WEAPONS LV1: RAPID SINGLE",  "WEAPONS LV2: TWIN SHOT",
         "WEAPONS LV4: 5-WAY APEX",     "SHIELD LV1: AEGIS FINS",     "SHIELD LV4: AEGIS MATRIX",
         "HULL LV1: STEALTH CANARDS",   "HULL LV4: ACE DREADNOUGHT",  "NOVA STOCK: WING PODS",
         "NOVA BLAST: SUPERNOVA CORE",  "THRUSTERS LV1: SHROUDS",     "THRUSTERS LV4: 5-NOZZLE MACH",
-        "VALKYRIE-IX APEX MK.V",       "PICKUP: GUN CORE",           "PICKUP: SHIELD + NOVA PODS",
+        "VALKYRIE-IX APEX MK.V",       "PICKUP: TEMP GUN BOOST",     "PICKUP: SHIELD + NOVA PODS",
     };
     static const char *enemy_names[23] = {
         "SCOUT",                  "WEAVER",                   "DART",
@@ -1548,6 +1878,13 @@ static void draw_asset_catalog(const FrameData *s, const char *item_title, const
     fade = 1.f;
 }
 
+static void mode_badge(int mode, float x, float y, float u) {
+    const char *label = mode == 2 ? "PRACTICE" : "SEEDED";
+    int accent = mode == 2 ? AMBER : CYAN;
+    rect(x, y, 55 * u, 13 * u, accent, 245);
+    center(x + 27.5f * u, y + 3 * u, u, label, DARK);
+}
+
 static void hud(const FrameData *s, const char *sector, const char *wave, const char *notice, const char *news,
                 const char *change, const Instance *objects, size_t count, const Marker *marks, size_t total) {
     (void)objects;
@@ -1564,17 +1901,24 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
     bool c_hul = s->change_left > 0 && s->change_stat == 3;
     bool c_bmb = s->change_left > 0 && (s->change_stat == 4 || s->change_stat == 5);
     float cf = s->change_left > 0 ? SDL_clamp((float)s->change_left / 40.f, 0.f, 1.f) : 0.f;
+    bool unranked = s->phase == 1 && s->run_mode && !s->demo;
+    bool boosted = s->gun_boost > 0 || s->gun > (s->upgrades & 15) + 1;
     if (compact_hud()) {
         u = fmaxf(1, h / 37.f);
         snprintf(buf, sizeof buf, "%07d", s->score);
         text(5 * u, 4 * u, u * 1.36f, buf, WHITE);
         chain_meter(s, u, 68 * u, 3 * u);
-        snprintf(buf, sizeof buf, "HP %d/%d S %d/%d G %d B %d/%d %dCR",
-                 s->lives, s->max_lives, s->shield, s->max_shield, s->gun, s->bombs, s->max_bombs, s->credits);
+        char shield[24] = "--", nova[24] = "--";
+        if (s->max_shield) snprintf(shield, sizeof shield, "%d/%d", s->shield, s->max_shield);
+        if (s->max_bombs) snprintf(nova, sizeof nova, "%d/%d", s->bombs, s->max_bombs);
+        snprintf(buf, sizeof buf, "HP %d/%d SHD %s %s %d NOVA %s %dCR",
+                 s->lives, s->max_lives, shield, boosted ? "GUN+" : "GUN", s->gun, nova, s->credits);
         right(W - 5 * u, 5 * u, fminf(u, (W - 105 * u) / fmaxf(1.f, span(buf, 1.f))), buf, AMBER);
         int color = s->boss == 3 ? AMBER : s->boss ? PINK : faction_color(s->faction);
         snprintf(buf, sizeof buf, "LV %02d/100  %s  /  %s", s->sector, sector, s->boss == 3 ? "CORE EXPOSED 2X" : wave);
-        center(.5f * W, 19 * u, fminf(u, (W - 8 * u) / (strlen(buf) * 6.f)), buf, color);
+        float shift = unranked ? 60 * u : 0.f;
+        if (unranked) mode_badge(s->run_mode, 5 * u, 16 * u, u);
+        center(.5f * (W + shift), 19 * u, fminf(u, (W - shift - 8 * u) / span(buf, 1)), buf, color);
         rect(0, h - 2 * u, W * s->progress, 2 * u, color, 255);
         if (s->bomb_cd > 0 && s->phase == 1) {
             float ready_f = 1.f - SDL_clamp(s->bomb_cd / 1000.f, 0.f, 1.f);
@@ -1582,7 +1926,8 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
             rect(W - 46 * u, 13 * u, 41 * u * ready_f, 2.2f * u, AMBER, 240);
         }
     } else {
-        text(10 * u, 10 * u, u, "SCORE", CYAN);
+        if (unranked) mode_badge(s->run_mode, 4 * u, 9 * u, .70f * u);
+        else text(10 * u, 10 * u, u, "SCORE", CYAN);
         snprintf(buf, sizeof buf, "%07d", s->score);
         text(46 * u, 7 * u, 1.8f * u, buf, WHITE);
         chain_meter(s, u, 128 * u, 6 * u);
@@ -1653,27 +1998,34 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
         }
         float shld_pulse = s->reduced_motion ? .5f : (.5f + .5f * sinf(s->clock * 24.f));
         int shld_col = (shld_flash || c_shd) ? WHITE : (shld_low ? blend(CYAN, AMBER, shld_pulse) : CYAN);
-        gauge(W - 146 * u, 6 * u, u, "SHLD", s->shield, SDL_clamp(s->max_shield, 1, 4), shld_col);
-        if (s->shield == 0 && s->phase == 1)
+        gauge(W - 146 * u, 6 * u, u, "SHLD", s->shield, SDL_clamp(s->max_shield, 0, 4), shld_col);
+        if (s->max_shield > 0 && s->shield == 0 && s->phase == 1)
             rect(W - 146 * u, 18 * u, 26 * u, 1.2f * u, 0x7A2438, 220);
         if (c_gun) {
             rect(W - 106 * u, 3 * u, 42 * u, 20 * u, 0x8EFF99, (int)(54 * cf));
             rect(W - 106 * u, 3 * u, 42 * u, 1.5f * u, 0x8EFF99, (int)(240 * cf));
             rect(W - 106 * u, 21.5f * u, 42 * u, 1.5f * u, 0x8EFF99, (int)(240 * cf));
         }
-        gauge(W - 102 * u, 6 * u, u, "GUN", s->gun, SDL_clamp(s->max_gun, 1, 4), c_gun ? WHITE : 0x8EFF99);
+        int base_gun = SDL_clamp((s->upgrades & 15) + 1, 1, 5);
+        int boost_col = s->reduced_motion ? AMBER : blend(AMBER, WHITE, .35f * shld_pulse);
+        gun_gauge(W - 102 * u, 6 * u, u, s->gun, base_gun, SDL_clamp(s->max_gun, 1, 5), c_gun ? WHITE : 0x8EFF99, boost_col, boosted);
         if (c_bmb) {
             rect(W - 60 * u, 3 * u, 54 * u, 20 * u, AMBER, (int)(54 * cf));
             rect(W - 60 * u, 3 * u, 54 * u, 1.5f * u, AMBER, (int)(240 * cf));
             rect(W - 60 * u, 21.5f * u, 54 * u, 1.5f * u, AMBER, (int)(240 * cf));
         }
-        text(W - 56 * u, 5 * u, u, "NOVA", s->bomb_cd > 0 ? 0x8E7A50 : DIM);
-        snprintf(buf, sizeof buf, "%d/%d", s->bombs, SDL_max(s->max_bombs, 1));
-        text(W - 56 * u, 12.5f * u, u * .92f, buf, c_bmb ? WHITE : (s->bomb_cd > 0 ? 0x9E8448 : AMBER));
-        // Live Nova Bomb cooldown bar (fills to full amber when ready).
-        float cd_fill = s->bomb_cd > 0 ? (1.f - SDL_clamp(s->bomb_cd / 1000.f, 0.f, 1.f)) : 1.f;
-        rect(W - 56 * u, 20.5f * u, 44 * u, 2.6f * u, 0x1E263A, 235);
-        rect(W - 56 * u, 20.5f * u, 44 * u * cd_fill, 2.6f * u, s->bomb_cd > 0 ? 0xD88228 : AMBER, 255);
+        text(W - 56 * u, 5 * u, u, "NOVA", s->max_bombs == 0 ? 0x526486 : (s->bomb_cd > 0 ? 0x8E7A50 : DIM));
+        if (s->max_bombs <= 0) {
+            text(W - 56 * u, 13.5f * u, u * .78f, "LOCKED", 0x526486);
+            rect(W - 56 * u, 20.5f * u, 44 * u, 2.2f * u, 0x1A253D, 220);
+        } else {
+            snprintf(buf, sizeof buf, "%d/%d", s->bombs, s->max_bombs);
+            text(W - 56 * u, 12.5f * u, u * .92f, buf, c_bmb ? WHITE : (s->bomb_cd > 0 ? 0x9E8448 : AMBER));
+            // Live Nova Bomb cooldown bar (fills to full amber when ready).
+            float cd_fill = s->bomb_cd > 0 ? (1.f - SDL_clamp(s->bomb_cd / 1000.f, 0.f, 1.f)) : 1.f;
+            rect(W - 56 * u, 20.5f * u, 44 * u, 2.6f * u, 0x1E263A, 235);
+            rect(W - 56 * u, 20.5f * u, 44 * u * cd_fill, 2.6f * u, s->bomb_cd > 0 ? 0xD88228 : AMBER, 255);
+        }
     }
     if (screen.left > .5f && s->phase != 4) {
         // Retro neon arcade side rails + scrolling depth ticks (steady crimson under reduced motion).
@@ -1732,11 +2084,12 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
     }
     if (s->phase != 4) {
         overdrive_meter(s, u);
-        // Earned Credits readout docked cleanly in the left wing above Overdrive (off the playfield).
-        if (s->phase == 1 && !s->demo && screen.left >= 100 * u) {
+        gun_boost_meter(s, u);
+        // Earned Credits readout docked cleanly at top of the left wing (clear of Slipstream & Overdrive cards).
+        if (s->phase == 1 && !s->demo && screen.left >= 122 * u) {
             float cr_w = fminf(104 * u, screen.left - 22 * u);
             float cr_x = screen.left - cr_w - 14 * u;
-            float cr_y = screen.top + screen.tall * .36f - 28 * u;
+            float cr_y = screen.top + 14 * u;
             bool cr_hi = s->change_left > 0 && s->change_stat == 7;
             rect(cr_x, cr_y, cr_w, 20 * u, 0x060D24, 215);
             rect(cr_x + cr_w - 2.f, cr_y, 2.f, 20 * u, cr_hi ? WHITE : AMBER, 245);
@@ -1745,7 +2098,7 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
             right(cr_x + cr_w - 8 * u, cr_y + 6 * u, 1.15f * u, buf, cr_hi ? WHITE : AMBER);
         }
         bool parts_below = boss_targets(s, u);
-        message(s, sector, wave, notice, u, parts_below);
+        float notice_bottom = message(s, sector, wave, notice, u, parts_below);
         medal(s, news, u);
         // Post-pickup / stat-change confirmation badge (tucked off playfield on right wing or top-right).
         if (s->phase == 1 && !s->demo && s->change_left > 0 && change[0]) {
@@ -1762,10 +2115,10 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
                 cx = screen.left + screen.wide + 14 * u + (1.f - slide) * 16 * u;
                 cy = screen.top + 14 * u;
             } else {
-                cu = fminf(.9f * u, (W - 24 * u) / fmaxf(1.f, span(change, 1.f)));
+                cu = fminf(.9f * u, (W - 76 * u) / fmaxf(1.f, span(change, 1.f)));
                 cw = span(change, cu) + 14 * u;
                 cx = W - cw - 6 * u;
-                cy = h + 4 * u + (1.f - slide) * 8 * u;
+                cy = fmaxf(h, notice_bottom) + 4 * u + (1.f - slide) * 8 * u;
             }
             rect(cx, cy, cw, 18 * u, 0x061024, 232);
             rect(cx, cy, 2.5f * u, 18 * u, ccol, 255);
@@ -1810,6 +2163,118 @@ static void hud(const FrameData *s, const char *sector, const char *wave, const 
     }
 }
 
+enum { TRANSPORT_COUNT = 11 };
+typedef struct {
+    float top, unit;
+    HudRect scrub, button[TRANSPORT_COUNT];
+} ReplayLayout;
+
+// Reserve this strip outside the fitted playfield so even a hit at the tail stays visible.
+float replay_footer(float w, float h) {
+    return fminf(h * .22f, fmaxf(60.f, fminf(w / 10.f, h / 8.f)));
+}
+
+static ReplayLayout replay_layout(float w, float h) {
+    float footer = replay_footer(w, h), u = footer / 84.f, top = h - footer;
+    float pad = .03f * w, gap = 5 * u, width = w - 2 * pad;
+    ReplayLayout l = {.top = top, .unit = u, .scrub = {pad, top + 5 * u, width, 28 * u}};
+    float pitch = (width + gap) / TRANSPORT_COUNT;
+    for (int i = 0; i < TRANSPORT_COUNT; i++)
+        l.button[i] = (HudRect){pad + pitch * i, top + 37 * u, pitch - gap, 38 * u};
+    return l;
+}
+
+static int scrub_at(HudRect scrub, float px) {
+    float position = SDL_clamp((px - scrub.x) / scrub.w, 0.f, 1.f);
+    return 100 + (int)lroundf(1000 * position);
+}
+
+int sf_replay_scrub(int w, int h, float px) {
+    if (w <= 0 || h <= 0) return 100;
+    return scrub_at(replay_layout(w, h).scrub, px);
+}
+
+int sf_replay_slot(int w, int h, float px, float py) {
+    if (w <= 0 || h <= 0) return -1;
+    ReplayLayout l = replay_layout(w, h);
+    if (hit_rect(l.scrub, px, py))
+        return scrub_at(l.scrub, px);
+    for (int i = 0; i < TRANSPORT_COUNT; i++)
+        if (hit_rect(l.button[i], px, py)) return i;
+    return -1;
+}
+
+static void replay_hud(const FrameData *s, const Marker *marks, size_t count) {
+    static const char *speeds[] = {"0.25X", "0.5X", "1X", "2X", "4X"};
+    static const char *kinds[] = {"START", "BOSS", "BREAK", "HIT", "KILL", "END"};
+    static const int colors[] = {CYAN, 0xC594FF, AMBER, PINK, 0x8EFF99, WHITE};
+    const char *speed = speeds[SDL_clamp(s->replay_meta & 15, 0, 4)];
+    bool done = s->replay_meta & 32, paused = s->replay_meta & 16;
+    int kind = SDL_clamp((s->replay_meta >> 24) & 15, 0, 5);
+    char step[48], mark[48];
+    snprintf(step, sizeof step, "STEP %d / %d", s->step, s->replay_total);
+    snprintf(mark, sizeof mark, "MARK %d/%d %s", (s->replay_meta >> 8) & 255,
+             (s->replay_meta >> 16) & 255, kinds[kind]);
+    float h = header_height();
+    bool two = compact_hud();
+    float k = two ? fminf(W / 224.f, h / 32.f) : fminf(W / 398.f, h / 19.f);
+    float y = (two ? h * .27f : h * .5f) - 3.5f * k;
+    float y2 = two ? h * .73f - 3.5f * k : y;
+    float edge = W * .03f;
+    rect(0, 0, W, h, 0x060B20, 250);
+    rect(0, h - 2, W, 2, CYAN, 150);
+    rect(edge, y - 3 * k, 46 * k, 13 * k, CYAN, 255);
+    center(edge + 23 * k, y, k, "REPLAY", DARK);
+    text(edge + 55 * k, y, k, step, WHITE);
+    float state_x = two ? edge : W * .52f;
+    text(state_x, y2, k, speed, CYAN);
+    text(state_x + 38 * k, y2, k, done ? "END" : paused ? "PAUSED" : "PLAY", paused || done ? AMBER : 0x8EFF99);
+    right(W - edge, y2, k, mark, colors[kind]);
+
+    ReplayLayout l = replay_layout(W, H);
+    float u = l.unit, cy = l.scrub.y + l.scrub.h * .5f;
+    float pos = s->replay_total > 0 ? SDL_clamp((float)s->step / s->replay_total, 0.f, 1.f) : 0.f;
+    rect(0, l.top, W, H - l.top, 0x050B20, 250);
+    rect(0, l.top, W, 1, 0x3E659F, 230);
+    rect(l.scrub.x, cy - 2 * u, l.scrub.w, 4 * u, 0x354B77, 255);
+    rect(l.scrub.x, cy - 2 * u, l.scrub.w * pos, 4 * u, CYAN, 255);
+    for (size_t j = 0; j < count; j++) {
+        if (marks[j].kind != 9) continue;
+        int id = SDL_clamp((int)marks[j].y, 0, 5);
+        float x = l.scrub.x + marks[j].x * .001f * l.scrub.w;
+        rect(x - 2 * u, cy - 10 * u, 4 * u, 20 * u, colors[id], 255);
+    }
+    float head = l.scrub.x + pos * l.scrub.w;
+    strip(head - 6 * u, cy - 13 * u, head, cy - 4 * u, 12 * u, 0, WHITE, WHITE, 255);
+    rect(head - u, cy - 6 * u, 2 * u, 18 * u, WHITE, 255);
+    const char *labels[TRANSPORT_COUNT] = {"|<", "<<", "-5S", "-15", paused || done ? "PLAY" : "PAUSE",
+                                           "+1", "+5S", ">>", speed, s->over_flags & 8 ? "SAVED" : "SAVE", "EXIT"};
+    for (int i = 0; i < TRANSPORT_COUNT; i++) {
+        int accent = i == 10 ? PINK : i == 9 ? AMBER : i == 4 || i == 8 ? CYAN : WHITE;
+        action_button(l.button[i], fmaxf(1, 1.94f * u), labels[i], accent, i == 4);
+    }
+}
+
+static void impact_target(float x, float y, float pitch, const FrameData *s) {
+    float u = fmaxf(1.f, pitch * .21f);
+    float pulse = s->reduced_motion ? .5f : .5f + .5f * sinf(s->clock * 8.f);
+    float r = (12 + pulse * 2) * u;
+    int color = blend(PINK, AMBER, pulse);
+    for (int i = -1; i <= 1; i += 2) {
+        float start = i < 0 ? -r - 5 * u : 4 * u;
+        rect(x + start, y - 2 * u, r + u, 4 * u, DARK, 245);
+        rect(x - 2 * u, y + start, 4 * u, r + u, DARK, 245);
+        rect(x + start, y - u, r + u, 2 * u, WHITE, 255);
+        rect(x - u, y + start, 2 * u, r + u, WHITE, 255);
+        for (int j = -1; j <= 1; j += 2) {
+            float cx = x + i * r, cy = y + j * r;
+            rect(cx - (i > 0 ? 6 : 1) * u, cy - u, 7 * u, 2 * u, color, 255);
+            rect(cx - u, cy - (j > 0 ? 6 : 1) * u, 2 * u, 7 * u, color, 255);
+        }
+    }
+    rect(x - 1.5f * u, y - 1.5f * u, 3 * u, 3 * u, color, 255);
+}
+
 static void markers(const FrameData *s, const Marker *list, size_t n) {
     float pitch = screen.unit, u = fmaxf(1, pitch * .124f);
     float pulse = .5f + .5f * sinf(s->time * 19.f);
@@ -1818,7 +2283,10 @@ static void markers(const FrameData *s, const Marker *list, size_t n) {
     for (size_t j = 0; j < n; j++) {
         const Marker *m = list + j;
         float x = screen.left + m->x * pitch, y = screen.top + m->y * pitch;
-        if (m->kind == 6) {
+        if (m->kind == 9) continue;
+        if (m->kind == 8) {
+            impact_target(x, y, pitch, s);
+        } else if (m->kind == 6) {
             // Keep confirmed graze feedback off the playfield so it never hides incoming shots.
             if (m->value)
                 snprintf(buf, sizeof buf, "GRAZE +%d%%", m->value);
@@ -1835,7 +2303,7 @@ static void markers(const FrameData *s, const Marker *list, size_t n) {
                 k = fmaxf(1.f, .85f * hu);
                 width = span(buf, k) + 8 * k;
                 px = 4 * hu;
-                py = header_height() + 17 * hu;
+                py = header_height() + (s->gun_boost > 0 ? 30 : 17) * hu;
             }
             rect(px, py, width, 13 * k, 0x031826, 216);
             rect(left_wing ? px + width - 1.5f * k : px, py, 1.5f * k, 13 * k, CYAN, 255);
@@ -1906,45 +2374,51 @@ void draw_hud(int ring_slot, const FrameData *s, const char *sector, const char 
     H = screen.h;
     used = 0;
     fade = 1.f;
-    if (s->phase == 1)
+    bool in_flight = s->phase == 1 || s->phase == 7;
+    if (in_flight)
         markers(s, marks, total);
     if (s->phase == 0)
         title(s, news);
     else if (s->phase == 6)
         draw_asset_catalog(s, sector, wave, notice, news, change);
+    else if (s->phase == 7)
+        replay_hud(s, marks, total);
     else
         hud(s, sector, wave, notice, news, change, objects, count, marks, total);
     float u = fminf(W / 640, H / 360);
-    if (s->mix && s->phase == 1) {
+    float bottom = H - (s->phase == 7 ? replay_footer(W, H) : 0.f);
+    float toast_y = bottom - 73 * u;
+    if (s->mix && in_flight) {
         float mw = 198 * u, mh = 34 * u;
-        float mx = W - mw - 8 * u, my = H - mh - 46 * u;
+        float mx = W - mw - 8 * u, my = bottom - mh - 46 * u;
         rect(mx, my, mw, mh, 0x050A1E, 232);
         rect(mx, my, mw, 1, CYAN, 190);
         mixer_bar(mx + 6 * u, my + 6 * u, u * .92f, "MUSIC", "1/2", s->music, CYAN, s->sound == 0);
         mixer_bar(mx + 6 * u, my + 20 * u, u * .92f, "SFX", "3/4", s->effects, AMBER, s->sound < 2);
+        toast_y = my - 23 * u;
     }
     if (s->sound_notice) {
         const char *modes[] = {"SOUND ON", "EFFECTS ONLY", "MUTED"};
-        rect(W - 96 * u, H - 73 * u, 90 * u, 20 * u, DARK, 230);
-        right(W - 12 * u, H - 67 * u, u, modes[SDL_clamp(s->sound, 0, 2)], CYAN);
+        rect(W - 96 * u, toast_y, 90 * u, 20 * u, DARK, 230);
+        right(W - 12 * u, toast_y + 6 * u, u, modes[SDL_clamp(s->sound, 0, 2)], CYAN);
+        toast_y -= 23 * u;
     }
     if (s->motion_notice) {
         const char *label = s->reduced_motion ? "MOTION: REDUCED" : "MOTION: FULL";
         float mw = span(label, u) + 14 * u;
-        float my = s->sound_notice ? H - 96 * u : H - 73 * u;
-        rect(W - mw - 6 * u, my, mw, 20 * u, DARK, 230);
-        right(W - 12 * u, my + 6 * u, u, label, s->reduced_motion ? AMBER : CYAN);
+        rect(W - mw - 6 * u, toast_y, mw, 20 * u, DARK, 230);
+        right(W - 12 * u, toast_y + 6 * u, u, label, s->reduced_motion ? AMBER : CYAN);
+        toast_y -= 23 * u;
     }
     if (s->ost_notice) {
         char obuf[48];
         snprintf(obuf, sizeof obuf, "OST: %s", ost_label(s->soundtrack));
         float ow = span(obuf, u) + 16 * u;
-        float oy = H - 73 * u - (s->sound_notice ? 23 * u : 0.f) - (s->motion_notice ? 23 * u : 0.f);
-        rect(W - ow - 6 * u, oy, ow, 20 * u, 0x050A1E, 236);
-        rect(W - ow - 6 * u, oy, ow, 1.5f, AMBER, 220);
-        right(W - 12 * u, oy + 6 * u, u, obuf, AMBER);
+        rect(W - ow - 6 * u, toast_y, ow, 20 * u, 0x050A1E, 236);
+        rect(W - ow - 6 * u, toast_y, ow, 1.5f, AMBER, 220);
+        right(W - 12 * u, toast_y + 6 * u, u, obuf, AMBER);
     }
-    if (s->phase == 1 && SDL_GetTicks() < screen.view_until) {
+    if (in_flight && SDL_GetTicks() < screen.view_until) {
         char vbuf[80];
         if (screen.style == 1 || screen.style == 2)
             snprintf(vbuf, sizeof vbuf, "VIEW: %s", view_label(screen.style));
@@ -1952,16 +2426,16 @@ void draw_hud(int ring_slot, const FrameData *s, const char *sector, const char 
             snprintf(vbuf, sizeof vbuf, "%s  |  DETAIL %+d (%s)", view_label(screen.style),
                      screen.density, detail_tag(screen.density));
         float vw = span(vbuf, u) + 14 * u;
-        rect(W - vw - 6 * u, H - 26 * u, vw, 19 * u, 0x050A1E, 232);
-        rect(W - vw - 6 * u, H - 26 * u, vw, 1, CYAN, 200);
-        right(W - 13 * u, H - 20 * u, u, vbuf, screen.style == 2 ? AMBER : CYAN);
+        rect(W - vw - 6 * u, bottom - 26 * u, vw, 19 * u, 0x050A1E, 232);
+        rect(W - vw - 6 * u, bottom - 26 * u, vw, 1, CYAN, 200);
+        right(W - 13 * u, bottom - 20 * u, u, vbuf, screen.style == 2 ? AMBER : CYAN);
     }
     if (screen.info) {
         char stats[96];
         snprintf(stats, sizeof stats, "%.0f FPS   %.2f MS GPU   %d X %d   GL4.5", screen.fps, screen.gpu_ms, screen.w,
                  screen.h);
-        rect(0, H - 15 * u, span(stats, u) + 8 * u, 15 * u, DARK, 245);
-        text(u * 4, H - 11 * u, u, stats, AMBER);
+        rect(0, bottom - 15 * u, span(stats, u) + 8 * u, 15 * u, DARK, 245);
+        text(u * 4, bottom - 11 * u, u, stats, AMBER);
     }
     if (!used || !vbo_map)
         return;

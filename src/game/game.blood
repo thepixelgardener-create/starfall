@@ -2,7 +2,123 @@
 namespace starfall
 
 @derive(Copy, Eq)
-pub enum Phase { Title, Playing, Paused, Over, Catalog }
+pub enum Phase { Title, Playing, Paused, Over, Catalog, Replay }
+
+/// Whether the current flight counts toward persistent profile records and `last.sfr`.
+@derive(Copy, Eq)
+pub enum RunMode { Ranked, SeededRetry, BossPractice }
+
+pub fn RunMode.id(m: RunMode) -> i32 {
+    match m { .Ranked => 0, .SeededRetry => 1, .BossPractice => 2 }
+}
+
+/// Exact world and loadout state captured on boss arrival for instant Boss Practice rematches.
+pub struct BossSnapshot {
+    sector: u64 = 5,
+    start_level: u64 = 1,
+    difficulty: i32 = 1,
+    width: i64 = MIN_WIDTH,
+    height: i64 = MIN_HEIGHT,
+    seed: u64 = 1,
+    rng: std.rand.Rng,
+    upg_fire: u64 = 0,
+    upg_shield: u64 = 0,
+    upg_hull: u64 = 0,
+    upg_bombs: u64 = 0,
+    upg_blast: u64 = 0,
+    upg_engine: u64 = 0,
+    lives: u64 = 1,
+    shield: u64 = 0,
+    gun: u64 = 1,
+    gun_boost: u64 = 0,
+    fire_cd: u64 = 0,
+    gun_side: i64 = -1,
+    bombs: u64 = 0,
+    bomb_cd: u64 = 0,
+    credits: u64 = 0,
+    combo: u64 = 0,
+    combo_left: u64 = 0,
+    drop_cycle: u64 = 0,
+    drop_cd: u64 = 0,
+    overdrive: u64 = 0,
+    overdrive_left: u64 = 0,
+    ship_x: i64 = 0,
+    ship_y: i64 = 0,
+    safe: u64 = SAFE_STEPS,
+}
+
+pub fn BossSnapshot.from_world(w: World) -> BossSnapshot {
+    BossSnapshot {
+        sector: w.sector,
+        start_level: w.start_level,
+        difficulty: w.difficulty,
+        width: w.width,
+        height: w.height,
+        seed: w.seed,
+        rng: w.rng.clone(),
+        upg_fire: w.upg_fire,
+        upg_shield: w.upg_shield,
+        upg_hull: w.upg_hull,
+        upg_bombs: w.upg_bombs,
+        upg_blast: w.upg_blast,
+        upg_engine: w.upg_engine,
+        lives: w.lives,
+        shield: w.shield,
+        gun: w.gun,
+        gun_boost: w.gun_boost,
+        fire_cd: w.fire_cd,
+        gun_side: w.gun_side,
+        bombs: w.bombs,
+        bomb_cd: w.bomb_cd,
+        credits: w.credits,
+        combo: w.combo,
+        combo_left: w.combo_left,
+        drop_cycle: w.drop_cycle,
+        drop_cd: w.drop_cd,
+        overdrive: w.overdrive,
+        overdrive_left: w.overdrive_left,
+        ship_x: w.ship_x,
+        ship_y: w.ship_y,
+        safe: w.safe,
+    }
+}
+
+pub fn BossSnapshot.build_world(s: BossSnapshot) -> World {
+    let w = World.new(s.width, s.height, s.seed)
+    w.set_difficulty(s.difficulty)
+    w.sector = s.sector
+    w.start_level = s.start_level
+    w.lay_out()
+    w.rng = s.rng.clone()
+    w.upg_fire = s.upg_fire
+    w.upg_shield = s.upg_shield
+    w.upg_hull = s.upg_hull
+    w.upg_bombs = s.upg_bombs
+    w.upg_blast = s.upg_blast
+    w.upg_engine = s.upg_engine
+    w.lives = std.num.max(s.lives, 1)
+    w.shield = s.shield
+    w.gun = s.gun
+    w.gun_boost = s.gun_boost
+    w.fire_cd = s.fire_cd
+    w.gun_side = s.gun_side
+    w.bombs = s.bombs
+    w.bomb_cd = s.bomb_cd
+    w.credits = s.credits
+    w.combo = s.combo
+    w.combo_left = s.combo_left
+    w.drop_cycle = s.drop_cycle
+    w.drop_cd = s.drop_cd
+    w.overdrive = s.overdrive
+    w.overdrive_left = s.overdrive_left
+    w.ship_x = std.num.clamp(s.ship_x, 0, (w.width - SHIP_WIDTH) * CELL)
+    w.ship_y = std.num.clamp(s.ship_y, (w.height / 3) * CELL, (w.height - SHIP_HEIGHT - 1) * CELL)
+    w.warp = 0
+    w.safe = s.safe
+    w.sector_step = level_steps(s.sector)
+    w.call_boss()
+    w
+}
 
 /// How long a key press steers in a terminal that doesn't report key releases.
 priv const GLIDE_STEPS: u64 = 9
@@ -115,6 +231,24 @@ pub struct Game {
     toast_seq: u64 = 0,
     /// The run so far, for a replay.
     tape: Recorder = Recorder {},
+    /// Active run classification and Replay Theater / Boss Practice / Seeded Retry state.
+    run_mode: RunMode = .Ranked,
+    practice_won: bool = false,
+    last_replay: Option<Replay> = .None,
+    last_replay_level: u64 = 1,
+    last_replay_score: u64 = 0,
+    last_boss: Option<BossSnapshot> = .None,
+    replay_deck: Option<ReplayDeck> = .None,
+    replay_saved_until: u64 = 0,
+    replay_save_dir: str = "",
+    last_replay_path: str = "",
+    replay_dirty: bool = false,
+    replay_save_retry_at: u64 = 0,
+    replay_save_backoff: u64 = 0,
+    replay_export_pending: bool = false,
+    /// Monotonic counter incremented on every launch, retry, practice start, replay open, or seek
+    /// so displays flush stale ship interpolation, trails and camera smoothing.
+    world_epoch: u64 = 0,
 }
 
 pub fn Game.new(width: i64, height: i64, seed: u64) -> Game {
@@ -147,6 +281,9 @@ priv fn Game.launch(mut g: Game) {
     g.world = World.new(width, height, g.seed)
     g.world.set_difficulty(g.difficulty)
     g.world.start_at_faction(g.start_faction)
+    g.run_mode = .Ranked
+    g.practice_won = false
+    g.replay_deck = .None
     g.best = g.selected_score()
     g.start_best = g.best
     // Keys that are down already steer from the first step.
@@ -161,13 +298,280 @@ priv fn Game.launch(mut g: Game) {
     g.fresh = 0
     g.new_best = false
     g.toast_until = 0
+    g.world_epoch += 1
     g.world.ship_cue(.Launch)
     g.tape = Recorder.new(g.world)
     g.phase = .Playing
 }
 
+/// Whether Game Over effects and in-flight player shots have settled so actions are safe to accept.
+pub fn Game.over_ready(g: Game) -> bool { g.world.sparks.is_empty() && g.world.shots.is_empty() }
+
+/// Whether the player won a Boss Practice rematch.
+pub fn Game.practice_clear(g: Game) -> bool {
+    g.phase == .Over && g.run_mode == .BossPractice && (g.practice_won || (g.world.victory > 0 && g.world.boss_cleared))
+}
+
+/// Whether a recorded last flight is available for Replay Theater or Seeded Retry.
+pub fn Game.has_replay(g: Game) -> bool { g.last_replay is .Some(_) }
+
+/// Whether a captured boss-arrival snapshot is available for Boss Practice.
+pub fn Game.has_boss_practice(g: Game) -> bool { g.last_boss is .Some(_) }
+
+/// Whether an exact same-seed retry is available.
+pub fn Game.has_seeded_retry(g: Game) -> bool { g.last_replay is .Some(_) }
+
+/// Bitmask of Game Over post-flight options for HUDs:
+/// bit 0 = has_replay, bit 1 = has_boss_practice, bit 2 = has_seeded_retry, bit 3 = replay saved recently.
+pub fn Game.over_flags(g: Game) -> i32 {
+    let flags: i32 = 0
+    if g.has_replay() { flags |= 1 }
+    if g.has_boss_practice() { flags |= 2 }
+    if g.has_seeded_retry() { flags |= 4 }
+    if g.clock < g.replay_saved_until { flags |= 8 }
+    flags
+}
+
+/// Opens Replay Theater on `r`. Returns `false` without mutating `g` when `r` fails validation.
+/// `g.world` stays intact when entering from Game Over.
+pub fn Game.open_replay(mut g: Game, r: Replay, from_over: bool, standalone: bool, near_hit: bool) -> bool {
+    let .Some(deck) = ReplayDeck.try_open(r, from_over, standalone, near_hit) else { return false }
+    if g.phase == .Title && g.attract { g.end_demo() }
+    g.replay_deck = .Some(move deck)
+    g.phase = .Replay
+    g.upgrading = false
+    g.summary = false
+    g.held = Held {}
+    g.taps = Taps {}
+    g.mouse = .None
+    g.world.sounds.clear()
+    g.world_epoch += 1
+    true
+}
+
+/// Opens Replay Theater on the most recently completed or loaded ranked run.
+pub fn Game.open_last_replay(mut g: Game, near_hit: bool) -> bool {
+    let maybe: Option<Replay> = if g.last_replay is .Some(r) { .Some(r.clone()) } else { .None }
+    let .Some(r) = maybe else { return false }
+    let from_over = g.phase == .Over
+    g.open_replay(r, from_over, false, near_hit)
+}
+
+/// Exits Replay Theater back to Game Over or Title. Returns `true` when standalone `--replay` should quit.
+pub fn Game.close_replay(mut g: Game) -> bool {
+    if g.phase != .Replay { return false }
+    let (from_over, standalone) = if g.replay_deck is .Some(d) { (d.from_over, d.standalone) } else { (false, false) }
+    g.replay_deck = .None
+    g.world.sounds.clear()
+    g.held = Held {}
+    g.taps = Taps {}
+    g.mouse = .None
+    g.stirred = g.clock
+    g.world_epoch += 1
+    if standalone { return true }
+    g.phase = if from_over { .Over } else { .Title }
+    false
+}
+
+/// Applies a Replay Theater control slot (`0`=Rewind, `1`=Prev Mark, `2`=-5s, `3`=-15, `4`=Play/Pause,
+/// `5`=+1, `6`=+5s, `7`=Next Mark, `8`=Speed, `9`=Save .sfr, `10`=Exit, `100..=1100`=scrub permille).
+/// Returns `true` when standalone `--replay` should quit.
+pub fn Game.replay_slot_action(mut g: Game, slot: i32) -> bool {
+    if g.phase != .Replay { return false }
+    if slot == 10 { return g.close_replay() }
+    if slot == 9 {
+        g.replay_export_pending = true
+        return false
+    }
+    let .Some(deck) = std.mem.replace(mut g.replay_deck, .None) else { return false }
+    let seeked = false
+    if slot == 0 {
+        deck.seek_to(0)
+        seeked = true
+    } else if slot == 1 {
+        deck.jump_mark(-1)
+        seeked = true
+    } else if slot == 2 {
+        let goal = std.num.clamp(deck.pb.step.to_i64() - 300, 0, deck.replay.steps.to_i64()).to_u64()
+        deck.seek_to(goal)
+        seeked = true
+    } else if slot == 3 {
+        deck.step_by(-15)
+        seeked = true
+    } else if slot == 4 {
+        let was_done = deck.done
+        deck.toggle_pause()
+        if was_done { seeked = true }
+    } else if slot == 5 {
+        deck.step_by(1)
+        seeked = true
+    } else if slot == 6 {
+        let goal = std.num.clamp(deck.pb.step.to_i64() + 300, 0, deck.replay.steps.to_i64()).to_u64()
+        deck.seek_to(goal)
+        seeked = true
+    } else if slot == 7 {
+        deck.jump_mark(1)
+        seeked = true
+    } else if slot == 8 {
+        deck.speed_idx = (deck.speed_idx + 1) % 5
+        deck.subtick = 0
+    } else if slot >= 100 && slot <= 1100 {
+        let permille = (slot - 100).to_u64()
+        let target = deck.replay.steps * permille / 1000
+        deck.seek_to(target)
+        seeked = true
+    }
+    if seeked { g.world_epoch += 1 }
+    g.replay_deck = .Some(move deck)
+    false
+}
+
+/// Launches an unranked Boss Practice rematch from the most recently captured boss-arrival snapshot.
+pub fn Game.start_boss_practice(mut g: Game) -> bool {
+    let maybe: Option<BossSnapshot> = if g.last_boss is .Some(snap) { .Some(snap.clone()) } else { .None }
+    let .Some(snap) = maybe else { return false }
+    g.world = snap.build_world()
+    g.run_mode = .BossPractice
+    g.practice_won = false
+    g.replay_deck = .None
+    g.taps = Taps {}
+    g.bombed_step = std.u64.MAX
+    g.mouse = .None
+    g.attract = false
+    g.upgrading = false
+    g.summary = false
+    g.upgrade_pick = 0
+    g.counted = true
+    g.fresh = 0
+    g.new_best = false
+    g.toast_until = 0
+    g.world_epoch += 1
+    g.phase = .Playing
+    true
+}
+
+/// Launches an unranked exact same-seed retry using the last ranked run's seed, arena, Act and difficulty.
+pub fn Game.retry_same_seed(mut g: Game) -> bool {
+    let maybe: Option<Replay> = if g.last_replay is .Some(r) { .Some(r.clone()) } else { .None }
+    let .Some(r) = maybe else { return false }
+    g.world = r.start()
+    g.run_mode = .SeededRetry
+    g.practice_won = false
+    g.replay_deck = .None
+    g.best = g.selected_score()
+    g.start_best = g.best
+    g.taps = Taps {}
+    g.bombed_step = std.u64.MAX
+    g.mouse = .None
+    g.attract = false
+    g.upgrading = false
+    g.summary = false
+    g.upgrade_pick = 0
+    g.counted = true
+    g.fresh = 0
+    g.new_best = false
+    g.toast_until = 0
+    g.world_epoch += 1
+    g.world.ship_cue(.Launch)
+    g.tape = Recorder.new(g.world)
+    g.phase = .Playing
+    true
+}
+
+/// Loads a saved `last.sfr` replay from `path` on startup, validating playback and recording final stats.
+pub fn Game.load_last_replay(mut g: Game, path: str) -> bool needs { std.sys.Fs } {
+    g.last_replay_path = path.clone()
+    if path.is_empty() { return false }
+    let .Some(r) = Replay.load_file(path) else { return false }
+    let end_w = r.play()
+    if !r.is_valid_playback(end_w) { return false }
+    g.last_replay_level = level_number(end_w.sector)
+    g.last_replay_score = end_w.score
+    g.last_replay = .Some(move r)
+    g.replay_dirty = false
+    g.replay_save_backoff = 0
+    g.replay_save_retry_at = 0
+    true
+}
+
+/// Persists `g.last_replay` to `g.last_replay_path` when dirty, backing off on transient I/O errors
+/// and clearing `replay_dirty` immediately when a recording exceeds encoder/decoder bounds.
+pub fn Game.save_last_replay(mut g: Game) -> bool needs { std.sys.Fs } {
+    if !g.replay_dirty { return true }
+    if g.last_replay_path.is_empty() {
+        g.replay_dirty = false
+        g.replay_save_backoff = 0
+        g.replay_save_retry_at = 0
+        return true
+    }
+    if g.clock < g.replay_save_retry_at { return false }
+    let maybe: Option<Replay> = if g.last_replay is .Some(r) { .Some(r.clone()) } else { .None }
+    let .Some(r) = maybe else {
+        g.replay_dirty = false
+        g.replay_save_backoff = 0
+        g.replay_save_retry_at = 0
+        return true
+    }
+    match r.save_file_checked(g.last_replay_path) {
+        .Saved => {
+            g.replay_dirty = false
+            g.replay_save_backoff = 0
+            g.replay_save_retry_at = 0
+            if g.save_warning == "COULD NOT SAVE LAST.SFR" {
+                g.save_warning = ""
+                g.save_warn_until = 0
+            }
+            true
+        }
+        .Unencodable => {
+            g.replay_dirty = false
+            g.replay_save_backoff = 0
+            g.replay_save_retry_at = 0
+            g.save_warning = "REPLAY TOO LARGE TO SAVE"
+            g.save_warn_until = g.clock + 240
+            false
+        }
+        .IoFailed => {
+            g.replay_save_backoff = if g.replay_save_backoff == 0 { 60 } else { std.num.min(g.replay_save_backoff * 2, 3600) }
+            g.replay_save_retry_at = g.clock + g.replay_save_backoff
+            g.save_warning = "COULD NOT SAVE LAST.SFR"
+            g.save_warn_until = g.clock + 240
+            false
+        }
+    }
+}
+
+/// Exports the active replay (in Theater) or last ranked replay to `g.replay_save_dir` as a `.sfr` file.
+pub fn Game.export_replay(mut g: Game) -> Option<str> needs { std.sys.Fs } {
+    g.replay_export_pending = false
+    if g.replay_save_dir.is_empty() { return .None }
+    let (maybe_r, level, score): (Option<Replay>, u64, u64) = if g.phase == .Replay {
+        if g.replay_deck is .Some(d) {
+            (.Some(d.replay.clone()), d.final_level, d.final_score)
+        } else { (.None, 1u64, 0u64) }
+    } else if g.last_replay is .Some(r) {
+        (.Some(r.clone()), g.last_replay_level, g.last_replay_score)
+    } else {
+        (.None, 1u64, 0u64)
+    }
+    let .Some(r) = maybe_r else { return .None }
+    let name = "starfall_s${r.seed}_lv${level}_${score}.sfr"
+    let path = std.path.join(g.replay_save_dir, name)
+    if !r.save_file(path) { return .None }
+    g.replay_saved_until = g.clock + 180
+    if g.replay_deck is .Some(_) {
+        let .Some(deck) = std.mem.replace(mut g.replay_deck, .None) else { return .Some(path) }
+        deck.saved_msg = "SAVED $name"
+        deck.saved_until = g.clock + 180
+        g.replay_deck = .Some(move deck)
+    }
+    .Some(path)
+}
+
 /// Puts the run being played into the records, once: when it ends, or when the player leaves it.
+/// Unranked modes (`SeededRetry`, `BossPractice`) never mutate profile records or `last_replay`.
 pub fn Game.finish_run(mut g: Game) {
+    if g.run_mode != .Ranked { return }
     if g.counted { return }
     g.counted = true
     g.fresh |= g.medals_since(g.profile.medals)
@@ -176,9 +580,17 @@ pub fn Game.finish_run(mut g: Game) {
     let _ = g.profile.record(g.world)
     g.note_best()
     g.unsaved = true
+    let r = g.replay()
+    g.last_replay = .Some(move r)
+    g.last_replay_level = level_number(g.display_sector())
+    g.last_replay_score = g.world.score
+    g.replay_save_backoff = 0
+    g.replay_save_retry_at = 0
+    g.replay_dirty = true
 }
 
 priv fn Game.note_best(mut g: Game) {
+    if g.run_mode != .Ranked { return }
     g.best = std.num.max(g.best, g.world.score)
     g.new_best = g.world.score > g.start_best
 }
@@ -214,6 +626,7 @@ priv fn Game.medals_since(g: Game, had: u64) -> u64 {
 
 /// Tells of a medal the moment it is won, one at a time.
 priv fn Game.watch_medals(mut g: Game) {
+    if g.run_mode != .Ranked { return }
     if g.clock < g.toast_until { return }
     let won = g.medals_since(g.profile.medals | g.fresh)
     if won == 0 { return }
@@ -232,6 +645,9 @@ priv fn Game.watch_medals(mut g: Game) {
 pub fn Game.to_title(mut g: Game) {
     g.finish_run()
     g.phase = .Title
+    g.run_mode = .Ranked
+    g.practice_won = false
+    g.replay_deck = .None
     g.upgrading = false
     g.summary = false
     g.taps = Taps {}
@@ -320,8 +736,9 @@ priv fn Game.request_bomb(mut g: Game) -> bool {
     false
 }
 
-/// Slot index representing the Ship Upgrade Bay's Launch button (slots 0..5 are the 6 systems).
+/// Slot indices representing the Ship Upgrade Bay's Launch (`6`) and Cancel Upgrade (`7`) buttons.
 pub const HANGAR_LAUNCH: i32 = 6
+pub const HANGAR_CANCEL: i32 = 7
 
 /// First affordable upgrade slot (`0..=5`), or `HANGAR_LAUNCH` when nothing can be bought.
 priv fn first_affordable_slot(w: World) -> i32 {
@@ -331,13 +748,31 @@ priv fn first_affordable_slot(w: World) -> i32 {
     HANGAR_LAUNCH
 }
 
-/// Buys one Ship Upgrade Bay system (`0..=5`) or launches (`6`), recording the action in the replay.
+/// Cancels and refunds the upgrade installed during the current hangar dock, recording it in the replay.
+pub fn Game.cancel_upgrade(mut g: Game) -> bool {
+    if !g.world.can_cancel_upgrade() { return false }
+    let prev = g.world.hangar_slot.to_i32()
+    g.check_tape()
+    g.tape.cancel_upgrade()
+    if g.world.cancel_upgrade() {
+        g.upgrade_pick = prev
+        return true
+    }
+    false
+}
+
+/// Buys one Ship Upgrade Bay system (`0..=5`), launches (`6`), or cancels the dock's upgrade (`7`),
+/// recording every state-mutating action in the replay.
 pub fn Game.choose_upgrade(mut g: Game, choice: u64) {
     if g.summary {
         // This press confirms the loop. Never spend an upgrade with the same input.
         g.summary = false
         g.opened = g.clock
         g.upgrade_pick = first_affordable_slot(g.world)
+        return
+    }
+    if choice == HANGAR_CANCEL.to_u64() {
+        let _ = g.cancel_upgrade()
         return
     }
     if choice >= UPGRADE_COUNT {
@@ -349,6 +784,11 @@ pub fn Game.choose_upgrade(mut g: Game, choice: u64) {
         return
     }
     g.upgrade_pick = choice.to_i32()
+    // Clicking or confirming the already-installed card in this dock ALWAYS cancels it back!
+    if g.world.can_cancel_upgrade() && g.world.hangar_slot == choice.to_i64() {
+        let _ = g.cancel_upgrade()
+        return
+    }
     if !g.world.can_buy_upgrade(choice) { return }
     g.check_tape()
     g.tape.upgrade(choice)
@@ -370,9 +810,11 @@ pub fn Game.start_demo(mut g: Game) {
     w.upg_fire = 2
     w.upg_shield = 2
     w.upg_hull = 2
+    w.upg_bombs = 1
     w.lives = w.max_lives()
-    w.gun = 3
+    w.gun = w.base_gun()
     w.shield = w.max_shield()
+    w.bombs = w.max_bombs()
     w.lay_out()
     if is_boss_level(w.sector) { w.sector_step = level_steps(w.sector) - 150 }
     w.say(sector_name(w.sector), 110)
@@ -380,6 +822,7 @@ pub fn Game.start_demo(mut g: Game) {
     g.demos += 1
     g.attract = true
     g.demo_ends = g.clock + DEMO_STEPS
+    g.world_epoch += 1
 }
 
 /// Back to the quiet title.
@@ -388,6 +831,7 @@ priv fn Game.end_demo(mut g: Game) {
     g.demo_ends = FOREVER
     g.stirred = g.clock
     g.world = World.new(g.frame.width, g.frame.height, g.seed)
+    g.world_epoch += 1
 }
 
 /// One step of the demo. It is silent, and ends when its time is up or its ship is lost.
@@ -433,6 +877,11 @@ pub fn Game.pause(mut g: Game) {
     g.taps = Taps {}
     g.mouse = .None
     if g.phase == .Playing { g.phase = .Paused }
+    else if g.phase == .Replay && g.replay_deck is .Some(_) {
+        let .Some(deck) = std.mem.replace(mut g.replay_deck, .None) else { return }
+        deck.paused = true
+        g.replay_deck = .Some(move deck)
+    }
 }
 
 /// Moves the game on by one frame.
@@ -444,6 +893,20 @@ pub fn Game.tick(mut g: Game) {
         .Playing => {
             if g.upgrading { return }
             if g.world.upgrade_pending && !g.world.is_over() {
+                if g.run_mode == .BossPractice {
+                    g.world.upgrade_pending = false
+                    if g.world.sector > 1 { g.world.sector -= 1 }
+                    g.world.shots.clear()
+                    g.world.sparks.clear()
+                    g.world.lean = 0
+                    g.taps = Taps {}
+                    g.mouse = .None
+                    g.world.say("* PRACTICE CLEAR! *", 180)
+                    g.practice_won = true
+                    g.phase = .Over
+                    g.ended = g.clock
+                    return
+                }
                 // Keys stay held through the hangar: their releases are seen there too.
                 g.upgrading = true
                 g.opened = g.clock
@@ -454,25 +917,40 @@ pub fn Game.tick(mut g: Game) {
                 if g.world.campaign_won && level_number(g.world.sector) == 1 {
                     g.summary = true
                     g.toast_until = 0
-                    g.note_best()
-                    g.fresh |= g.medals_since(g.profile.medals)
-                    g.profile.milestones(g.world)
-                    g.profile.medals |= g.fresh
-                    g.unsaved = true
+                    if g.run_mode == .Ranked {
+                        g.note_best()
+                        g.fresh |= g.medals_since(g.profile.medals)
+                        g.profile.milestones(g.world)
+                        g.profile.medals |= g.fresh
+                        g.unsaved = true
+                    }
                 }
                 return
             }
             let steer = g.consume_steer()
             g.check_tape()
             g.tape.step(steer)
+            let was_boss = g.world.boss_called
             g.world.advance(steer)
+            if !was_boss && g.world.boss_called && g.run_mode != .BossPractice {
+                g.last_boss = .Some(BossSnapshot.from_world(g.world))
+            }
             g.watch_medals()
         }
         .Over => {
+            if g.practice_won && !g.world.is_over() {
+                // Surviving Boss Practice clear already finished its celebration; freeze combat
+                // so the living ship cannot resume auto-firing and lock out rematch controls.
+                g.world.drift()
+                return
+            }
             // Shots still in the air can score, so the recording ends with the last of them.
             let steer = g.consume_steer()
             if !g.world.shots.is_empty() { g.tape.step(steer) }
             g.world.advance(steer)
+            if g.run_mode == .BossPractice && g.world.victory > 0 && g.world.boss_cleared {
+                g.practice_won = true
+            }
             g.note_best()
             if g.world.shots.is_empty() { g.finish_run() }
         }
@@ -483,6 +961,16 @@ pub fn Game.tick(mut g: Game) {
         .Catalog => {
             g.world.drift()
             if g.cat_pulse > 0 { g.cat_pulse -= 1 }
+        }
+        .Replay => {
+            g.world.sounds.clear()
+            if g.replay_deck is .Some(_) {
+                let .Some(deck) = std.mem.replace(mut g.replay_deck, .None) else { return }
+                let _ = deck.step_frame()
+                for e in deck.world.sounds { g.world.sounds.push(e) }
+                deck.world.sounds.clear()
+                g.replay_deck = .Some(move deck)
+            }
         }
         .Paused => {}
     }
@@ -500,14 +988,14 @@ priv fn lower(code: u32) -> u32 { if code >= 65 && code <= 90 { code + 32 } else
 pub fn Game.on_event(mut g: Game, ev: terminal.Event) -> tui.Action {
     match ev {
         terminal.Event.Key { code, mods, kind, key, .. } => {
-            if mods & terminal.MOD_CTRL != 0 {
-                return if lower(code) == 'c' && kind != terminal.KEY_RELEASE { .Quit } else { .None }
-            }
-            // A release types nothing, so it's matched by its key.
+            // A release types nothing, so it's matched by its key even when Ctrl is held.
             if kind == terminal.KEY_RELEASE {
                 g.has_releases = true
-                g.on_steer_key(lower(if key != 0 { key } else { code }), 0)
+                let _ = g.on_steer_key(lower(if key != 0 { key } else { code }), 0)
                 return .None
+            }
+            if mods & terminal.MOD_CTRL != 0 {
+                return if lower(code) == 'c' { .Quit } else { .None }
             }
             g.on_key(lower(code), kind == terminal.KEY_REPEAT)
         }
@@ -517,12 +1005,17 @@ pub fn Game.on_event(mut g: Game, ev: terminal.Event) -> tui.Action {
         }
         terminal.Event.Mouse { kind, button, col, row, .. } => {
             g.stirred = g.clock
+            if g.phase == .Replay { return .None }
             let cell = CELL.to_f32() / g.frame.zoom
             let mx = ((col.to_f32() + 0.5 - g.frame.left) * cell).to_i64()
             let my = ((row.to_f32() + 0.5 - g.frame.top) * cell).to_i64()
             if g.phase == .Playing && g.upgrading {
                 if g.summary {
                     if kind == terminal.MOUSE_PRESS && button == 0 && g.hangar_ready() { g.choose_upgrade(0) }
+                    return .Redraw
+                }
+                if kind == terminal.MOUSE_PRESS && button == 2 && g.hangar_ready() {
+                    let _ = g.cancel_upgrade()
                     return .Redraw
                 }
                 let cols = if g.term_cols > 0 { g.term_cols } else { g.frame.width + 2 }
@@ -535,7 +1028,9 @@ pub fn Game.on_event(mut g: Game, ev: terminal.Event) -> tui.Action {
                 }
                 return .Redraw
             }
-            if g.phase == .Playing { g.mouse = .Some((mx, my)) }
+            if g.phase == .Playing && (kind == terminal.MOUSE_MOVE || g.mouse is .Some(_)) {
+                g.mouse = .Some((mx, my))
+            }
             if kind == terminal.MOUSE_PRESS && button == 0 {
                 if g.phase == .Playing { let _ = g.request_bomb() } else { g.go() }
             }
@@ -554,10 +1049,33 @@ priv fn Game.go(mut g: Game) {
     match g.phase {
         .Title => g.launch()
         .Paused => g.phase = .Playing
-        // Lets the last explosion play, and stops a bomb press from skipping the score.
-        .Over => if g.world.sparks.is_empty() { g.finish_run(); g.launch() }
-        .Playing | .Catalog => {}
+        // Lets the last explosion and in-flight shots finish before accepting a relaunch.
+        .Over => if g.over_ready() {
+            if g.run_mode == .BossPractice {
+                let _ = g.start_boss_practice()
+            } else if g.run_mode == .SeededRetry {
+                let _ = g.retry_same_seed()
+            } else {
+                g.finish_run()
+                g.launch()
+            }
+        }
+        .Playing | .Catalog | .Replay => {}
     }
+}
+
+/// Steps Hangar Left/Right focus in visual order: `[0, 1, 2, 3, 4, 5, CANCEL(7), LAUNCH(6)]`.
+priv fn hangar_step_horiz(pick: i32, dir: i32, can_cancel: bool) -> i32 {
+    if !can_cancel {
+        let count: i32 = 7
+        return (std.num.clamp(pick, 0, count - 1) + count + dir) % count
+    }
+    let order: [i32; 8] = [0, 1, 2, 3, 4, 5, HANGAR_CANCEL, HANGAR_LAUNCH]
+    let pos: i32 = 0
+    for i in 0..8u64 {
+        if order[i] == pick { pos = i.to_i32(); break }
+    }
+    order[((pos + 8 + dir) % 8).to_u64()]
 }
 
 /// Whether `code` is a directional steering key.
@@ -600,9 +1118,96 @@ priv fn Game.note_tap(mut g: Game, code: u32) {
 
 priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
     g.stirred = g.clock
-    if g.phase == .Title && g.attract && code != 'q' && code != ' ' && code != terminal.KEY_ENTER && code != 'k' {
+    if g.phase == .Title && g.attract && code != 'q' && code != ' ' && code != terminal.KEY_ENTER && code != 'k' && code != 'l' {
         g.end_demo()
         return .Redraw
+    }
+    if g.phase == .Replay {
+        let repeatable = code == 'a' || code == terminal.KEY_LEFT || code == 'd' || code == terminal.KEY_RIGHT
+            || code == ',' || code == '.' || code == '[' || code == ']'
+            || code == 'w' || code == terminal.KEY_UP || code == 's' || code == terminal.KEY_DOWN
+        if is_repeat && !repeatable { return .None }
+        if code == 'q' { return .Quit }
+        if code == terminal.KEY_ESCAPE || code == 't' {
+            return if g.replay_slot_action(10) { .Quit } else { .Redraw }
+        }
+        if code == ' ' || code == terminal.KEY_ENTER {
+            let _ = g.replay_slot_action(4)
+            return .Redraw
+        }
+        if code == 'a' || code == terminal.KEY_LEFT {
+            let _ = g.replay_slot_action(2)
+            return .Redraw
+        }
+        if code == 'd' || code == terminal.KEY_RIGHT {
+            let _ = g.replay_slot_action(6)
+            return .Redraw
+        }
+        if code == ',' {
+            let _ = g.replay_slot_action(3)
+            return .Redraw
+        }
+        if code == '.' {
+            let _ = g.replay_slot_action(5)
+            return .Redraw
+        }
+        if code == '[' {
+            let _ = g.replay_slot_action(1)
+            return .Redraw
+        }
+        if code == ']' {
+            let _ = g.replay_slot_action(7)
+            return .Redraw
+        }
+        if code == 'w' || code == terminal.KEY_UP || code == 's' || code == terminal.KEY_DOWN {
+            let delta: i32 = if code == 'w' || code == terminal.KEY_UP { 1 } else { -1 }
+            if g.replay_deck is .Some(_) {
+                let .Some(deck) = std.mem.replace(mut g.replay_deck, .None) else { return .Redraw }
+                deck.cycle_speed(delta)
+                g.replay_deck = .Some(move deck)
+            }
+            return .Redraw
+        }
+        if code == 8 || code == 127 {
+            let _ = g.replay_slot_action(0)
+            return .Redraw
+        }
+        if code == 'x' {
+            let _ = g.replay_slot_action(9)
+            return .Redraw
+        }
+        if code >= '1' && code <= '4' {
+            let delta: i32 = if code == '1' || code == '3' { -1 } else { 1 }
+            if code <= '2' { g.music_volume = std.num.clamp(g.music_volume + delta, 0, 10) }
+            else { g.effects_volume = std.num.clamp(g.effects_volume + delta, 0, 10) }
+            g.mix_until = g.clock + 100
+            g.sound_until = 0
+            return .Redraw
+        }
+        if code == 'm' {
+            g.mix_until = 0
+            g.sound = match g.sound { .All => .Effects, .Effects => .Silent, .Silent => .All }
+            g.sound_until = g.clock + 100
+            return .Redraw
+        }
+        if code == 'o' {
+            g.soundtrack = (g.soundtrack + 1) % 2
+            g.ost_until = g.clock + 120
+            g.unsaved = true
+            return .Redraw
+        }
+        if code == 'r' {
+            g.reduced_motion = !g.reduced_motion
+            g.motion_until = g.clock + 100
+            g.unsaved = true
+            return .Redraw
+        }
+        if code == 'v' {
+            g.classic = !g.classic
+            g.picked = true
+            return .Redraw
+        }
+        return .None
     }
     if g.phase == .Catalog {
         if is_repeat && code != terminal.KEY_UP && code != terminal.KEY_DOWN && code != 'w' && code != 's' { return .None }
@@ -697,20 +1302,33 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
             if g.hangar_ready() { g.choose_upgrade(UPGRADE_COUNT) }
             return .Redraw
         }
+        if code == 8 || code == 127 || code == 'u' || code == 'x' {
+            if g.hangar_ready() { let _ = g.cancel_upgrade() }
+            return .Redraw
+        }
+        let can_cancel = g.world.can_cancel_upgrade()
         if code == terminal.KEY_LEFT || code == 'a' {
-            g.upgrade_pick = (g.upgrade_pick + 6) % 7
+            g.upgrade_pick = hangar_step_horiz(g.upgrade_pick, -1, can_cancel)
             return .Redraw
         }
         if code == terminal.KEY_RIGHT || code == 'd' {
-            g.upgrade_pick = (g.upgrade_pick + 1) % 7
+            g.upgrade_pick = hangar_step_horiz(g.upgrade_pick, 1, can_cancel)
             return .Redraw
         }
         if code == terminal.KEY_UP || code == 'w' {
-            g.upgrade_pick = if g.upgrade_pick == HANGAR_LAUNCH { 4 } else if g.upgrade_pick >= 2 { g.upgrade_pick - 2 } else { HANGAR_LAUNCH }
+            g.upgrade_pick = if g.upgrade_pick == HANGAR_CANCEL { 4 }
+                else if g.upgrade_pick == HANGAR_LAUNCH { if can_cancel { 5 } else { 4 } }
+                else if g.upgrade_pick >= 2 { g.upgrade_pick - 2 }
+                else if can_cancel && g.upgrade_pick == 0 { HANGAR_CANCEL }
+                else { HANGAR_LAUNCH }
             return .Redraw
         }
         if code == terminal.KEY_DOWN || code == 's' {
-            g.upgrade_pick = if g.upgrade_pick == HANGAR_LAUNCH { 0 } else if g.upgrade_pick < 4 { g.upgrade_pick + 2 } else { HANGAR_LAUNCH }
+            g.upgrade_pick = if g.upgrade_pick == HANGAR_CANCEL { 0 }
+                else if g.upgrade_pick == HANGAR_LAUNCH { if can_cancel { 1 } else { 0 } }
+                else if g.upgrade_pick < 4 { g.upgrade_pick + 2 }
+                else if can_cancel && g.upgrade_pick == 4 { HANGAR_CANCEL }
+                else { HANGAR_LAUNCH }
             return .Redraw
         }
         if code == ' ' || code == terminal.KEY_ENTER {
@@ -732,6 +1350,28 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
     if g.phase == .Title && code == 'k' {
         g.open_catalog()
         return .Redraw
+    }
+    if g.phase == .Title && code == 'l' {
+        if g.open_last_replay(false) { return .Redraw }
+        return .None
+    }
+    if g.phase == .Over && g.over_ready() {
+        if code == 'l' {
+            if g.open_last_replay(true) { return .Redraw }
+            return .None
+        }
+        if code == 'b' {
+            if g.start_boss_practice() { return .Redraw }
+            return .None
+        }
+        if code == 'e' {
+            if g.retry_same_seed() { return .Redraw }
+            return .None
+        }
+        if code == 'x' {
+            if g.has_replay() { g.replay_export_pending = true; return .Redraw }
+            return .None
+        }
     }
     if (g.phase == .Title || g.phase == .Over) && (code == 9 || code == 'g') {
         g.difficulty = (g.difficulty + 1) % 3
@@ -782,6 +1422,7 @@ priv fn Game.on_key(mut g: Game, code: u32, is_repeat: bool) -> tui.Action {
             .Over => if code == terminal.KEY_ESCAPE { g.to_title() }
             .Title => return if code == 'p' { .None } else { .Quit }
             .Catalog => g.close_catalog()
+            .Replay => if g.close_replay() { return .Quit }
         }
     }
     if code == ' ' || code == terminal.KEY_ENTER {

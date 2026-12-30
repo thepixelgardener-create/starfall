@@ -13,6 +13,7 @@ live in [`docs/invariants.md`](../invariants.md).
 | [0005](0005-sdl3-audio-stream.md) | Play audio via SDL3 stream inside the isolated mixer child | Accepted |
 | [0006](0006-campaign-overdrive-direction.md) | Four-faction 100-level campaign and Overdrive combat direction | Accepted |
 | [0007](0007-flight-feedback.md) | Teach wing passes in flight and separate campaign records | Accepted |
+| [0008](0008-replay-theater-and-practice.md) | Replay Theater, Boss Practice and Seeded Retry with unranked isolation | Accepted |
 
 ## Adding a decision
 

@@ -2,26 +2,72 @@
 namespace starfall
 
 /// The same as in `package.blood`.
-pub const GAME_VERSION: str = "0.22"
+pub const GAME_VERSION: str = "0.23"
 priv const FRAME_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND
 priv const USAGE: str = "Usage: starfall [option]
 
-  (none)        play in a full screen window, or in the terminal where there is no display
-  --windowed    play in a window
-  --terminal    play in the terminal
+  (none)              play in a full screen window, or in the terminal where there is no display
+  --windowed          play in a window
+  --terminal          play in the terminal
   --benchmark         render a fixed scene off the clock and print how long a frame takes
   --export-models DIR export all built-in 3D models to DIR as .sfbm files for Blender
+  --replay FILE       open a saved .sfr replay in Replay Theater
+  --replay-check FILE deterministically verify a saved .sfr replay and print its summary
   --version           print the version
   --help              print this"
 
-pub fn profile_path() -> str needs { std.sys.Env } {
+priv fn state_dir() -> str needs { std.sys.Env } {
     if std.sys.Env.var("XDG_STATE_HOME") is .Some(dir) && !dir.is_empty() {
-        return "${dir}/starfall/profile.txt"
+        return "${dir}/starfall"
     }
     if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() {
-        return "${home}/.local/state/starfall/profile.txt"
+        return "${home}/.local/state/starfall"
     }
     ""
+}
+
+pub fn profile_path() -> str needs { std.sys.Env } {
+    let dir = state_dir()
+    if dir.is_empty() { "" } else { "${dir}/profile.txt" }
+}
+
+pub fn last_replay_path() -> str needs { std.sys.Env } {
+    let dir = state_dir()
+    if dir.is_empty() { "" } else { "${dir}/last.sfr" }
+}
+
+pub fn replay_dir() -> str needs { std.sys.Env } {
+    let dir = state_dir()
+    if dir.is_empty() { "" } else { "${dir}/replays" }
+}
+
+/// Formats the deterministic one-line summary emitted by `--replay-check FILE`.
+pub fn replay_check_summary(r: Replay, w: World) -> str {
+    let h = w.last_hazard.label(w.sector)
+    let hazard = if h.is_empty() { "NONE" } else { h }
+    "SFR11 | seed ${r.seed} | act ${level_faction(w.start_level).act_roman()} | level ${level_number(w.sector)} | score ${w.score} | grazes ${w.grazes} | bosses ${w.bosses_beaten} | hazard $hazard"
+}
+
+/// Reads a required CLI path operand at `next_idx`, rejecting missing, empty, or flag-like values.
+priv fn next_path_arg(args: Vec<str>, next_idx: u64) -> Option<str> {
+    if next_idx >= args.len() { return .None }
+    let val = args[next_idx]
+    if val.is_empty() || val.starts_with("-") { return .None }
+    .Some(val.clone())
+}
+
+/// Headless deterministic verifier for `--replay-check FILE`.
+priv fn run_replay_check(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(r) = Replay.load_file(path) else {
+        std.sys.Stdio.eprintln("starfall: invalid or unreadable replay '$path'")
+        return 1
+    }
+    let w = r.play()
+    if !r.is_valid_playback(w) {
+        std.sys.Stdio.eprintln("starfall: replay '$path' contains invalid dock actions")
+        return 1
+    }
+    print_line(replay_check_summary(r, w))
 }
 
 pub fn main() -> u8 {
@@ -30,11 +76,53 @@ pub fn main() -> u8 {
         terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup,
         std.tasks.PoolTasks, AudioSys, Video,
     } {
-        let arg = std.sys.Env.arg(0) ?? ""
-        if arg == "--help" || arg == "-h" { return print_line(USAGE) }
-        if arg == "--version" { return print_line("starfall $GAME_VERSION") }
-        if arg == "--export-models" {
-            let dir = std.sys.Env.arg(1) ?? "assets/models/builtin"
+        let args = std.os.args()
+        let show_help = false
+        let show_version = false
+        let want_windowed = false
+        let want_terminal = false
+        let want_benchmark = false
+        let export_dir: Option<str> = .None
+        let replay_file: Option<str> = .None
+        let replay_check_file: Option<str> = .None
+        let i: u64 = 0
+        while i < args.len() {
+            let arg = args[i]
+            if arg == "--help" || arg == "-h" { show_help = true }
+            else if arg == "--version" { show_version = true }
+            else if arg == "--windowed" { want_windowed = true }
+            else if arg == "--terminal" { want_terminal = true }
+            else if arg == "--benchmark" { want_benchmark = true }
+            else if arg == "--export-models" {
+                let .Some(dir) = next_path_arg(args, i + 1) else {
+                    std.sys.Stdio.eprintln("starfall: --export-models needs a directory path\n\n$USAGE")
+                    return 2
+                }
+                i += 1
+                export_dir = .Some(move dir)
+            } else if arg == "--replay" {
+                let .Some(path) = next_path_arg(args, i + 1) else {
+                    std.sys.Stdio.eprintln("starfall: --replay needs a file path\n\n$USAGE")
+                    return 2
+                }
+                i += 1
+                replay_file = .Some(move path)
+            } else if arg == "--replay-check" {
+                let .Some(path) = next_path_arg(args, i + 1) else {
+                    std.sys.Stdio.eprintln("starfall: --replay-check needs a file path\n\n$USAGE")
+                    return 2
+                }
+                i += 1
+                replay_check_file = .Some(move path)
+            } else {
+                std.sys.Stdio.eprintln("starfall: there is no option '$arg'\n\n$USAGE")
+                return 2
+            }
+            i += 1
+        }
+        if show_help { return print_line(USAGE) }
+        if show_version { return print_line("starfall $GAME_VERSION") }
+        if export_dir is .Some(dir) {
             let models = Models.new()
             let count = models.export_dir(dir)
             if count == 0 {
@@ -43,13 +131,26 @@ pub fn main() -> u8 {
             }
             return print_line("exported $count models to $dir")
         }
-        if arg != "" && arg != "--terminal" && arg != "--windowed" && arg != "--benchmark" {
-            std.sys.Stdio.eprintln("starfall: there is no option '$arg'\n\n$USAGE")
-            return 2
+        if replay_check_file is .Some(path) {
+            return run_replay_check(path)
         }
-        if arg != "--terminal" {
-            let code = run_video(arg)
-            if code != 2 || arg != "" { return code }
+        let initial_replay: Option<Replay> = if replay_file is .Some(path) {
+            let .Some(loaded) = Replay.load_file(path) else {
+                std.sys.Stdio.eprintln("starfall: invalid or unreadable replay '$path'")
+                return 1
+            }
+            if ReplayDeck.try_open(loaded, false, true, false) is .None {
+                std.sys.Stdio.eprintln("starfall: replay '$path' contains invalid dock actions")
+                return 1
+            }
+            .Some(move loaded)
+        } else {
+            .None
+        }
+        if !want_terminal {
+            let video_arg = if want_benchmark { "--benchmark" } else if want_windowed { "--windowed" } else { "" }
+            let code = run_video(video_arg, initial_replay)
+            if code != 2 || !video_arg.is_empty() { return code }
         }
         if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
             std.sys.Stdio.eprintln("starfall: this game needs a terminal")
@@ -65,9 +166,21 @@ pub fn main() -> u8 {
         let game = Game.new(MIN_WIDTH, MIN_HEIGHT, std.sys.Clock.now())
         let path = profile_path()
         if !path.is_empty() { let _ = game.load(path) }
+        game.replay_save_dir = replay_dir()
+        let _ = game.load_last_replay(last_replay_path())
+        if initial_replay is .Some(r) {
+            if !game.open_replay(r, false, true, false) {
+                player.stop()
+                let _ = terminal.WakeChannel.close(move wake)
+                let _ = terminal.Host.close(move host)
+                std.sys.Stdio.eprintln("starfall: replay contains invalid dock actions")
+                return 1
+            }
+        }
         play(mut rt, mut host, wake, mut game, path, mut player)
         // A run that is left halfway counts too.
         game.finish_run()
+        if game.replay_dirty { let _ = game.save_last_replay() }
         let saved = game.save(path)
         player.stop()
         let _ = terminal.WakeChannel.close(move wake)
@@ -105,7 +218,9 @@ priv fn play(mut rt: tui.Runtime<()>, mut host: terminal.Host, wake: terminal.Wa
             rt.step_host_bytes([], false, host.now(), mut events)
             for ev in events {
                 let _ = rt.route_event(ev)
-                if game.on_event(ev) == .Quit { return }
+                let act = game.on_event(ev)
+                if game.replay_export_pending { let _ = game.export_replay() }
+                if act == .Quit { return }
             }
             if host.now() >= due { break }
         }
@@ -123,6 +238,8 @@ priv fn play(mut rt: tui.Runtime<()>, mut host: terminal.Host, wake: terminal.Wa
                 due += FRAME_NS
             }
         }
+        if game.replay_dirty { let _ = game.save_last_replay() }
+        if game.replay_export_pending { let _ = game.export_replay() }
         if game.save_due() { let _ = game.save(path) }
     }
 }

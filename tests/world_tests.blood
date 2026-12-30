@@ -189,12 +189,13 @@ test "ahead and back the thrust builds up to one and a half times what it was, b
         // Better thrusters take it farther in the same time.
         assert from - w.ship_y > least
         least = from - w.ship_y
-        // Thrown about, it flies back as hard at once, and let go it stands still.
+        // Reversing direction resets vertical run-up to a crisp initial tap; letting go stops cleanly.
         let y = w.ship_y
         w.advance(Steer { y: 1 })
-        assert w.ship_y - y == last
+        assert w.ship_y - y == CELL / 4 * (100 + level.to_i64() * 12) / 100
+        let y2 = w.ship_y
         w.advance(Steer {})
-        assert w.ship_y - y == last
+        assert w.ship_y == y2
         // Nor does it remember the thrust of a key while the mouse flies it.
         for _ in 0..12 { w.advance(Steer { y: 1 }) }
         let here = (w.ship_x + SHIP_WIDTH * CELL / 2, w.ship_y + SHIP_HEIGHT * CELL / 2)
@@ -221,9 +222,10 @@ test "a shot costs the shield first, then a ship, and then it is safe for a whil
     assert w.shield == 0 && w.lives == 3 && w.safe > 0
     w.safe = 0
     w.gun = 3
+    w.gun_boost = 300
     w.foe_shots.push(aimed(w))
     w.advance(Steer {})
-    assert w.lives == 2 && w.gun == 2
+    assert w.lives == 2 && w.gun == 3 && w.gun_boost == 0
     w.foe_shots.push(aimed(w))
     w.advance(Steer {})
     assert w.lives == 2
@@ -238,6 +240,8 @@ test "a shot past the wing tip misses" {
 
 test "a rock breaks into three pebbles" {
     let w = quiet()
+    w.upg_bombs = 1
+    w.bombs = 1
     w.foes.push(foe(.Rock, 30, 5, 5))
     assert w.bomb()
     assert w.foes.len() == 3
@@ -246,6 +250,8 @@ test "a rock breaks into three pebbles" {
 
 test "a bomb clears small foes and shots within blast radius and hurts a boss" {
     let w = quiet()
+    w.upg_bombs = 1
+    w.bombs = 1
     w.upg_blast = MAX_UPGRADE
     w.foes.push(foe(.Scout, 5, 5, 1))
     w.foes.push(foe(.Gunner, 20, 5, 4))
@@ -256,6 +262,8 @@ test "a bomb clears small foes and shots within blast radius and hurts a boss" {
     assert w.foe_shots.is_empty() && w.bombs == 0 && w.bomb_cd == w.bomb_cooldown_steps()
     // Base localized bomb leaves out-of-range foes untouched and triggers cooldown.
     let local = quiet()
+    local.upg_bombs = 1
+    local.bombs = 1
     local.foes.push(foe(.Scout, 2, 2, 1))
     assert !local.has_targets() && !local.bomb() && local.bombs == 1
     local.foes.push(foe(.Scout, cell_of(local.ship_x), cell_of(local.ship_y) - 6, 1))
@@ -291,6 +299,8 @@ priv fn see_out(mut w: World) -> u64 {
 
 test "a beaten boss blows up in its own sector, then the next one opens" {
     let w = quiet()
+    w.upg_bombs = 1
+    w.bombs = 1
     w.boss_called = true
     w.foes.push(foe(.Boss, 30, 2, 10))
     w.foe_shots.push(aimed(w))
@@ -335,6 +345,8 @@ test "an extra ship won with a boss is told as well, before the next sector" {
     for score in [4000u64, 3500] {
         let w = quiet()
         w.upg_hull = 1
+        w.upg_bombs = 1
+        w.bombs = 1
         w.upg_blast = MAX_UPGRADE
         w.boss_called = true
         w.score = score
@@ -348,6 +360,8 @@ test "an extra ship won with a boss is told as well, before the next sector" {
     // After a hit there is no bonus to tell of, and nothing to wait for.
     let w = quiet()
     w.upg_hull = 1
+    w.upg_bombs = 1
+    w.bombs = 1
     w.upg_blast = MAX_UPGRADE
     w.boss_called = true
     w.score = 4000
@@ -361,6 +375,8 @@ test "an extra ship won with a boss is told as well, before the next sector" {
 test "a beaten boss ends the talk of the fight, but not of a ship won in it" {
     let w = quiet()
     w.upg_hull = 1
+    w.upg_bombs = 1
+    w.bombs = 1
     w.upg_blast = MAX_UPGRADE
     w.boss_called = true
     w.foes.push(foe(.Boss, 30, 2, 10))
@@ -484,13 +500,15 @@ test "every foe tells how far it really went, whatever moves it" {
     assert moved
 }
 
-test "the last level of Overdrive widens a full gun, which can't fire any faster" {
+test "weapons progress smoothly from single to rapid, twin, tri-shot at LV3, and 5-way at LV4" {
     let w = quiet()
     w.warp = 9999
-    w.gun = MAX_GUN
     let widths: Vec<u64> = []
+    let reloads: Vec<u64> = []
     for level in 0..=MAX_UPGRADE {
         w.upg_fire = level
+        w.gun = w.base_gun()
+        reloads.push(w.reload())
         w.shots.clear()
         while w.shots.is_empty() { w.advance(Steer {}) }
         widths.push(w.shots.len())
@@ -500,8 +518,8 @@ test "the last level of Overdrive widens a full gun, which can't fire any faster
             assert outer == 2
         }
     }
-    assert widths == [3, 3, 3, 3, 5]
-    assert w.reload() == 4
+    assert widths == [1, 1, 2, 3, 5]
+    assert reloads == [10, 8, 7, 7, 5]
 }
 
 test "the hangar records what changed and announces the sector it opens to on launch" {
@@ -510,15 +528,18 @@ test "the hangar records what changed and announces the sector it opens to on la
     w.credits = 200
     w.upgrade_pending = true
     assert w.buy_upgrade(1)
-    assert w.change_stat == 2 && w.change_left == CHANGE_STEPS && w.change_text.contains("MAX SHIELD 1->2")
+    assert w.change_stat == 2 && w.change_left == CHANGE_STEPS && w.change_text.contains("SHIELD CAP 0->1")
+    assert w.max_shield() == 1 && w.shield == 0 && w.hangar_bought
     w.leave_hangar()
-    assert !w.upgrade_pending && w.notice == "SLAG FOUNDRY" && w.notice_left == 110 && w.later.is_empty()
+    assert !w.upgrade_pending && !w.hangar_bought && w.notice == "SLAG FOUNDRY" && w.notice_left == 110 && w.later.is_empty()
 }
 
 test "a finale hangar announces the new Act and zone once after launching" {
     let w = quiet()
     w.sector = 25
     w.boss_called = true
+    w.upg_bombs = 1
+    w.bombs = 1
     w.upg_blast = MAX_UPGRADE
     w.foes.push(foe(.Boss, 30, 2, 10))
     assert w.bomb()
@@ -532,19 +553,34 @@ test "a finale hangar announces the new Act and zone once after launching" {
 
 test "drops are caught, respect earned capacities, and report concrete post-pickup changes" {
     let w = quiet()
-    w.shield = 1
-    w.upg_fire = 1
-    w.upg_shield = 1
-    w.upg_bombs = 1
+    w.warp = 9999
+    // Before installing Shield or Nova bays, those drops convert cleanly into salvage Credits.
+    w.drops.push(Drop { kind: .Shield, x: w.ship_x, y: w.ship_y })
+    w.advance(Steer {})
+    assert w.shield == 0 && w.credits == 60 && w.change_stat == 7 && w.change_text == "NO SHIELD BAY +60 CR"
+    w.drops.push(Drop { kind: .Bomb, x: w.ship_x, y: w.ship_y })
+    w.advance(Steer {})
+    assert w.bombs == 0 && w.credits == 120 && w.change_stat == 7 && w.change_text == "NO NOVA BAY +60 CR"
+
+    // Gun drops activate a timed 10-second temporary weapon boost (+1 tier & cadence), refreshing +40 CR if already active.
     w.drops.push(Drop { kind: .Gun, x: w.ship_x, y: w.ship_y })
     w.advance(Steer {})
-    assert w.gun == 2 && w.change_stat == 1 && w.change_text == "GUN LV2 - CENTER + SIDE" && w.drops.is_empty()
+    assert w.gun_boost == GUN_BOOST_STEPS && w.effective_gun() == 2 && w.change_stat == 1 && w.change_text == "GUN BOOST 10S - RAPID SINGLE" && w.drops.is_empty()
+    let cr_boost = w.credits
+    w.drops.push(Drop { kind: .Gun, x: w.ship_x, y: w.ship_y })
+    w.advance(Steer {})
+    assert w.gun_boost == GUN_BOOST_STEPS && w.credits == cr_boost + 40 && w.change_text == "OVERCHARGE 10S +40 CR"
+
+    // Once Shield & Nova bays are upgraded in the hangar, field drops fill those unlocked slots up to capacity.
+    w.upg_shield = 2
+    w.upg_bombs = 1
+    w.shield = 1
     w.drops.push(Drop { kind: .Shield, x: w.ship_x, y: w.ship_y })
     w.advance(Steer {})
     assert w.shield == 2 && w.change_stat == 2 && w.change_text == "SHIELD 2/2"
     w.drops.push(Drop { kind: .Bomb, x: w.ship_x, y: w.ship_y })
     w.advance(Steer {})
-    assert w.bombs == 2 && w.change_stat == 4 && w.change_text.contains("NOVA 2/2")
+    assert w.bombs == 1 && w.change_stat == 4 && w.change_text.contains("NOVA 1/1")
     // Excess pickup at cap converts to Credits + points without overflowing cap.
     let cr_before = w.credits
     w.drops.push(Drop { kind: .Shield, x: w.ship_x, y: w.ship_y })
@@ -590,6 +626,8 @@ test "breaking the armor flashes, roars and lets everything through from then on
 
 test "a bomb that breaks the armor spends the rest of its force on the boss" {
     let w = quiet()
+    w.upg_bombs = 1
+    w.bombs = 1
     let f = armored()
     f.armor = 8
     w.foes.push(f)
@@ -686,6 +724,7 @@ test "an arc bends smoothly, dips below the straight line and ends exactly on it
         let lowest: i64 = 0
         let last = w.foes[0]
         for i in 0..64u64 {
+            w.shots.clear()
             w.advance(Steer {})
             let f = w.foes[0]
             assert f.x - last.x == f.dx || i == 63
@@ -832,7 +871,7 @@ test "a cruiser is tough, holds its line, varies fire by faction, and throttles 
             w.drops.clear()
         }
     }
-    assert drops >= 25 && drops <= 75
+    assert drops >= 70 && drops <= 130
 }
 
 test "a turret goes by with the ground, glows before it fires, and holds its fire up close" {
@@ -1023,6 +1062,8 @@ test "a plasma pod adds aimed bolts, and hurts the hull when it goes" {
 
 test "a bomb hurts every part, and one that ends the boss is safe" {
     let w = besieged(50)
+    w.upg_bombs = 1
+    w.bombs = 1
     w.upg_blast = MAX_UPGRADE
     let dmg = w.bomb_damage()
     let before = w.parts.clone()
@@ -1063,17 +1104,17 @@ test "fast bitmask sprite solidity matches every ASCII sprite and ship lean" {
 test "difficulty scales starting gear, enemy HP, boss armor, boss parts, shot speed and score" {
     let easy = World.new(76, 34, 9)
     easy.set_difficulty(0)
-    assert easy.lives == 2 && easy.max_lives() == 2 && easy.shield == 2 && easy.max_shield() == 2 && easy.bombs == 1 && easy.upg_fire == 1 && easy.gun == 2 && easy.credits == 120 && easy.safe == 155
+    assert easy.lives == 2 && easy.max_lives() == 2 && easy.shield == 0 && easy.max_shield() == 0 && easy.bombs == 0 && easy.max_bombs() == 0 && easy.upg_fire == 0 && easy.gun == 1 && easy.credits == 75 && easy.safe == 155
 
-    // Resetting back to Normal at step 0 must restore lean Normal MK.I defaults cleanly.
+    // Resetting back to Normal at step 0 must restore bare Normal MK.I defaults cleanly.
     let norm = World.new(76, 34, 9)
     norm.set_difficulty(0)
     norm.set_difficulty(1)
-    assert norm.lives == 1 && norm.max_lives() == 1 && norm.shield == 1 && norm.max_shield() == 1 && norm.bombs == 1 && norm.upg_fire == 0 && norm.gun == 1 && norm.max_gun() == 1 && norm.credits == 0 && norm.safe == 120
+    assert norm.lives == 1 && norm.max_lives() == 1 && norm.shield == 0 && norm.max_shield() == 0 && norm.bombs == 0 && norm.max_bombs() == 0 && norm.upg_fire == 0 && norm.gun == 1 && norm.base_gun() == 1 && norm.credits == 0 && norm.safe == 120
 
     let hard = World.new(76, 34, 9)
     hard.set_difficulty(2)
-    assert hard.lives == 1 && hard.max_lives() == 1 && hard.shield == 0 && hard.bombs == 1 && hard.gun == 1
+    assert hard.lives == 1 && hard.max_lives() == 1 && hard.shield == 0 && hard.max_shield() == 0 && hard.bombs == 0 && hard.max_bombs() == 0 && hard.gun == 1
 
     assert easy.foe_shot_speed() < norm.foe_shot_speed() && norm.foe_shot_speed() < hard.foe_shot_speed()
 
@@ -1136,68 +1177,177 @@ test "boss arrival alarm waits off-screen, emits three klaxons, and blocks off-s
     assert w.parts[0].hp < part_hp0 && w.foes[0].armor < boss_armor0
 }
 
-test "earned ship bay upgrades expand weapons, shield, hull, nova stock, nova blast, and thrusters" {
+test "earned ship bay upgrades expand systems, enforce 1 upgrade per dock, and unlock empty Shield/Nova bays" {
     let w = quiet()
     w.warp = 9999
     w.gun = 1
-    assert w.reload() == 9 && w.max_gun() == 1 && w.max_shield() == 1 && w.max_lives() == 1 && w.max_bombs() == 1 && w.bomb_radius() == 16 && w.bomb_cooldown_steps() == 480
+    w.upgrade_pending = true
+    assert w.reload() == 10 && w.base_gun() == 1 && w.max_shield() == 0 && w.max_lives() == 1 && w.max_bombs() == 0 && w.bomb_radius() == 16 && w.bomb_cooldown_steps() == 480
     assert opens_hangar_after(1, false) && opens_hangar_after(2, false) && opens_hangar_after(3, false) && opens_hangar_after(5, true)
-    // Cannot buy without earned Credits.
+    // Cannot buy without earned Credits; Nova Blast is locked until Nova Stock LV1 is installed.
     assert !w.can_buy_upgrade(0) && !w.buy_upgrade(0)
-
-    // 1. Weapons (slot 0): raises max_gun 1 -> 4, fire rate, and unlocks 5-way at rank 4.
     w.credits = 2000
-    assert w.upgrade_cost(0) == 75
-    assert w.buy_upgrade(0) && w.upg_fire == 1 && w.gun == 2 && w.max_gun() == 2 && w.reload() == 8
-    assert w.buy_upgrade(0) && w.max_gun() == 3 && w.buy_upgrade(0) && w.max_gun() == 4 && w.buy_upgrade(0)
-    assert w.upg_fire == 4 && w.gun == MAX_GUN && w.reload() == 4 && !w.buy_upgrade(0)
+    assert !w.can_buy_upgrade(4) && !w.buy_upgrade(4)
 
-    // 2. Shield (slot 1): expands max_shield 1 -> 4 and supports paid recharge once maxed.
+    // 1. Weapons (slot 0): 1 upgrade per dock; advances Single -> Rapid Single -> Twin -> Tri-Shot -> 5-Way.
+    assert w.upgrade_cost(0) == 75
+    assert w.buy_upgrade(0) && w.upg_fire == 1 && w.gun == 2 && w.effective_gun() == 2 && w.reload() == 8 && w.hangar_bought
+    // Second regular upgrade in the same dock is blocked until the next stage dock!
+    assert !w.can_buy_upgrade(0) && !w.can_buy_upgrade(1) && !w.buy_upgrade(1)
+    w.leave_hangar(); w.upgrade_pending = true
+    assert w.buy_upgrade(0) && w.upg_fire == 2 && w.gun == 3 && w.reload() == 7
+    w.leave_hangar(); w.upgrade_pending = true
+    assert w.buy_upgrade(0) && w.upg_fire == 3 && w.gun == 4 && w.reload() == 7
+    w.leave_hangar(); w.upgrade_pending = true
+    assert w.buy_upgrade(0) && w.upg_fire == 4 && w.gun == MAX_GUN && w.reload() == 5
+    w.leave_hangar(); w.upgrade_pending = true
+    assert !w.buy_upgrade(0)
+
+    // 2. Shield (slot 1): expands max_shield 0 -> 4 without auto-filling (collect bonus shields!), plus paid recharge at MAX on later docks.
     w.credits = 3000
     w.shield = 0
-    assert w.buy_upgrade(1) && w.upg_shield == 1 && w.max_shield() == 2 && w.shield == 2
-    assert w.buy_upgrade(1) && w.buy_upgrade(1) && w.buy_upgrade(1)
-    assert w.upg_shield == 4 && w.max_shield() == MAX_SHIELD && w.shield == MAX_SHIELD && !w.can_buy_upgrade(1)
-    w.shield = 1
-    assert w.upgrade_is_service(1) && w.upgrade_cost(1) == 60 && w.buy_upgrade(1) && w.shield == MAX_SHIELD
+    w.leave_hangar(); w.upgrade_pending = true
+    assert w.buy_upgrade(1) && w.upg_shield == 1 && w.max_shield() == 1 && w.shield == 0
+    w.leave_hangar(); w.upgrade_pending = true; assert w.buy_upgrade(1) && w.max_shield() == 2 && w.shield == 0
+    w.leave_hangar(); w.upgrade_pending = true; assert w.buy_upgrade(1) && w.max_shield() == 3 && w.shield == 0
+    w.leave_hangar(); w.upgrade_pending = true; assert w.buy_upgrade(1) && w.upg_shield == 4 && w.max_shield() == MAX_SHIELD && w.shield == 0
+    // Freshly upgraded LV4 slot stays reserved for cancel/undo until launch; after launch, paid recharge works even alongside another dock upgrade!
+    assert w.can_cancel_upgrade() && !w.upgrade_is_service(1)
+    w.leave_hangar(); w.upgrade_pending = true
+    assert w.buy_upgrade(5) && w.hangar_bought && w.upgrade_is_service(1) && w.upgrade_cost(1) == 60 && w.buy_upgrade(1) && w.shield == MAX_SHIELD
 
-    // 3. Hull (slot 2): expands max_lives 1 -> 5, repairs hull, and offers paid repair when damaged at max.
+    // 3. Hull (slot 2): expands max_lives 1 -> 5, repairs +1 hull, and offers paid repair when damaged on subsequent docks.
     w.credits = 3000
     w.lives = 1
-    assert w.buy_upgrade(2) && w.upg_hull == 1 && w.max_lives() == 2 && w.lives == 2
-    assert w.buy_upgrade(2) && w.max_lives() == 3 && w.lives == 3
-    assert w.buy_upgrade(2) && w.max_lives() == 4 && w.buy_upgrade(2) && w.upg_hull == 4 && w.lives == MAX_LIVES
+    w.leave_hangar(); w.upgrade_pending = true; assert w.buy_upgrade(2) && w.upg_hull == 1 && w.max_lives() == 2 && w.lives == 2
+    w.leave_hangar(); w.upgrade_pending = true; assert w.buy_upgrade(2) && w.max_lives() == 3 && w.lives == 3
+    w.leave_hangar(); w.upgrade_pending = true; assert w.buy_upgrade(2) && w.max_lives() == 4 && w.lives == 4
+    w.leave_hangar(); w.upgrade_pending = true; assert w.buy_upgrade(2) && w.upg_hull == 4 && w.lives == MAX_LIVES
+    w.leave_hangar(); w.upgrade_pending = true
     w.lives = 3
     assert w.upgrade_is_service(2) && w.upgrade_cost(2) == 100 && w.buy_upgrade(2) && w.lives == 4
 
-    // 4. Nova Stock (slot 3): expands max_bombs 1 -> 5, cuts cooldown 8s -> 4s, and supports reload at max.
+    // 4. Nova Stock (slot 3): expands max_bombs 0 -> 4 (empty until collected!), cuts cooldown 7s -> 4s, and unlocks Nova Blast.
     w.credits = 3000
     w.bombs = 0
-    assert w.buy_upgrade(3) && w.upg_bombs == 1 && w.max_bombs() == 2 && w.bombs == 1 && w.bomb_cooldown_steps() == 420
-    assert w.buy_upgrade(3) && w.buy_upgrade(3) && w.buy_upgrade(3)
-    assert w.upg_bombs == 4 && w.max_bombs() == MAX_BOMBS && w.bomb_cooldown_steps() == 240
+    w.leave_hangar(); w.upgrade_pending = true; assert w.buy_upgrade(3) && w.upg_bombs == 1 && w.max_bombs() == 1 && w.bombs == 0 && w.bomb_cooldown_steps() == 420
+    w.leave_hangar(); w.upgrade_pending = true; assert w.buy_upgrade(3) && w.max_bombs() == 2 && w.bombs == 0
+    w.leave_hangar(); w.upgrade_pending = true; assert w.buy_upgrade(3) && w.max_bombs() == 3 && w.bombs == 0
+    w.leave_hangar(); w.upgrade_pending = true; assert w.buy_upgrade(3) && w.upg_bombs == 4 && w.max_bombs() == MAX_BOMBS && w.bomb_cooldown_steps() == 240
+    w.leave_hangar(); w.upgrade_pending = true
     w.bombs = 1
     assert w.upgrade_is_service(3) && w.upgrade_cost(3) == 75 && w.buy_upgrade(3) && w.bombs == 2
 
-    // 5. Nova Blast (slot 4): expands radius 16 -> 24 -> 34 -> 46 -> 90 and damage 12 -> 28.
+    // 5. Nova Blast (slot 4): unlocked once Nova Stock >= 1; expands radius 16 -> 24 -> 34 -> 46 -> 90 and damage 12 -> 28.
     w.credits = 3000
-    assert w.buy_upgrade(4) && w.bomb_radius() == 24 && w.bomb_damage() == 16
-    assert w.buy_upgrade(4) && w.bomb_radius() == 34 && w.bomb_damage() == 20
-    assert w.buy_upgrade(4) && w.bomb_radius() == 46 && w.bomb_damage() == 24
-    assert w.buy_upgrade(4) && w.bomb_radius() == 90 && w.bomb_damage() == 28
+    w.leave_hangar(); w.upgrade_pending = true; assert w.buy_upgrade(4) && w.bomb_radius() == 24 && w.bomb_damage() == 16
+    w.leave_hangar(); w.upgrade_pending = true; assert w.buy_upgrade(4) && w.bomb_radius() == 34 && w.bomb_damage() == 20
+    w.leave_hangar(); w.upgrade_pending = true; assert w.buy_upgrade(4) && w.bomb_radius() == 46 && w.bomb_damage() == 24
+    w.leave_hangar(); w.upgrade_pending = true; assert w.buy_upgrade(4) && w.bomb_radius() == 90 && w.bomb_damage() == 28 && w.bomb_full_screen()
 
     // 6. Thrusters (slot 5): increases ship speed and Overdrive charge efficiency.
     w.credits = 3000
+    w.upg_engine = 0
+    w.leave_hangar(); w.upgrade_pending = true
     assert w.buy_upgrade(5) && w.upg_engine == 1
+    w.leave_hangar()
     w.ship_x = 10 * CELL
     w.advance(Steer { target: .Some((50 * CELL, w.ship_y + SHIP_HEIGHT * CELL / 2)) })
     assert w.ship_x > 12 * CELL
 }
 
+test "a hangar upgrade can be canceled before launch for a full Credit refund across all six systems" {
+    let w = quiet()
+    w.credits = 500
+    // Out-of-dock calls cannot buy, cancel, or wipe hangar state.
+    assert !w.can_buy_upgrade(0) && !w.buy_upgrade(0) && !w.can_cancel_upgrade() && !w.cancel_upgrade()
+    w.hangar_bought = true
+    w.hangar_slot = 0
+    w.leave_hangar()
+    assert w.hangar_bought && w.hangar_slot == 0
+    w.hangar_bought = false
+    w.hangar_slot = -1
+    w.upgrade_pending = true
+    assert !w.can_cancel_upgrade() && !w.cancel_upgrade()
+
+    // Test buying and canceling every upgrade slot 0..=5 restores exact Credits, ranks, gun, and lives.
+    for slot in [0u64, 1, 2, 3, 5] {
+        let cr0 = w.credits
+        let lives0 = w.lives
+        let gun0 = w.gun
+        assert w.buy_upgrade(slot) && w.hangar_bought && w.can_cancel_upgrade() && w.hangar_slot == slot.to_i64()
+        assert w.credits == cr0 - 75
+        assert w.cancel_upgrade()
+        assert !w.hangar_bought && !w.can_cancel_upgrade() && w.hangar_slot == -1
+        assert w.credits == cr0 && w.lives == lives0 && w.gun == gun0 && w.upgrade_rank(slot) == 0
+    }
+
+    // Nova Blast (slot 4) after Nova Stock LV1 is installed in an earlier dock.
+    w.upg_bombs = 1
+    assert w.buy_upgrade(4) && w.upg_blast == 1 && w.bomb_radius() == 24 && w.credits == 425
+    assert w.cancel_upgrade() && w.upg_blast == 0 && w.bomb_radius() == 16 && w.credits == 500
+
+    // After canceling, the pilot can immediately choose a different upgrade in the same dock, and leave_hangar locks it in.
+    assert w.buy_upgrade(2) && w.upg_hull == 1 && w.lives == 2 && w.credits == 425
+    w.leave_hangar()
+    assert !w.hangar_bought && !w.can_cancel_upgrade() && !w.cancel_upgrade() && w.upg_hull == 1 && w.lives == 2
+
+    // Freshly upgrading Shield to LV4 reserves that slot for cancel/undo (no paid service on the same dock);
+    // after launch, paid recharge opens on the next dock.
+    w.credits = 1000
+    w.upg_shield = 3
+    w.shield = 0
+    w.upgrade_pending = true
+    assert w.buy_upgrade(1) && w.upg_shield == 4 && w.can_cancel_upgrade()
+    assert !w.upgrade_is_service(1) && !w.can_buy_upgrade(1) && w.upgrade_cost(1) == 0
+    assert w.cancel_upgrade() && w.upg_shield == 3 && w.credits == 1000
+    assert w.buy_upgrade(1) && w.upg_shield == 4
+    w.leave_hangar()
+    w.upgrade_pending = true
+    assert w.upgrade_is_service(1) && w.buy_upgrade(1) && w.shield == MAX_SHIELD
+}
+
+test "combos and timed field Gun power-ups temporarily boost weapon tier and cadence without early permanent tri-shot" {
+    let w = quiet()
+    w.warp = 9999
+    // Start bare LV0: single shot at reload 10.
+    assert w.effective_gun() == 1 && w.reload() == 10
+    // Reaching x2 combo (3 kills) accelerates reload to 9 while staying single shot.
+    w.combo = 3
+    w.combo_left = COMBO_STEPS
+    assert w.effective_gun() == 1 && w.reload() == 9
+    // Reaching x3 combo (6 kills) steps up to Rapid Single (tier 2, reload 7); x4 (10 kills) hits reload 6.
+    w.combo = 6
+    assert w.effective_gun() == 2 && w.reload() == 7
+    w.combo = 10
+    assert w.effective_gun() == 2 && w.reload() == 6
+    // Stacking a timed field Gun power-up with x3+ combo reaches Twin Shot (tier 3) — still not Tri-Shot in Stage 1!
+    w.gun_boost = GUN_BOOST_STEPS
+    assert w.effective_gun() == 3 && w.reload() == 4
+    w.shots.clear()
+    while w.shots.is_empty() { w.advance(Steer {}) }
+    assert w.shots.len() == 2
+    // Taking a shield hit breaks combo boost immediately, leaving the timed Gun power-up intact.
+    w.upg_shield = 1
+    w.shield = 1
+    w.foe_shots.push(aimed(w))
+    w.advance(Steer {})
+    assert w.shield == 0 && w.combo == 0 && w.gun_boost > 0 && w.effective_gun() == 2
+    // Timed Gun Boost pauses during warp/celebration and counts down to 0 in live combat.
+    let left = w.gun_boost
+    w.warp = 10
+    w.advance(Steer {})
+    assert w.gun_boost == left
+    w.warp = 0
+    w.gun_boost = 1
+    w.advance(Steer {})
+    assert w.gun_boost == 0 && w.effective_gun() == 1 && w.reload() == 10
+}
+
 test "random powerup drops are throttled by drop cooldown while boss warnings stay intact on pickup" {
     let w = quiet()
     w.warp = 9999
-    // Destroying 30 ordinary scouts without guaranteed loot drops at most 1 random pickup within the 7s cooldown window.
+    // Destroying 30 ordinary gunners without guaranteed loot drops at most 1 random pickup within the cooldown window.
     let spawned: u64 = 0
     for i in 0..30u64 {
         w.foes.push(foe(.Gunner, 10 + (i % 5).to_i64() * 8, 6, 1))
@@ -1208,13 +1358,14 @@ test "random powerup drops are throttled by drop cooldown while boss warnings st
     }
     assert spawned <= 1 && w.credits >= 30 * 26
 
-    // Picking up a drop records change_text without overwriting an active boss warning notice.
+    // Picking up a drop records change_text without overwriting an active boss warning notice (30-kill combo + LV1 + boost = TRI-SHOT).
     w.upg_fire = 1
+    w.gun = 2
     w.say("CHARGE / RAIL SALVO", 48)
     w.drops.clear()
     w.drops.push(Drop { kind: .Gun, x: w.ship_x, y: w.ship_y })
     w.advance(Steer {})
-    assert w.notice == "CHARGE / RAIL SALVO" && w.change_text == "GUN LV2 - CENTER + SIDE" && w.change_stat == 1
+    assert w.notice == "CHARGE / RAIL SALVO" && w.change_text == "GUN BOOST 10S - TRI-SHOT" && w.change_stat == 1
 }
 
 test "wing grazes charge Slipstream Overdrive, ignite bullet-cancel Break, and activate all 4 Faction Resonances" {
@@ -1602,7 +1753,7 @@ test "every gun rank hits centered targets, stops an approaching Dart, and scale
     }
     let easy = World.new(76, 46, 1)
     easy.set_difficulty(0)
-    assert easy.gun == 2
+    assert easy.gun == 1
     easy.warp = 9999
     easy.safe = 0
     easy.shield = 0
@@ -1620,25 +1771,25 @@ test "every gun rank hits centered targets, stops an approaching Dart, and scale
     for _ in 0..110 { act2.advance(Steer {}) }
     assert act2.hits == 0 && act2.foes.is_empty()
 
-    // 2. Gun 2 emits 2 shots per volley: center + alternating left and right side shots.
-    let g2 = quiet()
-    g2.warp = 9999
-    g2.gun = 2
-    let nose = g2.ship_x + 2 * CELL
+    // 2. Twin Shot (tier 3) emits 2 shots per volley: center + alternating left and right side shots.
+    let g3 = quiet()
+    g3.warp = 9999
+    g3.gun = 3
+    let nose = g3.ship_x + 2 * CELL
     let side_xs: Vec<i64> = []
     for _ in 0..2 {
-        g2.shots.clear()
-        while g2.shots.is_empty() { g2.advance(Steer {}) }
-        assert g2.shots.len() == 2
-        assert g2.shots[0].x == nose && g2.shots[0].dx == 0
-        assert g2.shots[1].dx == 0 && (g2.shots[1].x - nose).abs() == 2 * CELL
-        side_xs.push(g2.shots[1].x)
+        g3.shots.clear()
+        while g3.shots.is_empty() { g3.advance(Steer {}) }
+        assert g3.shots.len() == 2
+        assert g3.shots[0].x == nose && g3.shots[0].dx == 0
+        assert g3.shots[1].dx == 0 && (g3.shots[1].x - nose).abs() == 2 * CELL
+        side_xs.push(g3.shots[1].x)
     }
     assert side_xs[0] != side_xs[1]
 
-    // 3. Boss damage scales monotonically across ranks 1, 2 and 3.
-    let dealt: [i64; 3] = [0, 0, 0]
-    for rank in 1..=3u64 {
+    // 3. Boss damage scales monotonically across tiers 1..=5 (Single, Rapid Single, Twin, Tri-Shot, 5-Way).
+    let dealt: [i64; 5] = [0; 5]
+    for rank in 1..=5u64 {
         let w = World.new(76, 46, 1)
         w.warp = 9999
         w.safe = 9999
@@ -1648,7 +1799,7 @@ test "every gun rank hits centered targets, stops an approaching Dart, and scale
         for _ in 0..180 { w.advance(Steer {}) }
         dealt[rank - 1] = 500 - w.foes[0].hp
     }
-    assert dealt[0] > 0 && dealt[1] == dealt[0] * 2 && dealt[2] > dealt[1]
+    assert dealt[0] > 0 && dealt[1] > dealt[0] && dealt[2] > dealt[1] && dealt[3] > dealt[2] && dealt[4] > dealt[3]
 }
 
 test "surviving and last-shot Architect victories settle identical scores and preserve zero lives across difficulties" {
@@ -1684,6 +1835,8 @@ test "surviving and last-shot Architect victories settle identical scores and pr
             g.world.warp = 0
             g.world.sector = TOTAL_LEVELS
             g.world.boss_called = true
+            g.world.upg_bombs = 1
+            g.world.bombs = 1
             g.world.upg_blast = MAX_UPGRADE
             g.world.foes.push(Foe { kind: .Boss, x: 10 * CELL, y: 0, dx: 0, dy: 0, home: 10 * CELL, hp: 5, full: 5, design: 5 })
             assert g.bomb()
@@ -1706,4 +1859,114 @@ test "surviving and last-shot Architect victories settle identical scores and pr
         let .Loaded(saved) = read_profile(r_path) else { assert false; return }
         assert g.world.clean_sectors == 1 && g.world.score == 200 && saved.has(MEDAL_UNTOUCHABLE)
     }
+}
+
+test "Easy Hull LV4 promises auto-repair without false max hull gain, while Normal/Hard keep MAX HULL +1" {
+    let easy = quiet()
+    easy.set_difficulty(0)
+    easy.upg_hull = 3
+    assert easy.max_lives() == MAX_LIVES
+    assert easy.upgrade_delta_text(2) == "BOSS AUTO-REPAIR + REPAIR"
+    assert easy.upgrade_delta_for(2, 3) == "BOSS AUTO-REPAIR + REPAIR"
+    assert easy.upgrade_delta_for(2, 2) == "MAX HULL +1 + RESPAWN SHD"
+
+    let norm = quiet()
+    norm.set_difficulty(1)
+    norm.upg_hull = 3
+    assert norm.max_lives() == 4
+    assert norm.upgrade_delta_text(2) == "MAX HULL +1 + AUTO-REPAIR"
+}
+
+test "weapon boost fires steadily with zero consecutive double-fires and grants all 600 usable combat ticks" {
+    let w = quiet()
+    w.warp = 0
+    w.safe = 9999
+    // Fire first shot on tick 1, then change reload dynamically via gun_boost and combo transitions.
+    let last_fired: u64 = 0
+    let shots_seen: u64 = 0
+    for tick in 1..=90u64 {
+        w.shots.clear()
+        if tick == 2 { w.gun_boost = GUN_BOOST_STEPS }
+        if tick == 13 { w.combo = 6; w.combo_left = COMBO_STEPS }
+        if tick == 20 { w.combo = 10; w.combo_left = COMBO_STEPS }
+        if tick == 35 { w.combo = 0; w.combo_left = 0 }
+        w.advance(Steer {})
+        if !w.shots.is_empty() {
+            if last_fired > 0 { assert tick - last_fired >= 3 }
+            last_fired = tick
+            shots_seen += 1
+        }
+    }
+    assert shots_seen >= 10
+
+    // Collecting a Gun pickup grants full GUN_BOOST_STEPS (600) combat ticks where fire() sees the boost.
+    let b = quiet()
+    b.warp = 0
+    b.safe = 9999
+    b.drops.push(Drop { kind: .Gun, x: b.ship_x, y: b.ship_y })
+    b.advance(Steer {})
+    assert b.gun_boost == GUN_BOOST_STEPS
+    let boosted_ticks: u64 = 0
+    for _ in 0..GUN_BOOST_STEPS {
+        if b.gun_boost > 0 { boosted_ticks += 1 }
+        b.shots.clear()
+        b.advance(Steer {})
+    }
+    assert boosted_ticks == GUN_BOOST_STEPS && b.gun_boost == 0
+}
+
+test "LV4 full-screen Nova covers wide arenas while ignoring wholly off-screen foes" {
+    let w = World.new(200, 46, 7)
+    w.warp = 9999
+    w.safe = 9999
+    w.upg_bombs = 2
+    w.bombs = 2
+    w.ship_x = 0
+    // Place a visible foe 180 cells away (beyond 90-cell radius).
+    w.foes.push(foe(.Scout, 180, 6, 1))
+    w.upg_blast = 3
+    assert !w.bomb_full_screen() && !w.has_targets() && !w.bomb()
+    w.upg_blast = MAX_UPGRADE
+    assert w.bomb_full_screen() && w.has_targets() && w.bomb() && w.foes.is_empty()
+
+    // A foe wholly above row 0 (f.y + fh * CELL <= 0) is ignored by both has_targets() and bomb().
+    w.bomb_cd = 0
+    w.foes.push(Foe { kind: .Scout, x: w.ship_x, y: -3 * CELL, dx: 0, dy: 0, home: w.ship_x, hp: 1, full: 1 })
+    assert !w.has_targets() && !w.bomb() && w.foes.len() == 1
+    // Even if another visible shot triggers the bomb, the wholly off-screen foe stays undamaged.
+    w.foe_shots.push(Shot { x: w.ship_x + 4 * CELL, y: w.ship_y - 4 * CELL, dx: 0, dy: 0 })
+    assert w.has_targets() && w.bomb() && w.foe_shots.is_empty() && w.foes.len() == 1
+}
+
+test "reversing horizontal steering resets run-up speed, ramming never ignites Overdrive, and bottom Bulwarks repel sideways" {
+    // 1. Pitfall #15: reversing left/right resets run_x to 1 (gentle CELL/2 step instead of full CELL).
+    let s = quiet()
+    s.ship_x = 25 * CELL
+    for _ in 0..12 { s.advance(Steer { x: 1 }) }
+    let x_hi = s.ship_x
+    s.advance(Steer { x: -1 })
+    assert x_hi - s.ship_x == CELL / 2 && s.run_x == 1
+
+    // 2. Pitfall #40: a damaging ram at 96 Overdrive never ignites a 0-tick Break.
+    let r = quiet()
+    r.safe = 0
+    r.shield = 1
+    r.overdrive = 96
+    r.foes.push(Foe { kind: .Scout, x: r.ship_x, y: r.ship_y, dx: 0, dy: 0, home: r.ship_x, hp: 1, full: 1 })
+    r.advance(Steer {})
+    assert r.shield == 0 && r.hits == 1 && r.overdrive_breaks == 0 && r.overdrive_left == 0 && r.overdrive == 48
+
+    // 3. Pitfall #45: an armored Bulwark near the bottom edge repels the ship sideways instead of crushing it into contact.
+    let b = quiet()
+    b.safe = 0
+    b.shield = 1
+    b.spawn(.Bulwark, 25, b.height - 2)
+    b.foes[0].y = (b.height - 6) * CELL
+    b.foes[0].dx = 0
+    b.foes[0].dy = 0
+    b.ship_x = 28 * CELL
+    b.ship_y = (b.height - 4) * CELL
+    b.advance(Steer {})
+    assert b.hits == 0 && b.shield == 1
+    assert b.ship_x + SHIP_WIDTH * CELL <= b.foes[0].x - CELL || b.ship_x >= b.foes[0].x + 12 * CELL
 }

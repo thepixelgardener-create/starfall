@@ -24,12 +24,11 @@ its single owner; never duplicate prose across docs.
 - **Tests, benchmarks & offscreen captures:** [`docs/testing.md`](docs/testing.md)
 - **Build prerequisites & troubleshooting:** [`docs/development.md`](docs/development.md)
 
-## Pinned compiler (`0.0.19`)
+## Pinned compiler (`0.0.28`)
 
-[`package.blood`](package.blood) pins Blood **0.0.19** and entry `starfall.main`.
-Your global `blood` skill may track a newer Blood `dev` snapshot; always confirm
-live `0.0.19` signatures and traps with the pinned compiler's `guide`, `map`
-and `show`.
+[`package.blood`](package.blood) pins Blood **0.0.28** and entry `starfall.main`.
+Always confirm live `0.0.28` signatures and traps with the pinned compiler's
+`guide`, `map` and `show`.
 
 ```sh
 if [ -x ./blood ]; then
@@ -42,10 +41,11 @@ fi
 "$BLOOD" --version
 ```
 
-Prefer `./blood` when present (sets local store/package caches); a fresh clone
-uses [`scripts/setup-blood.sh`](scripts/setup-blood.sh). Edit source files on
-disk; Blood auto-syncs the store on normal runs. Never run two `./blood`
-commands concurrently against the same `.blood/` store. Keep `.toolchain/`,
+Prefer `./blood` when present (runs `.toolchain/blood` with Blood's external
+user-cache store); a fresh clone uses
+[`scripts/setup-blood.sh`](scripts/setup-blood.sh). Edit source files on disk;
+Blood auto-syncs the store on normal runs. Never run two `./blood` commands
+concurrently against the same workspace cache slot. Keep `.toolchain/`,
 `.blood/`, `./blood`, captures and `./starfall` out of commits.
 
 ## Inspect live symbols first
@@ -87,19 +87,16 @@ into Markdown:
   [`docs/decisions/README.md`](docs/decisions/README.md) for architectural shifts.
 
 `./blood lint src/ tests/` enforces [`blood-lint.json`](blood-lint.json)
-(`{"lexicon": true}`). Run it separately because intentional `unwired_export`
-warnings on `Replay` (pending Replay Theater) currently keep its exit status
-nonzero; introduce zero new warnings and inspect new advice.
+(`{"lexicon": true}`) and must exit `0` with zero warnings; inspect any new
+advice.
 
 ## Guardrails
 
 - Follow [`docs/invariants.md`](docs/invariants.md) for simulation determinism,
-  Blood 0.0.19 borrow safety, control/boss fairness, C/Blood/GLSL lockstep,
+  Blood 0.0.28 borrow safety, control/boss fairness, C/Blood/GLSL lockstep,
   audio zero-allocation/wire bounds and doc freshness (`AGENTS.md` and
   `docs/invariants.md` `<= 8 KiB`; `docs/README.md` `<= 2 KiB`; zero `file:line`
   references or hardcoded symbol counts in Markdown).
 - Keep `src/main.blood` `GAME_VERSION` aligned with `package.blood`. Keep external
   FFI symbols and package capabilities narrow; only regenerate `package.lock`
-  for an intentional dependency change.
-- In isolated worktrees, copy (do not symlink) `.blood/pkgs`, because Blood
-  0.0.19 rejects symlinks escaping the checkout root.
+  for an intentional dependency or toolchain change.

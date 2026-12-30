@@ -5,7 +5,7 @@ Run the following commands in the directory containing [package.blood](../packag
 ## Prerequisites
 
 - **Linux x86-64** with an x86-64-v3 capable CPU for the supplied Blood archive.
-- **Blood 0.0.19** and the matching `std-store`. Keep them together.
+- **Blood 0.0.28** and the matching `std-store`. Keep them together.
 - **Git** for fetching the dependencies pinned in [package.lock](../package.lock).
 - **Clang** with C23 `#embed` and `-std=c23` support, system development headers, SDL3 and OpenGL development files. The [manifest](../package.blood) links SDL3, GL and libm into one executable, including for terminal play.
 - **OpenGL 4.5 Core** for the window and offscreen benchmark. A real terminal is sufficient to play with `--terminal`.
@@ -21,7 +21,7 @@ Use the driver appropriate for your GPU. Other distributions may package SDL3 an
 
 ## Set up Blood
 
-If `blood --version` already reports 0.0.19, continue to the build. Otherwise, on Linux x86-64 run
+If `blood --version` already reports 0.0.28, continue to the build. Otherwise, on Linux x86-64 run
 
 ```sh
 ./scripts/setup-blood.sh
@@ -29,7 +29,7 @@ export PATH="$PWD/.toolchain:$PATH"
 blood --version
 ```
 
-The [setup script](../scripts/setup-blood.sh) downloads the [0.0.19 release archive](https://github.com/anomalyco/blood/releases/tag/v0.0.19) with curl and checks its SHA-256 digest before extracting it into `.toolchain/`. It leaves an existing installation in place. The PATH change lasts for this shell. On an existing checkout with a local `./blood` wrapper, use `./blood` in place of `blood` throughout.
+The [setup script](../scripts/setup-blood.sh) downloads the [0.0.28 release archive](https://github.com/anomalyco/blood/releases/tag/v0.0.28) with curl and checks its SHA-256 digest before extracting it into `.toolchain/`. It leaves an existing installation in place. The PATH change lasts for this shell. On an existing checkout with a local `./blood` wrapper, use `./blood` in place of `blood` throughout.
 
 ## Build and run
 

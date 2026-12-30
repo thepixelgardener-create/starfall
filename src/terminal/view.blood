@@ -92,54 +92,136 @@ pub fn TermRect.contains(r: TermRect, col: i64, row: i64) -> bool {
     col >= r.x && col < r.x + r.w && row >= r.y && row < r.y + r.h
 }
 
-/// Exact row label drawn for terminal Ship Upgrade Bay slot (`0..=5` systems, `6` = Launch).
-pub fn hangar_row_text(w: World, slot: u64, selected: bool) -> str {
+/// Hardware part and ship mount shown next to the active Hangar selection (7-bit ASCII).
+priv fn hangar_part_label(w: World, slot: u64) -> str {
+    let installed_here = w.can_cancel_upgrade() && w.hangar_slot == slot.to_i64()
+    let raw_lv = w.upgrade_rank(slot)
+    let lv = if installed_here && raw_lv > 0 { raw_lv - 1 } else { raw_lv }
+    match slot {
+        0 => match lv {
+            0 => "TWIN RAIL-CANNONS @ WING PYLONS"
+            1 => "QUAD BLASTERS + LANCE @ WINGS"
+            2 => "PLASMA COIL BARRELS @ WINGS"
+            3 => "5-WAY SUPERCHARGER @ NOSE"
+            _ => "APEX WEAPONS BOLTED ON"
+        }
+        1 => match lv {
+            0 => "AEGIS EMITTER FINS @ SIDES"
+            1 => "AEGIS PROJECTOR RAILS @ WINGS"
+            2 => "WINGTIP AEGIS ARCS @ TIPS"
+            3 => "DORSAL AEGIS CROWN @ SPINE"
+            _ => "AEGIS MATRIX BOLTED ON"
+        }
+        2 => match lv {
+            0 => "STEALTH CANARDS @ NOSE/WINGS"
+            1 => "TWIN ACE V-TAILS @ REAR"
+            2 => "ACE V-TAIL BEACONS @ REAR"
+            3 => "APEX WINGLET TRIM @ WINGS"
+            _ => "APEX AIRFRAME BOLTED ON"
+        }
+        3 => match lv {
+            0 => "WING NOVA PODS @ UNDERWING"
+            1 => "DUAL WARHEAD RACKS @ WINGS"
+            2 => "QUAD ORDNANCE ARRAY @ WINGS"
+            3 => "RAPID SALVO HARNESS @ WINGS"
+            _ => "NOVA BAY BOLTED ON"
+        }
+        4 => match lv {
+            0 => "DORSAL SUPERNOVA CORE @ SPINE"
+            1 => "PLASMA RING @ DORSAL SPINE"
+            2 => "TWIN FUSION RINGS @ DORSAL"
+            3 => "SOLAR NOVA CROWN @ DORSAL"
+            _ => "SUPERNOVA BOLTED ON"
+        }
+        _ => match lv {
+            0 => "AFTERBURNER SHROUDS @ REAR"
+            1 => "OUTBOARD BOOSTERS @ WINGS"
+            2 => "MACH SHOCK CONES @ NOZZLES"
+            3 => "5-NOZZLE OVERDRIVE @ REAR"
+            _ => "APEX THRUSTERS BOLTED ON"
+        }
+    }
+}
+
+/// Exact row label drawn for terminal Ship Upgrade Bay slot (`0..=5` systems, `6` Launch, `7` Cancel).
+/// When `max_width > 0 && max_width <= 64`, uses a compact layout guaranteed to fit inside `max_width`.
+pub fn hangar_row_text(w: World, slot: u64, selected: bool, max_width: i64 = 0) -> str {
     let prefix = if selected { "> " } else { "  " }
+    let compact = max_width > 0 && max_width <= 64
+    if slot == HANGAR_CANCEL.to_u64() {
+        return if compact { "${prefix}[X] CANCEL (+${w.hangar_cost}CR)" }
+            else { "${prefix}[X] CANCEL UPGRADE (+${w.hangar_cost}CR)" }
+    }
     if slot >= UPGRADE_COUNT {
-        return "${prefix}[SPACE] LAUNCH SECTOR ${level_number(w.sector)} >>>"
+        return "${prefix}[L] LAUNCH SECTOR ${level_number(w.sector)} >>>"
+    }
+    let raw_lv = w.upgrade_rank(slot)
+    let cost = w.upgrade_cost(slot)
+    let service = w.upgrade_is_service(slot)
+    let installed_here = w.can_cancel_upgrade() && w.hangar_slot == slot.to_i64()
+    let delta = if installed_here && raw_lv > 0 { w.upgrade_delta_for(slot, raw_lv - 1) } else { w.upgrade_delta_text(slot) }
+    if compact {
+        let names: [str; 6] = ["WEAPONS", "SHIELD", "HULL", "NOVA", "BLAST", "THRUST"]
+        let lv = if raw_lv >= MAX_UPGRADE { "MAX" } else { "L$raw_lv/$MAX_UPGRADE" }
+        let price = if installed_here { "INST [X]" }
+            else if slot == 4 && w.upg_bombs == 0 { "LOCK" }
+            else if w.hangar_bought && !service && raw_lv < MAX_UPGRADE { "NEXT" }
+            else if cost > 0 { "${cost}CR" } else { "MAX" }
+        let short_delta = delta.replace(" (COLLECT)", "")
+        let row = "$prefix[${slot + 1}] ${names[slot]} ($lv) $price - $short_delta"
+        let cap = max_width.to_u64()
+        return if row.len() > cap { row[0..cap].clone() } else { row }
     }
     let names: [str; 6] = ["WEAPONS", "SHIELD", "HULL", "NOVA STOCK", "NOVA BLAST", "THRUSTERS"]
-    let lv = upgrade_level(w.upgrade_rank(slot))
-    let cost = w.upgrade_cost(slot)
-    let price = if cost > 0 { "${cost}CR" } else { "MAX" }
-    let delta = w.upgrade_delta_text(slot)
+    let lv = upgrade_level(raw_lv)
+    let price = if installed_here { "INSTALLED [X:UNDO]" }
+        else if slot == 4 && w.upg_bombs == 0 { "LOCKED" }
+        else if w.hangar_bought && !service && raw_lv < MAX_UPGRADE { "NEXT DOCK" }
+        else if cost > 0 { "${cost}CR" } else { "MAX" }
     "$prefix[${slot + 1}] ${names[slot]} ($lv) $price - $delta"
 }
 
 priv fn hangar_row_offset(slot: u64) -> i64 {
-    if slot >= UPGRADE_COUNT { 4 } else { slot.to_i64() - 3 }
+    if slot == HANGAR_CANCEL.to_u64() { 3 }
+    else if slot >= UPGRADE_COUNT { 4 }
+    else { slot.to_i64() - 3 }
 }
 
-/// Visible screen rectangles for the six Ship Upgrade Bay rows plus the Launch row (`0..=6`).
-pub fn terminal_hangar_rects(g: Game, cols: i64, rows: i64) -> [TermRect; 7] {
+/// Visible screen rectangles for the six Ship Upgrade Bay rows, Launch (`6`), and Cancel (`7`).
+pub fn terminal_hangar_rects(g: Game, cols: i64, rows: i64) -> [TermRect; 8] {
     let big = !g.classic && is_big(cols, rows)
     let (sw, sh, ox, oy) = if g.classic {
         (g.frame.width, g.frame.height, g.frame.left.to_i64(), g.frame.top.to_i64())
     } else {
         (cols, rows, 0i64, 0i64)
     }
-    let rects: [TermRect; 7] = [TermRect {}; 7]
-    for i in 0..7u64 {
-        let text = hangar_row_text(g.world, i, g.upgrade_pick == i.to_i32())
+    let rects: [TermRect; 8] = [TermRect {}; 8]
+    for i in 0..8u64 {
+        if i == HANGAR_CANCEL.to_u64() && !g.world.can_cancel_upgrade() { continue }
+        let text = hangar_row_text(g.world, i, g.upgrade_pick == i.to_i32(), if big { 0 } else { sw })
         let at = hangar_row_offset(i)
         if !big {
             let size = text.len().to_i64()
             let left = (sw - size) / 2
-            rects[i] = TermRect { x: ox + left - 1, y: oy + sh / 2 + at, w: size + 2, h: 1 }
+            let x0 = std.num.max(ox + left - 1, ox)
+            let x1 = std.num.min(ox + left + size + 1, ox + sw)
+            rects[i] = TermRect { x: x0, y: oy + sh / 2 + at, w: std.num.max(x1 - x0, 0), h: 1 }
         } else {
             let size = text.len().to_i64() * BIG_COLS
             let left = (sw - size) / 2
             let top = sh / 2 + at * (BIG_ROWS + 1) - 6
-            rects[i] = TermRect { x: ox + left - 2, y: oy + top, w: size + 3, h: BIG_ROWS }
+            let x0 = std.num.max(ox + left - 2, ox)
+            let x1 = std.num.min(ox + left + size + 1, ox + sw)
+            rects[i] = TermRect { x: x0, y: oy + top, w: std.num.max(x1 - x0, 0), h: BIG_ROWS }
         }
     }
     rects
 }
 
-/// Which Ship Upgrade Bay row (`0..=5` systems, `6` Launch) lies under zero-based `(col, row)`, or `.None`.
+/// Which Ship Upgrade Bay row (`0..=5` systems, `6` Launch, `7` Cancel) lies under zero-based `(col, row)`, or `.None`.
 pub fn terminal_hangar_hit(g: Game, cols: i64, rows: i64, col: i64, row: i64) -> Option<i32> {
     let rects = terminal_hangar_rects(g, cols, rows)
-    for i in 0..7u64 {
+    for i in 0..8u64 {
         if rects[i].contains(col, row) { return .Some(i.to_i32()) }
     }
     .None
@@ -250,16 +332,19 @@ pub fn canyon_wall(seed: u64, side: u64, row: i64) -> i64 {
     2 + (from * (16 - row % 16) + to * (row % 16)) / 16
 }
 
-priv fn draw_ship(mut s: Screen, w: World) {
-    // The ship blinks while it can't be hit.
-    if w.is_over() || w.safe % 12 >= 8 { return }
+priv fn draw_ship(mut s: Screen, w: World, reduced_motion: bool) {
+    // The ship blinks while it can't be hit, unless reduced motion holds a steady cyan outline.
+    if w.is_over() || (!reduced_motion && w.safe % 12 >= 8) { return }
     let x = cell_of(w.ship_x)
     let y = cell_of(w.ship_y)
     let rows = ship_sprite(w.lean)
     for row in 0..rows.len() {
         for col in 0..rows[row].len() {
             let char = rows[row].byte(col)
-            if char != ' ' { s.put(x + col.to_i64(), y + row.to_i64(), char, SHIP_PAINT.of(char)) }
+            if char != ' ' {
+                let ink = if reduced_motion && w.safe > 0 { ICE } else { SHIP_PAINT.of(char) }
+                s.put(x + col.to_i64(), y + row.to_i64(), char, ink)
+            }
         }
     }
     let beat = w.step / 3 % 4
@@ -280,6 +365,11 @@ priv fn draw_ship(mut s: Screen, w: World) {
         s.put(x + 6, y + 1, ')', ink)
         s.put(x - 2, y + 2, '(', ink)
         s.put(x + 6, y + 2, ')', ink)
+    } else if reduced_motion && w.safe > 0 {
+        s.put(x - 1, y, '/', ICE)
+        s.put(x + 5, y, '\\', ICE)
+        s.put(x - 1, y + 2, '\\', ICE)
+        s.put(x + 5, y + 2, '/', ICE)
     }
 }
 
@@ -387,7 +477,7 @@ priv fn draw_world(mut s: Screen, w: World, reduced_motion: bool) {
     for p in w.prizes {
         s.write(cell_of(p.x), cell_of(p.y), "+${p.points}", dim(GOLD, 100 - p.age.to_i64() * 3 / 2))
     }
-    draw_ship(mut s, w)
+    draw_ship(mut s, w, reduced_motion)
     draw_foe_shots(mut s, w, reduced_motion)
 }
 
@@ -462,6 +552,7 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
             let ost = if g.soundtrack == 0 { "AMIGA CRUISE" } else { "CHILLWAVE" }
             s.message(big, 3, if g.classic { "K: catalog   M: sound   O: $ost   R: motion   V: rendered" } else { "K: catalog   M: sound   O: $ost   R: motion   V: plain" }, FAINT)
             s.message(big, 5, "[ press SPACE to launch   |   K: asset catalog ]", if blink { ICE } else { FAINT })
+            if g.has_replay() { s.message(big, 6, "[L] REPLAY LAST FLIGHT", GOLD) }
             if g.classic { s.message(big, 7, g.profile.next_goal(g.clock / (6 * STEPS_PER_SECOND)), FAINT) }
         }
         .Catalog => {
@@ -508,9 +599,35 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
             s.message(big, 1, "P to go on, T for the title, Q to quit", TEXT)
         }
         .Over => {
+            let ready = g.over_ready()
+            if g.run_mode == .BossPractice {
+                let cleared = g.practice_clear()
+                s.message(big, -4, if cleared { "=== PRACTICE CLEAR! ===" } else { "=== PRACTICE OVER ===" }, if cleared { GOLD } else { RED })
+                s.message(big, -3, "${level_boss_name(w.sector)}  //  LV ${level_number(w.sector)}/100", TEXT)
+                s.message(big, -2, "BOSS PRACTICE // UNRANKED", ICE)
+                if !cleared {
+                    let cause = w.last_hit_summary()
+                    if !cause.is_empty() { s.message(big, 0, cause, RED) }
+                }
+                if ready {
+                    let oflags = g.over_flags()
+                    let actions = ""
+                    if (oflags & 1) != 0 { actions.push("[L] REPLAY") }
+                    if (oflags & 4) != 0 {
+                        if !actions.is_empty() { actions.push("  ") }
+                        actions.push("[E] SEED")
+                    }
+                    if !actions.is_empty() { s.message(big, 5, actions, GOLD) }
+                    s.message(big, 6, "[ SPACE rematch boss, T title, Q quit ]", if blink || g.reduced_motion { ICE } else { FAINT })
+                }
+                return
+            }
             let won = g.last_shot_win()
             s.message(big, -4, if won { "===  THE ARCHITECT FALLS  ===" } else { "=== GAME OVER ===" }, if won { GOLD } else { RED })
             s.result(g, big)
+            if g.run_mode == .SeededRetry {
+                s.message(big, -1, "SEEDED RETRY // UNRANKED", ICE)
+            }
             if !won {
                 let cause = w.last_hit_summary()
                 if !cause.is_empty() { s.message(big, 0, cause, RED) }
@@ -519,8 +636,29 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
             let retry = faction_from_id(g.start_faction)
             s.message(big, 3, "retry [C]: ACT ${retry.act_roman()} ${retry.name()}", ICE)
             s.difficulty(big, 4, g.difficulty)
-            s.message(big, 6, "[ SPACE to fly again, T title, Q quit ]", if blink || g.reduced_motion { ICE } else { FAINT })
+            if ready {
+                let oflags = g.over_flags()
+                let actions = ""
+                if (oflags & 1) != 0 { actions.push("[L] REPLAY") }
+                if (oflags & 2) != 0 {
+                    if !actions.is_empty() { actions.push("  ") }
+                    actions.push("[B] BOSS")
+                }
+                if (oflags & 4) != 0 {
+                    if !actions.is_empty() { actions.push("  ") }
+                    actions.push("[E] SEED")
+                }
+                if (oflags & 1) != 0 {
+                    if !actions.is_empty() { actions.push("  ") }
+                    actions.push(if (oflags & 8) != 0 { "[X] SAVED!" } else { "[X] SAVE" })
+                }
+                if !actions.is_empty() {
+                    s.message(big, 5, actions, GOLD)
+                }
+                s.message(big, 6, "[ SPACE to fly again, T title, Q quit ]", if blink || g.reduced_motion { ICE } else { FAINT })
+            }
         }
+        .Replay => {}
         .Playing => {
             if g.summary {
                 s.message(big, -4, "===  THE ARCHITECT FALLS  ===", GOLD)
@@ -531,24 +669,55 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
                 return
             }
             if g.upgrading {
-                s.message(big, -6, "=== VALKYRIE-IX UPGRADE BAY  |  ${w.credits} CR ===", GOLD)
+                let row_cap: i64 = if big { 0 } else { s.width }
+                let compact = !big && s.width <= 64
+                let dock_tag = if compact {
+                    if w.can_cancel_upgrade() { "INST (X:UNDO)" }
+                    else if w.hangar_bought { "INSTALLED" }
+                    else { "1/DOCK" }
+                } else {
+                    if w.can_cancel_upgrade() { "INSTALLED (X:CANCEL)" }
+                    else if w.hangar_bought { "UPGRADE INSTALLED" }
+                    else { "1 UPGRADE / DOCK" }
+                }
+                let header = if compact { "== UPGRADE BAY | ${w.credits} CR | $dock_tag ==" }
+                    else { "=== VALKYRIE-IX UPGRADE BAY | ${w.credits} CR | $dock_tag ===" }
+                s.message(big, -6, header, GOLD)
                 let cd_s = w.bomb_cooldown_steps() / STEPS_PER_SECOND
-                let rad = if w.upg_blast >= MAX_UPGRADE { "FULL" } else { "${w.bomb_radius()}C" }
-                s.message(big, -5, "HP ${w.lives}/${w.max_lives()}  SHD ${w.shield}/${w.max_shield()}  GUN ${w.gun}/${w.max_gun()}  NOVA ${w.bombs}/${w.max_bombs()} ($rad/${cd_s}S)", ICE)
+                let rad = if w.upg_bombs == 0 { "LOCK" } else if w.upg_blast >= MAX_UPGRADE { "FULL" } else { "${w.bomb_radius()}C" }
+                let nova_s = if w.max_bombs() > 0 { "${w.bombs}/${w.max_bombs()} ($rad/${cd_s}S)" } else { "NONE" }
+                let shd_s = if w.max_shield() > 0 { "${w.shield}/${w.max_shield()}" } else { "NONE" }
+                s.message(big, -5, "HP ${w.lives}/${w.max_lives()}  SHD $shd_s  GUN LV${w.base_gun()}/5  NOVA $nova_s", ICE)
+                let focus_slot: i64 = if g.upgrade_pick >= 0 && g.upgrade_pick < UPGRADE_COUNT.to_i32() {
+                    g.upgrade_pick.to_i64()
+                } else if w.can_cancel_upgrade() {
+                    w.hangar_slot
+                } else { -1 }
+                if focus_slot >= 0 {
+                    let is_inst = w.can_cancel_upgrade() && w.hangar_slot == focus_slot
+                    let prefix = if is_inst { "BOLTED PART: " } else { "PART ON SHIP: " }
+                    s.message(big, -4, "$prefix${hangar_part_label(w, focus_slot.to_u64())}", if is_inst { GOLD } else { GREEN })
+                }
                 let colors: [u32; 6] = [GREEN, ICE, RED, GOLD, GOLD, BLUE]
                 for i in 0..UPGRADE_COUNT {
                     let sel = g.upgrade_pick == i.to_i32()
+                    let is_inst = w.can_cancel_upgrade() && w.hangar_slot == i.to_i64()
                     let can = w.can_buy_upgrade(i)
-                    let ink = if sel { WHITE } else if can { colors[i] } else { FAINT }
-                    s.message(big, hangar_row_offset(i), hangar_row_text(w, i, sel), ink)
+                    let ink = if sel { WHITE } else if is_inst { GOLD } else if can { colors[i] } else { FAINT }
+                    s.message(big, hangar_row_offset(i), hangar_row_text(w, i, sel, row_cap), ink)
+                }
+                if w.can_cancel_upgrade() {
+                    let csel = g.upgrade_pick == HANGAR_CANCEL
+                    s.message(big, hangar_row_offset(HANGAR_CANCEL.to_u64()), hangar_row_text(w, HANGAR_CANCEL.to_u64(), csel, row_cap),
+                              if csel { WHITE } else { GOLD })
                 }
                 let lsel = g.upgrade_pick == HANGAR_LAUNCH
-                s.message(big, hangar_row_offset(UPGRADE_COUNT), hangar_row_text(w, UPGRADE_COUNT, lsel),
+                s.message(big, hangar_row_offset(UPGRADE_COUNT), hangar_row_text(w, UPGRADE_COUNT, lsel, row_cap),
                           if !g.hangar_ready() { FAINT } else if lsel { GOLD } else { ICE })
                 if w.change_left > 0 && !w.change_text.is_empty() {
-                    s.message(big, 5, "INSTALLED: ${w.change_text}", GREEN)
+                    s.message(big, 5, w.change_text, GREEN)
                 } else {
-                    s.message(big, 5, "1-6 / CLICK INSTALL  |  ENTER / SPACE CONFIRM  |  L LAUNCH", FAINT)
+                    s.message(big, 5, "1-6/[SPACE] BUY/CONFIRM  |  [X]/RMB CANCEL  |  [L] LAUNCH", FAINT)
                 }
                 return
             }
@@ -561,20 +730,51 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
                 let y = top + (cell_of(shot.y).to_f32() + 0.5) * zoom
                 s.put(x.to_i64(), y.to_i64(), if shot.guide < 0 { '>' } else { '<' }, ICE)
             }
-            // Live Overdrive & Graze readout (right side) + Chain readout (left side).
+            // Live Overdrive & Graze readout (right side) + Chain readout (left side), reserving
+            // center width when [PRACTICE] or [SEEDED] is active so readouts never overwrite the badge.
             let oy: i64 = if big { BIG_ROWS + 1 } else if g.classic || s.width >= 120 { 2 } else { 3 }
+            let cx: i64 = if g.classic { 1 } else { g.frame.left.to_i64() + 1 }
+            let has_badge = g.run_mode != .Ranked
+            let badge = if g.run_mode == .BossPractice { "[PRACTICE]" } else if g.run_mode == .SeededRetry { "[SEEDED]" } else { "" }
+            let badge_left = (s.width - badge.len().to_i64()) / 2
+            let badge_right = badge_left + badge.len().to_i64()
+            let left_room = if has_badge { std.num.max(badge_left - 1 - cx, 0) } else { std.num.max(s.width - cx - 1, 0) }
+            let right_room = if has_badge { std.num.max(s.width - 1 - (badge_right + 1), 0) } else { std.num.max(s.width - 2, 0) }
+            if has_badge { s.center(oy, badge, GOLD) }
             if w.overdrive_left > 0 {
                 let fill = (w.overdrive_left * 8 + OVERDRIVE_STEPS - 1) / OVERDRIVE_STEPS
                 let tag = "* OVERDRIVE x${w.multiplier()} [${bar(fill.to_i64(), 8)}] *"
-                let ox = std.num.max(s.width - tag.len().to_i64() - 1, 1)
-                s.clear_box(ox - 1, oy, tag.len().to_i64() + 2, 1)
-                s.write(ox, oy, tag, GOLD)
+                if tag.len().to_i64() > right_room {
+                    let fill4 = (w.overdrive_left * 4 + OVERDRIVE_STEPS - 1) / OVERDRIVE_STEPS
+                    tag = "OVERDRIVE x${w.multiplier()} [${bar(fill4.to_i64(), 4)}]"
+                    if tag.len().to_i64() > right_room {
+                        tag = "OD x${w.multiplier()} [${bar(fill4.to_i64(), 4)}]"
+                    }
+                }
+                if right_room > 0 {
+                    let cap = right_room.to_u64()
+                    let shown: view str = if tag.len() > cap { tag[0..cap] } else { tag }
+                    let ox = std.num.max(s.width - shown.len().to_i64() - 1, 1)
+                    s.clear_box(ox - 1, oy, shown.len().to_i64() + 2, 1)
+                    s.write(ox, oy, shown, GOLD)
+                }
             } else if w.overdrive > 0 || w.grazes > 0 {
                 let fill = (w.overdrive * 8) / 100
                 let tag = "DRIVE [${bar(fill.to_i64(), 8)}] GRZ ${w.grazes}"
-                let ox = std.num.max(s.width - tag.len().to_i64() - 1, 1)
-                s.clear_box(ox - 1, oy, tag.len().to_i64() + 2, 1)
-                s.write(ox, oy, tag, if w.overdrive >= 75 { GOLD } else { ICE })
+                if tag.len().to_i64() > right_room {
+                    let fill4 = (w.overdrive * 4) / 100
+                    tag = "DRIVE [${bar(fill4.to_i64(), 4)}] G${w.grazes}"
+                    if tag.len().to_i64() > right_room {
+                        tag = "DRV [${bar(fill4.to_i64(), 4)}]"
+                    }
+                }
+                if right_room > 0 {
+                    let cap = right_room.to_u64()
+                    let shown: view str = if tag.len() > cap { tag[0..cap] } else { tag }
+                    let ox = std.num.max(s.width - shown.len().to_i64() - 1, 1)
+                    s.clear_box(ox - 1, oy, shown.len().to_i64() + 2, 1)
+                    s.write(ox, oy, shown, if w.overdrive >= 75 { GOLD } else { ICE })
+                }
             }
             // Keep confirmed graze feedback tucked beneath the Drive readout, never over the ship or live shots.
             if w.graze_flash > 0 {
@@ -588,20 +788,35 @@ priv fn draw_messages(mut s: Screen, g: Game, big: bool) {
             if w.change_left > 0 && !w.change_text.is_empty() {
                 let c_ink: u32 = match w.change_stat { 1 => GREEN, 2 => ICE, 3 => RED, 4 | 5 | 7 => GOLD, _ => WHITE }
                 let cy = oy + 1
-                let cx: i64 = if g.classic { 1 } else { g.frame.left.to_i64() + 1 }
                 s.clear_box(cx - 1, cy, w.change_text.len().to_i64() + 2, 1)
                 s.write(cx, cy, w.change_text, c_ink)
             }
             // Live chain multiplier readout matching the OpenGL window's chain meter.
-            if w.combo >= 2 {
+            if w.combo >= 2 && left_room > 0 {
                 let mult = w.multiplier()
                 let fill = (w.combo_left * 6 + COMBO_STEPS - 1) / COMBO_STEPS
-                let tag = "CHAIN ${w.combo} x$mult [${bar(fill.to_i64(), 6)}]"
+                let boost = if w.combo >= COMBO_BOOST_KILLS { " GUN+1" } else { "" }
+                let tag = "CHAIN ${w.combo} x$mult$boost [${bar(fill.to_i64(), 6)}]"
+                if tag.len().to_i64() > left_room {
+                    let fill4 = (w.combo_left * 4 + COMBO_STEPS - 1) / COMBO_STEPS
+                    let short_boost = if w.combo >= COMBO_BOOST_KILLS { " +1" } else { "" }
+                    tag = "CHAIN ${w.combo} x$mult$short_boost [${bar(fill4.to_i64(), 4)}]"
+                    if tag.len().to_i64() > left_room {
+                        tag = "CHAIN ${w.combo} x$mult$short_boost"
+                    }
+                }
                 let col: u32 = if mult >= 4 { RED } else if mult == 3 { GOLD } else if mult == 2 { ICE } else { TEXT }
-                let cy: i64 = if big { BIG_ROWS + 1 } else if g.classic || s.width >= 120 { 2 } else { 3 }
-                let cx: i64 = if g.classic { 1 } else { g.frame.left.to_i64() + 1 }
-                s.clear_box(cx - 1, cy, tag.len().to_i64() + 2, 1)
-                s.write(cx, cy, tag, col)
+                let cap = left_room.to_u64()
+                let shown: view str = if tag.len() > cap { tag[0..cap] } else { tag }
+                s.clear_box(cx - 1, oy, shown.len().to_i64() + 2, 1)
+                s.write(cx, oy, shown, col)
+            }
+            if w.gun_boost > 0 {
+                let fill = (w.gun_boost * 6 + GUN_BOOST_STEPS - 1) / GUN_BOOST_STEPS
+                let tag = "BOOST [${bar(fill.to_i64(), 6)}] ${(w.gun_boost + 59) / 60}s"
+                let by = oy + (if w.change_left > 0 && !w.change_text.is_empty() { 2 } else { 1 })
+                s.clear_box(cx - 1, by, tag.len().to_i64() + 2, 1)
+                s.write(cx, by, tag, GREEN)
             }
             let boss_banner = w.boss_called && w.boss_alarm > 0 && w.victory == 0
             if boss_banner {
@@ -749,15 +964,16 @@ priv fn draw_big_gauges(mut s: Screen, g: Game, left: i64, width: i64, low: i64)
     }
     let sh_cap = w.max_shield().to_i64()
     let sh_ink = if w.change_left > 0 && w.change_stat == 2 { WHITE } else { BLUE }
-    let x = s.big_label(x + w.lives.to_i64() * 4 + 4, low, "SHIELD", sh_cap * 5)
-    s.big_bar(x, low, w.shield.to_i64(), sh_cap, 4, sh_ink)
-    let gn_cap = w.max_gun().to_i64()
-    let gn_ink = if w.change_left > 0 && w.change_stat == 1 { WHITE } else { GREEN }
-    let x = s.big_label(x + sh_cap * 5 + 4, low, "GUN", gn_cap * 5)
-    s.big_bar(x, low, w.gun.to_i64(), gn_cap, 4, gn_ink)
-    let x = s.big_label(x + gn_cap * 5 + 4, low, "NOVA", 14)
-    let nova_txt = if w.bomb_cd > 0 { "${w.bombs}/${w.max_bombs()} CD" } else { "${w.bombs}/${w.max_bombs()}" }
-    s.write_big(x, low, nova_txt, if w.change_left > 0 && w.change_stat == 4 { WHITE } else if w.bomb_cd > 0 { FAINT } else { GOLD })
+    let x = s.big_label(x + w.lives.to_i64() * 4 + 4, low, "SHIELD", std.num.max(sh_cap * 5, 10))
+    if sh_cap > 0 { s.big_bar(x, low, w.shield.to_i64(), sh_cap, 4, sh_ink) } else { s.write_big(x, low, "--", FAINT) }
+    let gn_live = w.effective_gun()
+    let gn_boosted = gn_live > w.base_gun()
+    let gn_ink = if w.change_left > 0 && w.change_stat == 1 { WHITE } else if gn_boosted { GOLD } else { GREEN }
+    let x = s.big_label(x + std.num.max(sh_cap * 5, 10) + 4, low, "GUN", MAX_GUN.to_i64() * 5)
+    s.big_bar(x, low, gn_live.to_i64(), MAX_GUN.to_i64(), 4, gn_ink)
+    let x = s.big_label(x + MAX_GUN.to_i64() * 5 + 4, low, "NOVA", 14)
+    let nova_txt = if w.max_bombs() == 0 { "--" } else if w.bomb_cd > 0 { "${w.bombs}/${w.max_bombs()} CD" } else { "${w.bombs}/${w.max_bombs()}" }
+    s.write_big(x, low, nova_txt, if w.max_bombs() == 0 { FAINT } else if w.change_left > 0 && w.change_stat == 4 { WHITE } else if w.bomb_cd > 0 { FAINT } else { GOLD })
 }
 
 /// The gauges above and below the playfield.
@@ -774,14 +990,17 @@ priv fn draw_gauges(mut s: Screen, g: Game, left: i64, width: i64, top: i64, low
     let _ = gauge(mut s, left + width - progress.len().to_i64() - label.len().to_i64() - 1, top, label, progress, GOLD)
 
     let hp_ink = if w.change_left > 0 && w.change_stat == 3 { WHITE } else { ICE }
-    let sh_ink = if w.change_left > 0 && w.change_stat == 2 { WHITE } else { BLUE }
-    let gn_ink = if w.change_left > 0 && w.change_stat == 1 { WHITE } else { GREEN }
-    let bm_ink = if w.change_left > 0 && (w.change_stat == 4 || w.change_stat == 5) { WHITE } else if w.bomb_cd > 0 { FAINT } else { GOLD }
+    let sh_ink = if w.max_shield() == 0 { FAINT } else if w.change_left > 0 && w.change_stat == 2 { WHITE } else { BLUE }
+    let gn_live = w.effective_gun()
+    let gn_boosted = gn_live > w.base_gun()
+    let gn_ink = if w.change_left > 0 && w.change_stat == 1 { WHITE } else if gn_boosted { GOLD } else { GREEN }
+    let bm_ink = if w.max_bombs() == 0 { FAINT } else if w.change_left > 0 && (w.change_stat == 4 || w.change_stat == 5) { WHITE } else if w.bomb_cd > 0 { FAINT } else { GOLD }
     let cr_ink = if w.change_left > 0 && w.change_stat == 7 { WHITE } else { GOLD }
     let x = gauge(mut s, left, low, "HP", "${w.lives}/${w.max_lives()}", hp_ink)
-    let x = gauge(mut s, x, low, "SHD", "[${bar(w.shield.to_i64(), w.max_shield().to_i64())}]", sh_ink)
-    let x = gauge(mut s, x, low, "GUN", "[${bar(w.gun.to_i64(), w.max_gun().to_i64())}]", gn_ink)
-    let nova = if w.bomb_cd > 0 { "${w.bombs}/${w.max_bombs()}(${(w.bomb_cd + 59) / 60}s)" } else { "${w.bombs}/${w.max_bombs()}" }
+    let sh_val = if w.max_shield() == 0 { "[--]" } else { "[${bar(w.shield.to_i64(), w.max_shield().to_i64())}]" }
+    let x = gauge(mut s, x, low, "SHD", sh_val, sh_ink)
+    let x = gauge(mut s, x, low, if gn_boosted { "GUN+" } else { "GUN" }, "[${bar(gn_live.to_i64(), MAX_GUN.to_i64())}]", gn_ink)
+    let nova = if w.max_bombs() == 0 { "--" } else if w.bomb_cd > 0 { "${w.bombs}/${w.max_bombs()}(${(w.bomb_cd + 59) / 60}s)" } else { "${w.bombs}/${w.max_bombs()}" }
     let x = gauge(mut s, x, low, "NOVA", nova, bm_ink)
     let _ = gauge(mut s, x, low, "CR", "${w.credits}", cr_ink)
 }
@@ -799,14 +1018,54 @@ pub struct Stage {
 
 pub fn Stage.new() -> Stage { Stage { text: Screen.new(), field: Screen.new(), scene: Scene.new() } }
 
+/// Draws the top REPLAY status bar and bottom scrub/controls bar in 7-bit ASCII.
+priv fn draw_replay_bars(mut s: Screen, g: Game, d: ReplayDeck, left: i64, width: i64, top: i64, low: i64) {
+    let w: view World = d.world
+    let meta = d.replay_meta_packed()
+    let is_paused = (meta & 16) != 0
+    let is_done = (meta & 32) != 0
+    let cur_one = (meta >> 8) & 255
+    let total = (meta >> 16) & 255
+    let state = if is_done { "DONE" } else if is_paused { "PAUSED" } else { "PLAY" }
+    let mk_lbl = if cur_one > 0 && cur_one.to_u64() <= d.marks.len() { d.marks[(cur_one - 1).to_u64()].kind.label() } else { "" }
+    let x = gauge(mut s, left, top, "REPLAY", "$state ${d.speed_label()}", if is_paused || is_done { GOLD } else { ICE })
+    let x = gauge(mut s, x, top, "STEP", "${d.pb.step}/${d.replay.steps}", WHITE)
+    let mark_txt = "$cur_one/$total $mk_lbl"
+    if x + mark_txt.len().to_i64() + 5 <= left + width {
+        let _ = gauge(mut s, x, top, "MK", mark_txt, GREEN)
+    }
+    let right_txt = "LV ${level_number(w.sector)}/100 SC ${padded(w.score)}"
+    if left + width - right_txt.len().to_i64() > x + mark_txt.len().to_i64() + 6 {
+        s.write(left + width - right_txt.len().to_i64(), top, right_txt, TEXT)
+    }
+
+    let fill = if d.replay.steps > 0 { (d.pb.step * 12 / d.replay.steps).to_i64() } else { 12 }
+    let scrub = "[${bar(fill, 12)}]"
+    let bx = gauge(mut s, left, low, "SCRUB", scrub, GOLD)
+    let saved_now = g.clock < d.saved_until && !d.saved_msg.is_empty()
+    let hint = if saved_now { d.saved_msg.clone() }
+        else if width >= 78 { "SPC:PLAY A/D:5S ,/.:STEP [/]:MK W/S:SPD X:SAVE ESC:EXIT" }
+        else { "SPC A/D ,/. [/] W/S X:SAVE ESC" }
+    let max_room = std.num.max(left + width - bx, 0).to_u64()
+    if max_room > 0 {
+        let show_hint: view str = if hint.len() > max_room { hint[0..max_room] } else { hint }
+        s.write(bx, low, show_hint, if saved_now { GREEN } else { FAINT })
+    }
+}
+
 /// Draws everything for a window of `cols` by `rows`.
 pub fn Stage.draw(mut s: Stage, mut g: Game, cols: i64, rows: i64) needs { std.tasks.Tasks } {
     g.term_cols = cols
     g.term_rows = rows
+    let (aw, ah) = if g.phase == .Replay {
+        if g.replay_deck is .Some(d) { (d.world.width, d.world.height) } else { (g.world.width, g.world.height) }
+    } else {
+        (g.world.width, g.world.height)
+    }
     let frozen = g.phase != .Title && g.phase != .Catalog
     if !g.picked && !frozen { g.classic = cols < RENDER_COLS || rows < RENDER_ROWS }
     let maybe = if frozen {
-        frame_for_world(cols, rows, g.classic, g.world.width, g.world.height)
+        frame_for_world(cols, rows, g.classic, aw, ah)
     } else {
         frame_for(cols, rows, g.classic)
     }
@@ -815,11 +1074,11 @@ pub fn Stage.draw(mut s: Stage, mut g: Game, cols: i64, rows: i64) needs { std.t
         s.plain = true
         s.text.reset(cols, rows)
         let need_cols = if !frozen { MIN_COLS }
-            else if g.classic { std.num.max(MIN_COLS, g.world.width + EXTRA_COLS) }
-            else { std.num.max(MIN_COLS, g.world.width) }
+            else if g.classic { std.num.max(MIN_COLS, aw + EXTRA_COLS) }
+            else { std.num.max(MIN_COLS, aw) }
         let need_rows = if !frozen { MIN_ROWS }
-            else if g.classic { std.num.max(MIN_ROWS, g.world.height + EXTRA_ROWS) }
-            else { std.num.max(MIN_ROWS, g.world.height + 2) }
+            else if g.classic { std.num.max(MIN_ROWS, ah + EXTRA_ROWS) }
+            else { std.num.max(MIN_ROWS, ah + 2) }
         s.text.center(rows / 2 - 1, "Starfall needs a bigger window:", TEXT)
         s.text.center(rows / 2, "at least $need_cols by $need_rows, this is $cols by $rows", TEXT)
         return
@@ -830,11 +1089,51 @@ pub fn Stage.draw(mut s: Stage, mut g: Game, cols: i64, rows: i64) needs { std.t
 }
 
 priv fn Stage.draw_rendered(mut s: Stage, g: Game, cols: i64, rows: i64) needs { std.tasks.Tasks } {
-    let w: view World = g.world
     let f = g.frame
     let big = is_big(cols, rows)
+    if g.phase == .Replay {
+        if g.replay_deck is .Some(d) {
+            let w: view World = d.world
+            s.scene.reduced_motion = g.reduced_motion
+            s.scene.suppress_shake = true
+            s.scene.draw(w, cols, rows, f, false, g.clock, g.world_epoch)
+            s.text.reset(cols, rows, 0)
+            draw_beams(mut s.text, w, f.left, f.top, f.zoom)
+            if w.lane_left > 0 {
+                let ink: u32 = 0x5DFFBF
+                let lx = (f.left + (w.lane - 4).to_f32() * f.zoom).to_i64()
+                let rx = (f.left + (w.lane + 4).to_f32() * f.zoom).to_i64()
+                let top_y = f.top.to_i64()
+                let bot_y = std.num.min((f.top + f.height.to_f32() * f.zoom).to_i64() - 1, rows - 3)
+                let y = top_y
+                while y < bot_y {
+                    s.text.put(lx, y, '|', ink)
+                    s.text.put(rx, y, '|', ink)
+                    y += 2
+                }
+                let gx = (f.left + w.lane.to_f32() * f.zoom).to_i64() - 2
+                s.text.write(gx, bot_y, "^GAP^", ink)
+            }
+            if d.active_hit_marker() is .Some((hx, hy)) {
+                let cx = (f.left + (cell_of(hx).to_f32() + 0.5) * f.zoom).to_i64()
+                let cy = (f.top + (cell_of(hy).to_f32() + 0.5) * f.zoom).to_i64()
+                s.text.put(cx, cy, 'X', RED)
+                s.text.put(cx - 1, cy, '-', GOLD)
+                s.text.put(cx + 1, cy, '-', GOLD)
+                s.text.put(cx, cy - 1, '|', GOLD)
+                s.text.put(cx, cy + 1, '|', GOLD)
+            }
+            draw_messages(mut s.text, g, big)
+            let (left, width) = (f.left.to_i64() + 1, (f.width.to_f32() * f.zoom).to_i64() - 2)
+            draw_replay_bars(mut s.text, g, d, left, width, 0, rows - 1)
+            s.scene.overlay(s.text)
+            return
+        }
+    }
+    let w: view World = g.world
     s.scene.reduced_motion = g.reduced_motion
-    s.scene.draw(w, cols, rows, f, g.phase == .Title && !g.attract, g.clock)
+    s.scene.suppress_shake = false
+    s.scene.draw(w, cols, rows, f, g.phase == .Title && !g.attract, g.clock, g.world_epoch)
     s.text.reset(cols, rows, 0)
     if g.phase == .Playing { draw_beams(mut s.text, w, f.left, f.top, f.zoom) }
     // Steady curtain safe-lane corridor markers over the rendered scene.
@@ -869,6 +1168,42 @@ priv fn Stage.draw_rendered(mut s: Stage, g: Game, cols: i64, rows: i64) needs {
 priv fn draw_plain(mut s: Screen, mut field: Screen, g: Game, cols: i64, rows: i64) {
     let (width, height) = (g.frame.width, g.frame.height)
     let (left, top) = (g.frame.left.to_i64(), g.frame.top.to_i64())
+    if g.phase == .Replay {
+        if g.replay_deck is .Some(d) {
+            let w: view World = d.world
+            s.reset(cols, rows)
+            field.reset(width, height)
+            draw_world(mut field, w, g.reduced_motion)
+            if d.active_hit_marker() is .Some((hx, hy)) {
+                let cx = cell_of(hx)
+                let cy = cell_of(hy)
+                field.put(cx, cy, 'X', RED)
+                field.put(cx - 1, cy, '-', GOLD)
+                field.put(cx + 1, cy, '-', GOLD)
+                field.put(cx, cy - 1, '|', GOLD)
+                field.put(cx, cy + 1, '|', GOLD)
+            }
+            draw_messages(mut field, g, false)
+            // Suppress camera shake in Replay Theater so paused/scrubbed hit crosshairs stay steady.
+            let white = !g.reduced_motion && w.flash > 9
+            for y in 0..height {
+                for x in 0..width {
+                    let at = (y * width + x).to_u64()
+                    if field.chars[at] != ' ' { s.put(left + x, top + y, field.chars[at], if white { WHITE } else { field.inks[at] }) }
+                }
+            }
+            let edge = if d.paused || d.done { GOLD } else { ICE }
+            let rule = "+${repeat("-", width.to_u64())}+"
+            s.write(left - 1, top - 1, rule, edge)
+            s.write(left - 1, top + height, rule, edge)
+            for y in top..top + height {
+                s.put(left - 1, y, '|', edge)
+                s.put(left + width, y, '|', edge)
+            }
+            draw_replay_bars(mut s, g, d, left, width, top - 2, top + height + 1)
+            return
+        }
+    }
     let w: view World = g.world
     s.reset(cols, rows)
     field.reset(width, height)
@@ -902,7 +1237,7 @@ pub fn Stage.blit(s: Stage, mut grid: terminal.Grid) {
 
 /// Copies a screen onto the terminal, one run of a colour at a time.
 priv fn put_screen(s: Screen, mut grid: terminal.Grid) {
-    let ground = tui.Color.hex(NIGHT)
+    let ground = ui.tokens.PackedColor.hex(NIGHT)
     let width = std.num.min(s.width.to_u64(), grid.cols)
     for y in 0..std.num.min(s.height.to_u64(), grid.rows) {
         let line = s.line(y.to_i64())
@@ -912,7 +1247,7 @@ priv fn put_screen(s: Screen, mut grid: terminal.Grid) {
             // A space has no colour of its own, so it never ends a run.
             if x == width || (s.inks[base + x] != s.inks[base + from] && s.chars[base + x] != ' ') {
                 let run: view str = line[from..x]
-                let style = tui.to_term_style(tui.Color.hex(s.inks[base + from]), ground, 0)
+                let style = tui.to_term_style(ui.tokens.PackedColor.hex(s.inks[base + from]), ground, 0)
                 let _ = terminal.put_str(mut grid, from, y, run, style)
                 from = x
             }

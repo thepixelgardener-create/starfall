@@ -24,9 +24,11 @@ test "native steering tracks key releases and pauses safely on focus loss" {
 
 test "mouse steering is in world units, bombs and retries stay single events" {
     let g = Game.new(116, 30, 411)
-    let click = NativeInput { key: -2, down: 1, x: 1200, y: 1800 }
+    let click = NativeInput { key: -3, down: 1, x: 1200, y: 1800 }
     assert g.native(click)
-    assert g.world.bombs == 1 && g.phase == .Playing
+    assert g.world.bombs == 0 && g.phase == .Playing
+    g.world.upg_bombs = 1
+    g.world.bombs = 1
     assert g.native(NativeInput { key: -2, x: 1200, y: 1800 })
     for _ in 0..40 { g.tick() }
     assert g.world.ship_x + 5 * CELL / 2 == 1200 && g.world.ship_y + 3 * CELL / 2 == 1800
@@ -38,13 +40,44 @@ test "mouse steering is in world units, bombs and retries stay single events" {
     g.world.lives = 0
     g.tick()
     assert g.phase == .Over
-    assert g.native(click) && g.phase == .Playing && g.world.lives == 1 && g.world.bombs == 1
+    g.world.shots.clear()
+    assert g.native(click) && g.phase == .Playing && g.world.lives == 1 && g.world.bombs == 0
+}
+
+test "clicking to bomb never takes steering from keys until the pointer moves" {
+    let g = Game.new(76, 46, 80)
+    assert g.native(NativeInput { key: 32, down: 1 })
+    g.world.upg_bombs = 1
+    g.world.bombs = 1
+    g.world.foe_shots.push(Shot { x: g.world.ship_x + 2 * CELL, y: g.world.ship_y - CELL, dx: 0, dy: 0 })
+    let click = NativeInput { key: -3, down: 1, x: 1200, y: 1800 }
+    assert g.native(click) && g.world.bombs == 0 && g.mouse is .None
+    assert g.native(NativeInput { key: -2, x: 860, y: 900 }) && g.mouse == .Some((860, 900))
+    assert g.native(click) && g.mouse == .Some((1200, 1800))
+}
+
+test "a shield collected and spent in the same tick still flashes damage" {
+    let g = Game.new(76, 46, 44)
+    let f = Flight {}
+    assert g.native(NativeInput { key: 32, down: 1 })
+    g.world.upg_shield = 1
+    g.world.safe = 0
+    let (x, y) = (g.world.ship_x + 2 * CELL, g.world.ship_y + CELL)
+    g.world.drops.push(Drop { kind: .Shield, x, y })
+    g.world.foe_shots.push(Shot { x, y, dx: 0, dy: 0 })
+    f.tick(mut g)
+    assert g.world.hits == 1 && g.world.shield == 0 && g.world.lives == 1
+    assert f.damage == -1.0
+    g.world.safe = 0
+    g.world.foe_shots.push(Shot { x, y, dx: 0, dy: 0 })
+    f.tick(mut g)
+    assert g.world.hits == 2 && g.world.lives == 0 && f.damage == 1.0
 }
 
 test "render command records match the C and shader inputs" {
     assert std.mem.size_of<Instance>() == 48
     assert std.mem.size_of<Particle>() == 48
-    assert std.mem.size_of<VideoFrame>() == 276
+    assert std.mem.size_of<VideoFrame>() == 300
     assert std.mem.size_of<Marker>() == 16
     assert std.mem.size_of<NativeInput>() == 16
     provide { Video } {
@@ -58,7 +91,8 @@ test "render command records match the C and shader inputs" {
             faction: 139, sky_theme: 140, overdrive: 141, overdrive_left: 142, grazes: 143, start_faction: 144,
             max_lives: 145, max_shield: 146, max_gun: 147, max_bombs: 148, credits: 149, bomb_cd: 150, bomb_radius: 151,
             upgrades2: 152, upg_afford: 153, change_stat: 154, change_left: 155, sector_event: 156,
-            soundtrack: 157, ost_notice: 158,
+            soundtrack: 157, ost_notice: 158, gun_boost: 159, hangar_used: 160,
+            run_mode: 161, over_flags: 162, replay_total: 163, replay_meta: 164,
             time: 1.5, progress: 2.5, warp: 3.5, flash: 4.5, shake: 5.5, pan: 6.5, damage: 7.5,
             clock: 8.5, panel: 9.5, chain_left: 10.5, dust_offset: 11.5,
         }
@@ -173,6 +207,60 @@ test "native pause ignores old sources but accepts a new direction source immedi
     }
 }
 
+test "losing the active pad pauses flight and held triggers require neutral after focus loss" {
+    provide { Video } {
+        let ev = NativeInput {}
+        let g = Game.new(76, 46, 7)
+        assert g.native(NativeInput { key: 32, down: 1 })
+        let _ = Video.test_pad_guard(0, 0.0)
+        assert Video.test_pad_guard(3, -0.24) == 0 && Video.test_pad_guard(3, -0.25) == 1
+        assert Video.test_pad_guard(4, 0.44) == 0 && Video.test_pad_guard(4, 0.46) == 1
+        let _ = Video.test_steer(1, 0, 8, 1, mut ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && g.native(ev) && g.steer().x == -1
+        let _ = Video.test_pad_guard(5, 1.0)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && ev.key == 'a' && ev.down == 0 && g.native(ev)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && ev.key == -1 && ev.down == 0 && g.native(ev)
+        assert g.phase == .Paused && g.steer().x == 0
+        let _ = Video.test_pad_guard(5, 2.0)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 0
+
+        let _ = Video.test_pad_guard(1, 0.9)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && ev.key == 32 && ev.down == 1
+        let _ = Video.test_pad_guard(2, 0.9)
+        for value in [1.0f32, 0.31, 0.9, 0.30, 0.4] { let _ = Video.test_pad_guard(1, value) }
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 0
+        let _ = Video.test_pad_guard(1, 0.9)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && ev.key == 32 && ev.down == 1 && g.native(ev)
+        assert g.phase == .Playing
+        let _ = Video.test_pad_guard(0, 0.0)
+    }
+}
+
+test "each gamepad trigger stays latched across handoffs until its own neutral edge" {
+    provide { Video } {
+        let ev = NativeInput {}
+        let _ = Video.test_pad_guard(0, 0.0)
+        // Press A's trigger, switch to B and back with a stick or button.
+        let _ = Video.test_pad_guard(1, 0.9)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && ev.key == 32 && ev.down == 1
+        let _ = Video.test_pad_guard(6, 1.0)
+        let _ = Video.test_pad_guard(6, 0.0)
+        for value in [0.31f32, 0.9, 1.0] { let _ = Video.test_pad_guard(1, value) }
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 0
+
+        // B can fire while A is held. A can release while inactive and fire again.
+        let _ = Video.test_pad_guard(7, 0.9)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && ev.key == 32 && ev.down == 1
+        let _ = Video.test_pad_guard(1, 0.30)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && ev.key == 32 && ev.down == 0
+        let _ = Video.test_pad_guard(1, 0.46)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 1 && ev.key == 32 && ev.down == 1
+        let _ = Video.test_pad_guard(7, 0.95)
+        assert Video.test_steer(3, 0, 0, 0, mut ev) == 0
+        let _ = Video.test_pad_guard(0, 0.0)
+    }
+}
+
 test "warp dust only accelerates during full-motion flight" {
     let f = Flight {}
     let g = Game.new(76, 46, 22)
@@ -242,7 +330,7 @@ test "boss parts, new enemy archetypes, asteroid stations, and modular ship upgr
     // Hangar bay emits holographic blueprint preview (hit < -0.05) + projected 3D hardpoint callout (Marker kind 7) across all 4 tiers.
     let hw = World.new(76, 46, 80)
     let hf = Flight {}
-    hf.hangar_bay(hw, 106.0, 0, 1.0, false)
+    hf.hangar_bay(hw, 106.0, 0, 1.0, false, false)
     let saw_holo = false
     let saw_callout = false
     for o in hf.objects { if o.mesh.floor() == 26.0 && o.hit < -0.05 { saw_holo = true } }
@@ -250,10 +338,21 @@ test "boss parts, new enemy archetypes, asteroid stations, and modular ship upgr
     assert saw_holo && saw_callout
     hw.upg_fire = 3
     let hf3 = Flight {}
-    hf3.hangar_bay(hw, 106.0, 0, 1.0, false)
+    hf3.hangar_bay(hw, 106.0, 0, 1.0, false, false)
     let saw_tier4_preview = false
     for m in hf3.markers { if m.kind == 7 && (m.value & 15) == 0 && (m.value >> 4) == 3 { saw_tier4_preview = true } }
     assert saw_tier4_preview
+
+    // After installing an upgrade, hovering LAUNCH or CANCEL keeps highlighting the installed part on the ship (bit 256).
+    let hb = World.new(76, 46, 81)
+    hb.credits = 200
+    hb.upgrade_pending = true
+    assert hb.buy_upgrade(1) && hb.can_cancel_upgrade()
+    let hfb = Flight {}
+    hfb.hangar_bay(hb, 106.0, HANGAR_LAUNCH, 1.0, false, false)
+    let saw_installed_focus = false
+    for m in hfb.markers { if m.kind == 7 && (m.value & 15) == 1 && (m.value & 256) == 256 { saw_installed_focus = true } }
+    assert saw_installed_focus
 
     let wt = World.new(116, 30, 78)
     wt.sector = 55
@@ -308,28 +407,36 @@ test "native hangar mouse selects cards without bombing, alarm tucks prow, and u
     // Empty space (-1) hover and click do nothing (keeping the highlighted slot 1 unchanged).
     assert g.native(NativeInput { key: -4, down: 0, x: -1, y: 0 }) && g.upgrade_pick == 1
     assert g.native(NativeInput { key: -4, down: 1, x: -1, y: 0 }) && g.upgrading && g.world.bombs == bombs_before
-    // Hovering slot 4 highlights it; clicking slot 1 installs Shield (75 CR) and stays in the bay!
+    // Hovering slot 4 highlights it; clicking slot 1 installs Shield (75 CR), uses the 1 dock upgrade, and glides to LAUNCH!
     assert g.native(NativeInput { key: -4, down: 0, x: 4, y: 0 })
     assert g.upgrade_pick == 4 && g.mouse is .None
     let events_before = g.replay().events.len()
     assert g.native(NativeInput { key: -4, down: 1, x: 1, y: 0 })
-    assert g.upgrading && g.world.upg_shield == 1 && g.world.credits == 105 && g.world.bombs == bombs_before
-    assert g.replay().events.len() == events_before + 1
-    // Clicking slot 4 installs Nova Blast (75 CR), leaving 30 CR -> focus glides to LAUNCH (6).
-    assert g.native(NativeInput { key: -4, down: 1, x: 4, y: 0 })
-    assert g.upgrading && g.world.upg_blast == 1 && g.world.credits == 30 && g.upgrade_pick == HANGAR_LAUNCH
+    assert g.upgrading && g.world.upg_shield == 1 && g.world.shield == 0 && g.world.credits == 105 && g.world.bombs == bombs_before
+    assert g.world.hangar_bought && g.upgrade_pick == HANGAR_LAUNCH && g.replay().events.len() == events_before + 1
+    // Clicking another regular upgrade slot in the same dock is ignored (1 upgrade per stage dock!).
+    assert g.native(NativeInput { key: -4, down: 1, x: 0, y: 0 })
+    assert g.upgrading && g.world.upg_fire == 0 && g.world.credits == 105 && g.replay().events.len() == events_before + 1
+    // Clicking the Cancel button (slot 7) refunds Credits, reverts Shield, and lets the pilot pick Weapons instead!
+    assert g.native(NativeInput { key: -4, down: 1, x: HANGAR_CANCEL, y: 0 })
+    assert g.upgrading && g.world.upg_shield == 0 && g.world.credits == 180 && !g.world.hangar_bought && g.upgrade_pick == 1
+    assert g.replay().events.len() == events_before + 2
+    // Installing Weapons (0) then clicking the installed card (0) again also cancels cleanly before choosing Hull (2).
+    assert g.native(NativeInput { key: -4, down: 1, x: 0, y: 0 }) && g.world.upg_fire == 1 && g.world.credits == 105
+    assert g.native(NativeInput { key: -4, down: 1, x: 0, y: 0 }) && g.world.upg_fire == 0 && g.world.credits == 180
+    assert g.native(NativeInput { key: -4, down: 1, x: 2, y: 0 }) && g.world.upg_hull == 1 && g.world.credits == 105
     // Clicking slot 6 (LAUNCH) leaves the hangar and records Launch.
     assert g.native(NativeInput { key: -4, down: 1, x: HANGAR_LAUNCH, y: 0 })
-    assert !g.upgrading && g.replay().events.len() == events_before + 3
+    assert !g.upgrading && !g.world.hangar_bought && g.replay().events.len() == events_before + 6
 }
 
-test "window hangar hit-testing matches all 6 system modules and Launch button across portrait and landscape" {
+test "window hangar hit-testing matches all 6 system modules, Cancel, and Launch buttons across portrait and landscape" {
     provide { Video } {
-        for size in [(600i32, 900i32), (480, 800), (1280, 720), (1920, 1080), (2560, 1080)] {
+        for size in [(600i32, 900i32), (480, 800), (800, 800), (1280, 720), (1920, 1080), (2560, 1080)] {
             let wf = size.0.to_f32()
             let hf = size.1.to_f32()
-            // Sample a dense grid across the window and verify every single slot 0..=6 is hit, non-overlapping, and disjoint from empty space.
-            let hits: [u64; 7] = [0; 7]
+            // Sample a dense grid across the window and verify every single slot 0..=7 is hit, non-overlapping, and disjoint from empty space.
+            let hits: [u64; 8] = [0; 8]
             let empty_hits: u64 = 0
             let steps_x: i64 = 48
             let steps_y: i64 = 48
@@ -338,17 +445,185 @@ test "window hangar hit-testing matches all 6 system modules and Launch button a
                 for gx in 0..steps_x {
                     let px = (gx.to_f32() + 0.5) * wf / steps_x.to_f32()
                     let slot = Video.hangar_slot(size.0, size.1, px, py)
-                    assert slot >= -1 && slot <= 6
+                    assert slot >= -1 && slot <= 7
                     if slot >= 0 { hits[slot.to_u64()] += 1 } else { empty_hits += 1 }
                 }
             }
-            for s in 0..7u64 { assert hits[s] >= 4 }
+            for s in 0..8u64 { assert hits[s] >= 4 }
             assert empty_hits >= 50
             // Top-left header area and bottom-left showcase corner always return -1.
             assert Video.hangar_slot(size.0, size.1, 4.0, 4.0) == -1
             assert Video.hangar_slot(size.0, size.1, wf - 4.0, 4.0) == -1
         }
     }
+}
+
+test "square Hangar uses the portrait ship and the same header for card hits and 3D parts" {
+    provide { Video } {
+        let portrait = Video.hangar_is_portrait(800, 800) != 0
+        assert portrait && Video.hangar_is_portrait(1280, 720) == 0
+        let w = World.new(76, 46, 11)
+        let f = Flight {}
+        f.hangar_bay(w, 68.0, 1, 0.0, true, portrait)
+        assert f.objects[0].x == 34.0 && f.objects[0].y == 10.1
+        // The first row starts just below y=389 with the compact 98.4px header.
+        assert Video.hangar_slot(800, 800, 50.0, 380.0) == -1
+        assert Video.hangar_slot(800, 800, 50.0, 390.0) == 0
+        for i in 0..6i32 {
+            let point = NativeInput {}
+            assert Video.test_part_box(800, 800, i, mut point) == 1
+            assert point.y > 400 && Video.hangar_slot(800, 800, point.x.to_f32(), point.y.to_f32()) == i
+        }
+    }
+}
+
+test "native title and report buttons are live only for visible and settled actions" {
+    provide { Video } {
+        Video.test_actions(0, 0, 0)
+        assert Video.title_slot(1280, 720, 20.0, 30.0) == 0
+        assert Video.title_slot(1280, 720, 480.0, 450.0) == 1
+        assert Video.title_slot(1280, 720, 690.0, 450.0) == 0
+        Video.test_actions(0, 7, 1)
+        assert Video.title_slot(1280, 720, 480.0, 450.0) == 0
+        assert Video.title_slot(1280, 720, 690.0, 450.0) == 0
+        Video.test_actions(0, 7, 0)
+        assert Video.title_slot(1280, 720, 690.0, 450.0) == 2
+        for i in 0..4i32 {
+            let x = 372.0f32 + i.to_f32() * 179.0
+            Video.test_actions(0, 7, 0)
+            assert Video.over_slot(1280, 720, x, 489.0) == -1
+            Video.test_actions(1, 7, 0)
+            assert Video.over_slot(1280, 720, x, 489.0) == i
+        }
+        assert Video.over_slot(1280, 720, 640.0, 489.0) == -1
+        // No boss snapshot: Watch, Retry and Save are centered with two small gaps.
+        Video.test_actions(1, 5, 0)
+        assert Video.over_slot(1280, 720, 372.0, 489.0) == -1
+        assert Video.over_slot(1280, 720, 461.0, 489.0) == 0
+        assert Video.over_slot(1280, 720, 551.0, 489.0) == -1
+        assert Video.over_slot(1280, 720, 640.0, 489.0) == 2
+        assert Video.over_slot(1280, 720, 729.0, 489.0) == -1
+        assert Video.over_slot(1280, 720, 819.0, 489.0) == 3
+        assert Video.over_slot(1280, 720, 908.0, 489.0) == -1
+        assert Video.over_slot(1280, 720, 640.0, 400.0) == -1
+        Video.test_actions(1, 1 | 8, 0)
+        assert Video.over_slot(1280, 720, 551.0, 489.0) == 0
+        assert Video.over_slot(1280, 720, 729.0, 489.0) == 3
+        Video.test_actions(1, 2, 0)
+        assert Video.over_slot(1280, 720, 640.0, 489.0) == 1
+        Video.test_actions(1, 0, 0)
+        assert Video.over_slot(1280, 720, 0.0, 0.0) == -1
+        Video.test_actions(0, 0, 0)
+    }
+}
+
+test "native replay transport buttons and scrub positions share the drawn strip" {
+    provide { Video } {
+        for i in 0..11i32 {
+            assert Video.replay_slot(1280, 720, 91.0 + i.to_f32() * 110.0, 690.0) == i
+            assert Video.replay_slot(600, 900, 42.0 + i.to_f32() * 51.5, 880.0) == i
+        }
+        assert Video.replay_slot(1280, 720, 640.0, 300.0) == -1
+        assert Video.replay_slot(1280, 720, 0.0, 650.0) == -1
+        assert Video.replay_slot(1280, 720, 38.5, 650.0) == 100
+        assert Video.replay_slot(1280, 720, 1241.5, 650.0) == 1100
+        assert Video.replay_scrub(1280, 720, -100.0) == 100
+        assert Video.replay_scrub(1280, 720, 640.0) == 600
+        assert Video.replay_scrub(1280, 720, 1500.0) == 1100
+        for i in 0..=1000i32 {
+            let x = 18.0f32 + i.to_f32() * 0.564
+            assert Video.replay_slot(600, 900, x, 854.0) == 100 + i
+            assert Video.replay_scrub(600, 900, x) == 100 + i
+        }
+    }
+}
+
+test "ten backward scrub samples in one frame cause one seek to the final target" {
+    let g = Game.new(76, 46, 9)
+    assert g.open_replay(Replay { seed: 8, width: 76, height: 46, steps: 100 }, false, false, false)
+    assert g.native(NativeInput { key: -6, x: 1100, down: 1 })
+    let epoch = g.world_epoch
+    let scrubs = ScrubQueue {}
+    let step = NativeInput { key: -6, x: 5, down: 1 }
+    assert !scrubs.defer_input(step)
+    for i in 0..10i32 {
+        let ev = NativeInput { key: -6, x: 1000 - 90 * i, down: 1 }
+        assert scrubs.defer_input(ev)
+    }
+    provide { std.sys.MemFs } { assert scrubs.flush(mut g) }
+    assert g.world_epoch == epoch + 1
+    if g.replay_deck is .Some(d) { assert d.pb.step == 9 } else { assert false }
+
+    // Keep controls on the correct side of the final seek, and drain the queue just once.
+    assert scrubs.defer_input(NativeInput { key: -6, x: 400, down: 1 })
+    assert scrubs.defer_input(step)
+    assert scrubs.defer_input(NativeInput { key: -6, x: 600, down: 1 })
+    assert scrubs.defer_input(step)
+    provide { std.sys.MemFs } {
+        assert scrubs.flush(mut g)
+        assert scrubs.flush(mut g)
+    }
+    assert g.world_epoch == epoch + 4
+    if g.replay_deck is .Some(d) { assert d.pb.step == 51 } else { assert false }
+}
+
+test "gamepad Back exits Replay Theater" {
+    provide { Video } {
+        let g = Game.new(76, 46, 9)
+        assert g.open_replay(Replay { seed: 8, width: 76, height: 46, steps: 100 }, false, false, false)
+        let key = Video.test_pad_guard(8, 7.0)
+        assert key == 't' && g.native(NativeInput { key, down: 1 }) && g.phase == .Title
+    }
+}
+
+test "replay timeline ticks and impact follow the deck, and standalone Exit quits" {
+    let rep = Replay { seed: 8, width: 76, height: 46, steps: 100 }
+    let d = ReplayDeck.open(rep, false, false, false)
+    d.marks.push(Bookmark { kind: .Hit, step: 25, x: 2 * CELL, y: 3 * CELL })
+    d.seek_to(25)
+    let f = Flight {}
+    f.replay_markers(d)
+    assert f.markers[0].kind == 9 && f.markers[0].x == 0.0
+    assert f.markers[1].kind == 9 && f.markers[1].x == 1000.0
+    assert f.markers[2].kind == 9 && f.markers[2].x == 250.0 && f.markers[2].y == 3.0
+    assert f.markers[3].kind == 8 && f.markers[3].x == 2.5 && f.markers[3].y == 7.0
+    let g = Game.new(116, 30, 94)
+    g.open_replay(rep, false, true, false)
+    assert g.native(NativeInput { key: -6, x: 9, down: 1 }) && g.replay_export_pending
+    assert !g.native(NativeInput { key: -6, x: 10, down: 1 })
+}
+
+test "replay seeks and same seed practice reset flight interpolation and feedback" {
+    let f = Flight {}
+    let g = Game.new(76, 46, 98)
+    assert g.native(NativeInput { key: 32, down: 1 })
+    g.last_boss = .Some(BossSnapshot.from_world(g.world))
+    assert g.native(NativeInput { key: 'd', down: 1 })
+    for _ in 0..20 { f.tick(mut g) }
+    assert g.native(NativeInput { key: 'd' })
+    let rep = g.replay()
+    let live_x = g.world.ship_x
+    g.open_replay(rep, true, false, false)
+    assert g.native(NativeInput { key: -6, x: 4, down: 1 })
+    f.tick(mut g)
+    let epoch = f.epoch_seen
+    assert epoch == g.world_epoch && f.old_x != live_x
+    f.trail_len = 8; f.damage = 1.0; f.hitstop = 3; f.reset_rumble = false
+    f.flying.step(1.0, 1.0)
+    assert g.native(NativeInput { key: -6, x: 600, down: 1 })
+    f.tick(mut g)
+    assert f.epoch_seen > epoch && f.epoch_seen == g.world_epoch && f.reset_rumble
+    assert f.damage == 0.0 && f.hitstop == 0 && f.trail_len == 0
+    assert f.flying.stance(0.0, 0.0, 1.0).roll == 0.0
+    if g.replay_deck is .Some(d) {
+        assert d.pb.step == 10 && f.old_x == d.world.ship_x && g.world.ship_x == live_x
+    } else { assert false }
+    assert g.native(NativeInput { key: -6, x: 10, down: 1 }) && g.phase == .Over
+    f.trail_len = 8; f.damage = -1.0; f.hitstop = 3; f.reset_rumble = false
+    assert g.start_boss_practice() && g.world.seed == f.seen
+    f.tick(mut g)
+    assert f.epoch_seen == g.world_epoch && f.reset_rumble && f.damage == 0.0
+    assert f.hitstop == 0 && f.trail_len == 1 && f.old_x == g.world.ship_x
 }
 
 test "a frame between two steps shows everything where it was in between" {
@@ -607,7 +882,7 @@ test "a demo in the window ends with a click, a key or the pad, and only then a 
     // Another view or moving the mouse doesn't end it, a click starts a run.
     assert g.native(NativeInput { key: -3 }) && g.native(NativeInput { key: -2, x: 100, y: 100 }) && g.attract
     assert g.native(NativeInput { key: -2, down: 1, x: 100, y: 100 })
-    assert g.phase == .Playing && g.world.width == 76 && g.world.sector == 1 && g.world.bombs == 1
+    assert g.phase == .Playing && g.world.width == 76 && g.world.sector == 1 && g.world.bombs == 0 && g.world.shield == 0
 }
 
 test "window shows training fins and a live fire matte, then a confirmed charge tag" {
@@ -749,7 +1024,7 @@ test "title catalog link and asset catalog hit-testing and 3D showcase work acro
         for idx in 0..catalog_count(tab) {
             g.cat_index = idx
             let f = Flight {}
-            f.catalog_bay(g, 106.0, 1.5, false)
+            f.catalog_bay(g, 106.0, 1.5, false, false)
             assert !f.objects.is_empty()
             for o in f.objects {
                 let id = o.mesh.floor().to_i64()
