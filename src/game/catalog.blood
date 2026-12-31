@@ -84,14 +84,14 @@ pub fn catalog_enemy_visual(idx: i32) -> (f32, f32, i32, i32) {
         12 => (39.0, 2.15, 0, 0)  // Rocket Silo
         13 => (40.0, 3.30, 0, 1)  // Homing Missile
         14 => (19.0, 2.25, 2, 3)  // Asteroid & Crystal Ore
-        15 => (9.0, 0.92, 0, 4)   // Boss: Iron Warden
-        16 => (10.0, 0.90, 1, 4)  // Boss: Void Hive
-        17 => (11.0, 0.92, 0, 4)  // Boss: Dreadnought
-        18 => (16.0, 0.90, 0, 4)  // Boss: Foundry Lord
-        19 => (20.0, 0.90, 2, 4)  // Boss: Manta Carrier
-        20 => (21.0, 0.90, 3, 4)  // Boss: The Architect
-        21 => (17.0, 3.15, 0, 0)  // Boss Wing Turret
-        _ => (18.0, 3.15, 2, 0)   // Boss Shield / Plasma Pod
+        15 => (9.0, 0.84, 0, 4)   // Boss: Iron Warden
+        16 => (10.0, 0.84, 1, 4)  // Boss: Void Hive
+        17 => (11.0, 0.84, 0, 4)  // Boss: Dreadnought
+        18 => (16.0, 0.82, 0, 4)  // Boss: Foundry Lord
+        19 => (20.0, 0.82, 2, 4)  // Boss: Manta Carrier
+        20 => (21.0, 0.82, 3, 4)  // Boss: The Architect
+        21 => (17.0, 2.85, 0, 0)  // Boss Wing Turret
+        _ => (18.0, 2.95, 2, 0)   // Boss Shield / Plasma Pod
     }
 }
 

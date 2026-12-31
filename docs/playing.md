@@ -12,6 +12,12 @@ Switching display modes or resizing the window mid-flight never shifts your ship
 
 Leave the title alone for 20 seconds and the autopilot shows a **demo** cycling across the four faction fronts. Press Space or click to launch straight from the demo. A steering key takes you back to the title.
 
+## New in 0.25
+
+- **Complete 3D visual overhaul.** Every one of Starfall's 41 3D meshes—player fighter, all 10 modular hangar upgrades, field pickups, enemies, asteroids, crystal ore, destructible boss hardpoints and all six campaign dreadnoughts—is now a custom watertight Blender model baked into both the OpenGL and rendered terminal displays.
+- **Sharper Hangar & Apex readability.** Upgraded 3D part cards in the Ship Upgrade Bay stand out clearly against the dock lighting, `VALKYRIE-IX APEX MK.V` keeps its cockpit and hardpoints crisp without central bloom whiteout, crystal ore spires contrast cleanly against dark obsidian rock, and wide bosses fit cleanly inside the Asset Catalog viewport.
+- **Full 0.24 replay compatibility.** Simulation rules are unchanged, so 0.25 keeps the `SFR12` replay format and plays 0.24 recordings directly alongside your existing profile, medals and settings.
+
 ## New in 0.24
 
 - **Watch the edges.** `>!` and `!<` mark the row where enemies will sweep in. Move clear of that row. A `^!` at the bottom warns of an interceptor climbing along the near wall. Steer inward far enough to clear your wings. Interceptors hold fire during the climb, but a collision can still cost you a ship. Replay Theater shows the same warnings.

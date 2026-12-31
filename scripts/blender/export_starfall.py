@@ -62,14 +62,24 @@ SLOT_TARGET_WIDTH: dict[str, float] = {
     "rock_3": 6.5,
     "rock_4": 6.5,
     "crystal_rock": 6.8,
-    "boss_warden": 24.0,
-    "boss_hive": 24.0,
-    "boss_dreadnought": 24.0,
-    "boss_foundry": 24.0,
-    "boss_manta": 24.0,
-    "boss_architect": 24.0,
-    "boss_turret": 4.0,
-    "boss_shield": 4.0,
+    "boss_warden": 26.4,
+    "boss_hive": 26.4,
+    "boss_dreadnought": 26.4,
+    "boss_foundry": 26.4,
+    "boss_manta": 26.4,
+    "boss_architect": 26.4,
+    "boss_turret": 4.2,
+    "boss_shield": 4.2,
+}
+
+OBJECT_SLOT_ALIASES: dict[str, str] = {
+    "VALKYRIE_IX_Stock": "ship",
+}
+
+NO_FIT_SLOTS = {
+    "ship_guns_1", "ship_guns_2", "ship_shield_1", "ship_shield_2",
+    "ship_hull_1", "ship_hull_2", "ship_nova_1", "ship_nova_2",
+    "ship_thrust_1", "ship_thrust_2",
 }
 
 IGNORE_COLLECTIONS = {"reference", "references", "guides", "guide", "cages", "cage"}
@@ -82,14 +92,17 @@ def parse_args() -> argparse.Namespace:
     else:
         argv = []
     p = argparse.ArgumentParser(description="Export a Blender scene/mesh to Starfall .sfbm v1.")
-    p.add_argument("--slot", required=True, choices=sorted(SLOT_TARGET_WIDTH.keys()))
-    p.add_argument("--out", required=True, help="Output .sfbm file path")
+    p.add_argument("--slot", default="", choices=[""] + sorted(SLOT_TARGET_WIDTH.keys()))
+    p.add_argument("--out", default="", help="Output .sfbm file path (single-slot mode)")
+    p.add_argument("--batch", action="store_true", help="Export every mesh object named after a valid slot into --out-dir")
+    p.add_argument("--out-dir", default="assets/models", help="Output directory for --batch mode")
     p.add_argument("--import", dest="import_path", default="", help="Optional .glb/.gltf/.obj/.fbx/.stl file to import")
     p.add_argument("--object", default="", help="Export only a specific Blender object by name")
     p.add_argument("--collection", default="", help="Export only objects in this collection")
     p.add_argument("--scale", type=float, default=1.0, help="Uniform scale multiplier")
     p.add_argument("--fit", action="store_true", help="Center and auto-scale to target slot width")
     p.add_argument("--flip-y", action="store_true", help="Rotate 180 deg around Z (flip nose direction)")
+    p.add_argument("--check-manifold", action="store_true", help="Fail if any mesh has boundary or non-manifold edges")
     p.add_argument("--max-tris", type=int, default=16384, help="Hard triangle cap (<= 16384)")
     return p.parse_args(argv)
 
@@ -201,14 +214,24 @@ def quantize_i16(val: float) -> int:
     return q
 
 
-def export_sfbm(args: argparse.Namespace) -> None:
-    if args.import_path:
-        import_external(args.import_path)
+def export_objects_to_sfbm(
+    objs: list[bpy.types.Object],
+    slot: str,
+    out_file: Path,
+    *,
+    scale_arg: float = 1.0,
+    fit: bool = False,
+    flip_y: bool = False,
+    check_manifold: bool = False,
+    max_tris: int = 16384,
+) -> None:
+    if fit and slot in NO_FIT_SLOTS:
+        raise ValueError(f"Refusing --fit on attachment slot '{slot}': ship_* upgrades must stay in ship-local frame")
 
-    objs = collect_objects(args)
     depsgraph = bpy.context.evaluated_depsgraph_get()
-
     raw_tris: list[tuple[Vector, Vector, Vector, tuple[int, int, int, int]]] = []
+    boundary_edges = 0
+    nonmanifold_edges = 0
     for obj in objs:
         eval_obj = obj.evaluated_get(depsgraph)
         mesh = eval_obj.to_mesh()
@@ -216,6 +239,8 @@ def export_sfbm(args: argparse.Namespace) -> None:
             bm = bmesh.new()
             bm.from_mesh(mesh)
             bmesh.ops.triangulate(bm, faces=bm.faces[:])
+            boundary_edges += sum(1 for e in bm.edges if e.is_boundary)
+            nonmanifold_edges += sum(1 for e in bm.edges if not e.is_manifold)
             bm.to_mesh(mesh)
             bm.free()
 
@@ -234,8 +259,13 @@ def export_sfbm(args: argparse.Namespace) -> None:
         finally:
             eval_obj.to_mesh_clear()
 
+    if check_manifold and (boundary_edges > 0 or nonmanifold_edges > 0):
+        raise ValueError(
+            f"Slot '{slot}' is not watertight: boundary_edges={boundary_edges}, nonmanifold_edges={nonmanifold_edges}"
+        )
+
     if not raw_tris:
-        raise ValueError("Selected meshes produced 0 triangles")
+        raise ValueError(f"Selected meshes for '{slot}' produced 0 triangles")
 
     # Compute Blender-space bounds for optional centering & fitting.
     xs = [v.x for t in raw_tris for v in t[:3]]
@@ -244,12 +274,12 @@ def export_sfbm(args: argparse.Namespace) -> None:
     cx, cy, cz = 0.5 * (min(xs) + max(xs)), 0.5 * (min(ys) + max(ys)), 0.5 * (min(zs) + max(zs))
     span_x = max(xs) - min(xs)
     span_y = max(ys) - min(ys)
-    scale = args.scale
+    scale = scale_arg
     offset = Vector((0.0, 0.0, 0.0))
-    if args.fit:
+    if fit:
         offset = Vector((cx, cy, cz))
         dominant = max(span_x, span_y, 1e-5)
-        scale *= SLOT_TARGET_WIDTH[args.slot] / dominant
+        scale *= SLOT_TARGET_WIDTH[slot] / dominant
 
     mat_table: list[tuple[int, int, int, int]] = []
     mat_index: dict[tuple[int, int, int, int], int] = {}
@@ -259,7 +289,7 @@ def export_sfbm(args: argparse.Namespace) -> None:
 
     def convert_pt(p: Vector) -> tuple[int, int, int]:
         v = (p - offset) * scale
-        if args.flip_y:
+        if flip_y:
             sx, sy, sz = -v.x, v.y, v.z
         else:
             sx, sy, sz = v.x, -v.y, v.z
@@ -294,13 +324,12 @@ def export_sfbm(args: argparse.Namespace) -> None:
         raise ValueError(f"Too many unique materials ({len(mat_table)} > 256)")
     if len(vert_table) > 16384:
         raise ValueError(f"Too many unique vertices ({len(vert_table)} > 16384); decimate mesh first")
-    if len(faces) > min(args.max_tris, 16384):
-        raise ValueError(f"Too many triangles ({len(faces)} > {min(args.max_tris, 16384)}); decimate mesh first")
+    if len(faces) > min(max_tris, 16384):
+        raise ValueError(f"Too many triangles ({len(faces)} > {min(max_tris, 16384)}); decimate mesh first")
     if not faces:
         raise ValueError("All triangles collapsed after quantization")
 
-    out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_file.parent.mkdir(parents=True, exist_ok=True)
     buf = bytearray()
     buf += struct.pack("<4sHHHH", b"SFBM", 1, len(mat_table), len(vert_table), len(faces))
     for r, g, b, shine_q8 in mat_table:
@@ -309,18 +338,62 @@ def export_sfbm(args: argparse.Namespace) -> None:
         buf += struct.pack("<hhh", qx, qy, qz)
     for i0, i1, i2, mid in faces:
         buf += struct.pack("<HHHH", i0, i1, i2, mid)
-    out_path.write_bytes(buf)
+    out_file.write_bytes(buf)
 
     sxs = [v[0] / 512.0 for v in vert_table]
     sys_ = [v[1] / 512.0 for v in vert_table]
     szs = [v[2] / 512.0 for v in vert_table]
     print(
-        f"Exported {out_path} ({len(buf)} bytes): slot={args.slot}, "
+        f"Exported {out_file} ({len(buf)} bytes): slot={slot}, "
         f"mats={len(mat_table)}, verts={len(vert_table)}, tris={len(faces)}, "
+        f"bnd={boundary_edges}, nonman={nonmanifold_edges}, "
         f"size=({max(sxs)-min(sxs):.2f} x {max(sys_)-min(sys_):.2f} x {max(szs)-min(szs):.2f})"
     )
     if len(faces) > 2500:
         print(f"Warning: {len(faces)} triangles is heavy for software Terminal rendering (recommended <= 2500).")
+
+
+def export_sfbm(args: argparse.Namespace) -> None:
+    if args.import_path:
+        import_external(args.import_path)
+
+    if args.batch:
+        out_dir = Path(args.out_dir)
+        exported = 0
+        for obj in sorted(bpy.context.scene.objects, key=lambda o: o.name):
+            if obj.type != "MESH" or in_ignored_collection(obj):
+                continue
+            slot = OBJECT_SLOT_ALIASES.get(obj.name, obj.name)
+            if slot not in SLOT_TARGET_WIDTH:
+                continue
+            export_objects_to_sfbm(
+                [obj],
+                slot,
+                out_dir / f"{slot}.sfbm",
+                scale_arg=args.scale,
+                fit=args.fit and slot not in NO_FIT_SLOTS,
+                flip_y=args.flip_y,
+                check_manifold=args.check_manifold,
+                max_tris=args.max_tris,
+            )
+            exported += 1
+        if exported == 0:
+            raise ValueError("Batch export found 0 mesh objects matching Starfall model slots")
+        return
+
+    if not args.slot or not args.out:
+        raise ValueError("Provide --slot and --out (or use --batch --out-dir DIR)")
+    objs = collect_objects(args)
+    export_objects_to_sfbm(
+        objs,
+        args.slot,
+        Path(args.out),
+        scale_arg=args.scale,
+        fit=args.fit,
+        flip_y=args.flip_y,
+        check_manifold=args.check_manifold,
+        max_tris=args.max_tris,
+    )
 
 
 if __name__ == "__main__":

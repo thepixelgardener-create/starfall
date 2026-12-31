@@ -1096,6 +1096,66 @@ test "SFBM binary mesh decoder, base64 codec and live directory override loader 
     }
 }
 
+priv fn check_valid_model(m: Model, max_tris: u64) {
+    assert !m.faces.is_empty() && m.faces.len() <= max_tris
+    for f in m.faces {
+        for p in [f.a, f.b, f.c] {
+            assert p.x == p.x && p.y == p.y && p.z == p.z
+            assert p.x.abs() < 64.0 && p.y.abs() < 64.0 && p.z.abs() < 64.0
+        }
+        assert (f.normal.size() - 1.0).abs() < 0.01
+        assert f.shine == f.shine && f.shine >= 0.0 && f.shine <= 4.1
+    }
+}
+
+test "all 41 active models and baked Blender overrides satisfy geometry and SFBM invariants" {
+    let seen = Set.new<str>()
+    for entry in baked_models() {
+        let valid_slot = false
+        for s in MODEL_SLOTS { if s == entry.0 { valid_slot = true; break } }
+        assert valid_slot && !seen.contains(entry.0)
+        let _ = seen.insert(entry.0.clone())
+        let .Some(raw) = decode_base64(entry.1) else { assert false; return }
+        let .Some(m) = decode_sfbm(raw.view_of()) else { assert false; return }
+        check_valid_model(m, 2500)
+    }
+    assert seen.len() == MODEL_SLOTS.len()
+    let m = Models.new()
+    check_valid_model(m.ship, 2500)
+    check_valid_model(m.scout, 2500)
+    check_valid_model(m.weaver, 2500)
+    check_valid_model(m.dart, 2500)
+    check_valid_model(m.gunner, 2500)
+    for r in m.rocks { check_valid_model(r, 2500) }
+    for b in m.bosses { check_valid_model(b, 2500) }
+    check_valid_model(m.crystal, 2500)
+    check_valid_model(m.striker, 2500)
+    check_valid_model(m.cruiser, 2500)
+    check_valid_model(m.turret, 2500)
+    check_valid_model(m.boss_turret, 2500)
+    check_valid_model(m.boss_shield, 2500)
+    check_valid_model(m.crystal_rock, 2500)
+    check_valid_model(m.bulwark, 2500)
+    check_valid_model(m.gunship, 2500)
+    check_valid_model(m.drop_shield, 2500)
+    check_valid_model(m.drop_bomb, 2500)
+    check_valid_model(m.ship_guns_1, 2500)
+    check_valid_model(m.ship_guns_2, 2500)
+    check_valid_model(m.ship_shield_1, 2500)
+    check_valid_model(m.ship_shield_2, 2500)
+    check_valid_model(m.ship_hull_1, 2500)
+    check_valid_model(m.ship_hull_2, 2500)
+    check_valid_model(m.ship_nova_1, 2500)
+    check_valid_model(m.ship_nova_2, 2500)
+    check_valid_model(m.ship_thrust_1, 2500)
+    check_valid_model(m.ship_thrust_2, 2500)
+    check_valid_model(m.viper, 2500)
+    check_valid_model(m.bomber, 2500)
+    check_valid_model(m.outpost, 2500)
+    check_valid_model(m.silo, 2500)
+    check_valid_model(m.missile, 2500)
+}
+
 test "side and rear-flank heralds emit edge warning markers and rotate entering 3D enemy ships along heading" {
     let w = World.new(76, 46, 91)
     w.warp = 0

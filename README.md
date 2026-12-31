@@ -2,7 +2,7 @@
 
 Fly a twin-engine interceptor through 100 levels across four Acts. Graze enemy fire to trigger Slipstream Overdrive, build a ×8 chain and pick apart 20 bosses. Starfall is a Linux arcade shooter written in [Blood](https://github.com/anomalyco/blood). Play in a native OpenGL window or run the same campaign in your terminal.
 
-[New in 0.24](docs/playing.md#new-in-024) · [Player guide](docs/playing.md) · [Build and install](docs/development.md) · [Architecture](docs/architecture.md) · [Decisions](docs/decisions/README.md) · [Contributing](CONTRIBUTING.md)
+[New in 0.25](docs/playing.md#new-in-025) · [Player guide](docs/playing.md) · [Build and install](docs/development.md) · [Architecture](docs/architecture.md) · [Decisions](docs/decisions/README.md) · [Contributing](CONTRIBUTING.md)
 
 ![Starfall title screen with a twin-engine interceptor above a ringed planet](docs/images/screenshot.png)
 

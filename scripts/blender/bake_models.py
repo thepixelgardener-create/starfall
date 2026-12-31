@@ -82,7 +82,9 @@ def main() -> None:
 
     out_path = Path(args.out)
     out_path.write_text("\n".join(lines), encoding="utf-8")
-    print(f"Wrote {out_path} with {len(entries)} baked model override(s).")
+    total_tris = sum(e[4] for e in entries)
+    total_bytes = sum(len(base64.b64decode(e[1])) for e in entries)
+    print(f"Wrote {out_path} with {len(entries)} baked model override(s) ({total_tris} tris, {total_bytes} raw bytes).")
 
 
 if __name__ == "__main__":

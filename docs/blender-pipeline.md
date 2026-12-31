@@ -23,15 +23,12 @@ Starfall builds its built-in models procedurally in Blood (`src/render/models.bl
    scripts/blender/import_model.sh my_enemy.glb viper --fit --preview /tmp/viper.png
    ```
 
-3. **Bake custom models into the single binary** (for both OpenGL and Terminal):
+3. **Batch-export all `.blend` scenes & bake custom models into the single binary** (for both OpenGL and Terminal):
    ```sh
-   python3 scripts/blender/bake_models.py
+   python3 scripts/blender/batch_export.py
    ./blood build starfall.main --release -o ./starfall
    ```
-   To revert to the built-in procedural models, clear baked overrides:
-   ```sh
-   python3 scripts/blender/bake_models.py --clear
-   ```
+   `batch_export.py` opens every `.blend` in `assets/blender/`, verifies watertightness (`0` boundary and `0` non-manifold edges via `export_starfall.py --check-manifold`), exports matching slot objects (including `VALKYRIE_IX_Stock` + all 10 `ship_*` upgrades from `valkyrie_ship.blend`), and runs `scripts/blender/bake_models.py`. To bake existing `.sfbm` files without re-running Blender, run `python3 scripts/blender/bake_models.py`; to revert to the built-in procedural fallbacks, run `python3 scripts/blender/bake_models.py --clear`.
 
 ## Coordinates, orientation & materials
 
@@ -62,17 +59,17 @@ Decoded in `src/render/sfbm.blood` (little-endian):
 - **Vertices (`vert_count * 6 B`)**: `x, y, z: i16` fixed-point (`coord = raw / 512.0`, range `[-64, +64)`)
 - **Faces (`face_count * 8 B`)**: `i0, i1, i2, mat_idx: u16` (unit face normals computed on load)
 
-## Next-session notes & future asset pipeline ideas
+## Shipped Blender assets & authoring notes
 
-Shipped & baked so far (`13` custom watertight Blender models in `assets/blender/` → `assets/models/*.sfbm` → `src/render/custom_models.blood`):
+All **41/41** Starfall 3D model slots ship as watertight custom Blender assets (`assets/blender/*.blend` → `assets/models/*.sfbm` → `src/render/custom_models.blood`), verified with `0` boundary/non-manifold edges, clean shared Principled BSDF/emissive materials, and strict unit normals in `tests/video_tests.blood` and `tests/faction_models_tests.blood`:
 
-- **Player:** `ship` (`VALKYRIE_IX_Stock`, 444 tris)
-- **Enemies 1–12:** `scout` (384 tris), `weaver` (404 tris), `dart` (348 tris), `viper` (416 tris), `striker` (412 tris), `gunner` (480 tris), `cruiser` (572 tris), `bomber` (474 tris), `bulwark` (540 tris), `gunship` (512 tris), `turret` (428 tris), `outpost` (426 tris)
+- **Player & 10 modular upgrades (`assets/blender/valkyrie_ship.blend`):** `ship` (`VALKYRIE_IX_Stock`), `ship_guns_1..2`, `ship_shield_1..2`, `ship_hull_1..2`, `ship_nova_1..2`, `ship_thrust_1..2` (exported in exact ship-local coordinates; never pass `--fit` on `ship_*` attachments so they stay aligned with the base airframe and Hangar preview bounds in `gpu/video.c`).
+- **Field pickups:** `drop_gun`, `drop_shield`, `drop_bomb`.
+- **Enemies, stations & hazards:** `scout`, `weaver`, `dart`, `viper`, `striker`, `gunner`, `cruiser`, `bomber`, `bulwark`, `gunship`, `turret`, `outpost`, `silo`, `missile`, `rock_1..4`, `crystal_rock`.
+- **Campaign bosses & destructible hardpoints:** `boss_warden`, `boss_hive`, `boss_dreadnought`, `boss_foundry`, `boss_manta`, `boss_architect`, `boss_turret`, `boss_shield`.
 
-Follow-ups for a later asset-pipeline session:
+Authoring & future workflow notes:
 
-- **Continue remaining enemy & boss slots (start at #13 `silo`):** Remodel `silo` (Rocket Silo), `missile`, `rock_1..4` / `crystal_rock`, the 6 campaign bosses (`boss_warden`, `boss_hive`, `boss_dreadnought`, `boss_foundry`, `boss_manta`, `boss_architect`) + `boss_turret`/`boss_shield`, pickups (`drop_*`), and the 10 modular `ship_*` hardpoint upgrades to the same watertight standard (`0` boundary/non-manifold edges, clean shared PBR/emissive materials, `~300–700` tris).
-- **Batch multi-object export & rebake:** Add a single command to export multiple named objects/collections from shared `.blend` packs into `assets/models/*.sfbm` and re-run `scripts/blender/bake_models.py` automatically.
-- **In-Blender quick export:** Add a lightweight Blender N-panel operator to export the active slot to `assets/models/` and capture a live Starfall Asset Catalog preview without leaving Blender.
-- **Authoring notes:** Keep `*.blend1` ignored in `.gitignore`. When regenerating meshes via Blender Python (`bmesh`), populate `mesh.materials` before `bm.to_mesh(mesh)` (clearing materials afterward resets polygon `material_index` to `0`), convert sRGB colors to linear on Principled BSDF inputs so Blender and Starfall match, and verify baked models via offscreen Catalog captures and `tests/video_tests.blood`.
+- **In-Blender quick export:** A lightweight Blender N-panel operator could still be added later to export the active slot to `assets/models/` and capture a live Asset Catalog preview directly from the Blender UI.
+- **Authoring rules:** Keep `*.blend1` ignored in `.gitignore`. When generating meshes via Blender Python (`bmesh`), populate `mesh.materials` before `bm.to_mesh(mesh)` (clearing materials afterward resets polygon `material_index` to `0`), convert sRGB colors to linear on Principled BSDF inputs so Blender and Starfall match, run `scripts/blender/batch_export.py` (which enforces `--check-manifold`), and verify baked models via offscreen Catalog/Hangar captures and `tests/video_tests.blood`.
 

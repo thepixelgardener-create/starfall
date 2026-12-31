@@ -355,79 +355,79 @@ priv fn Flight.ship_attachments(mut f: Flight, w: World, ship: Stance, depth_off
         let hi_inst = is_installed_focus && preview_slot == 0
         let hi_oc = !is_installed_focus && preview_slot == 0 && w.upg_fire >= 2 && w.upg_fire < MAX_UPGRADE
         let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
-        f.objects.push(Instance { mesh: 26.0 + depth_off, hit: h_val, r: if hi_oc { 0.55 } else { r }, g: if hi_oc { 2.35 } else { g }, b: if hi_oc { 0.95 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_fire >= 3 { 1.48 } else { 1.08 }), ..base })
+        f.objects.push(Instance { mesh: 26.0 + depth_off, hit: h_val, r: if hi_oc { 0.55 } else { r }, g: if hi_oc { 2.35 } else { g }, b: if hi_oc { 0.95 } else { b }, glow: glow * (if hi_inst || hi_oc { 1.48 } else if w.upg_fire >= 3 { 1.14 } else { 1.04 }), ..base })
     }
     if w.upg_fire >= 2 {
         let hi_inst = is_installed_focus && preview_slot == 0
         let hi_oc = !is_installed_focus && preview_slot == 0 && w.upg_fire < MAX_UPGRADE
         let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
-        f.objects.push(Instance { mesh: 27.0 + depth_off, hit: h_val, r: if hi_oc { 0.55 } else { r }, g: if hi_oc { 2.35 } else { g }, b: if hi_oc { 0.95 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_fire >= 3 { 1.54 } else { 1.14 }), ..base })
+        f.objects.push(Instance { mesh: 27.0 + depth_off, hit: h_val, r: if hi_oc { 0.55 } else { r }, g: if hi_oc { 2.35 } else { g }, b: if hi_oc { 0.95 } else { b }, glow: glow * (if hi_inst || hi_oc { 1.54 } else if w.upg_fire >= 3 { 1.16 } else { 1.06 }), ..base })
     }
     // Weapons Tier 3 & 4 visible plasma barrel coils + 5-way apex nose supercharger!
     if w.upg_fire >= 3 {
         for side in [-1.76f32, 1.76] {
-            let (gx, gy) = ship.at(side, -1.92, 0.04)
-            f.fx(7.0, gx, gy, k * 0.62, k * 0.54, 0x58FF88, 1.35 * glow_pulse)
+            let (gx, gy) = ship.at(side, -1.96, 0.04)
+            f.fx(7.0, gx, gy, k * 0.44, k * 0.40, 0x58FF88, 0.90 * glow_pulse)
         }
-        for side in [-2.62f32, 2.62] {
-            let (gx, gy) = ship.at(side, -0.92, -0.08)
-            f.fx(7.0, gx, gy, k * 0.56, k * 0.48, 0x72FFAA, 1.25 * glow_pulse)
+        for side in [-2.60f32, 2.60] {
+            let (gx, gy) = ship.at(side, -0.98, -0.08)
+            f.fx(7.0, gx, gy, k * 0.42, k * 0.36, 0x72FFAA, 0.85 * glow_pulse)
         }
     }
     if w.upg_fire >= 4 {
-        let (nx, ny) = ship.at(0.0, -3.22, 0.22)
-        f.fx(7.0, nx, ny, k * 0.88, k * 0.76, 0xA8FFDE, 1.85 * glow_pulse)
-        f.fx(0.0, nx, ny, k * 1.10, k * 1.10, 0x42FF96, 0.72 * glow_pulse)
+        let (nx, ny) = ship.at(0.0, -3.28, 0.20)
+        f.fx(7.0, nx, ny, k * 0.62, k * 0.54, 0x8EFFCA, 1.18 * glow_pulse)
+        f.fx(0.0, nx, ny, k * 0.78, k * 0.78, 0x42FF96, 0.45 * glow_pulse)
     }
 
     if w.upg_shield >= 1 {
         let hi_inst = is_installed_focus && preview_slot == 1
         let hi_oc = !is_installed_focus && preview_slot == 1 && w.upg_shield >= 2 && w.upg_shield < MAX_UPGRADE
         let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
-        f.objects.push(Instance { mesh: 28.0 + depth_off, hit: h_val, r: if hi_oc { 0.35 } else { r }, g: if hi_oc { 2.15 } else { g }, b: if hi_oc { 2.55 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_shield >= 3 { 1.48 } else { 1.08 }), ..base })
+        f.objects.push(Instance { mesh: 28.0 + depth_off, hit: h_val, r: if hi_oc { 0.35 } else { r }, g: if hi_oc { 2.15 } else { g }, b: if hi_oc { 2.55 } else { b }, glow: glow * (if hi_inst || hi_oc { 1.48 } else if w.upg_shield >= 3 { 1.14 } else { 1.04 }), ..base })
     }
     if w.upg_shield >= 2 {
         let hi_inst = is_installed_focus && preview_slot == 1
         let hi_oc = !is_installed_focus && preview_slot == 1 && w.upg_shield < MAX_UPGRADE
         let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
-        f.objects.push(Instance { mesh: 29.0 + depth_off, hit: h_val, r: if hi_oc { 0.35 } else { r }, g: if hi_oc { 2.15 } else { g }, b: if hi_oc { 2.55 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_shield >= 3 { 1.54 } else { 1.14 }), ..base })
+        f.objects.push(Instance { mesh: 29.0 + depth_off, hit: h_val, r: if hi_oc { 0.35 } else { r }, g: if hi_oc { 2.15 } else { g }, b: if hi_oc { 2.55 } else { b }, glow: glow * (if hi_inst || hi_oc { 1.54 } else if w.upg_shield >= 3 { 1.16 } else { 1.06 }), ..base })
     }
     // Shield Tier 3 & 4 visible wingtip Aegis arc nodes + dorsal crown halo!
     if w.upg_shield >= 3 {
-        for side in [-2.88f32, 2.88] {
-            let (ax, ay) = ship.at(side, 0.85, 0.16)
-            f.fx(7.0, ax, ay, k * 0.60, k * 0.56, 0x38F4FF, 1.38 * glow_pulse)
+        for side in [-2.86f32, 2.86] {
+            let (ax, ay) = ship.at(side, 0.85, 0.14)
+            f.fx(7.0, ax, ay, k * 0.44, k * 0.40, 0x38F4FF, 0.92 * glow_pulse)
         }
     }
     if w.upg_shield >= 4 {
-        let (dx, dy) = ship.at(0.0, 0.98, 0.76)
-        f.fx(4.0, dx, dy, k * 1.05, k * 1.05, 0x80FFFF, 1.05 * glow_pulse)
-        f.fx(7.0, dx, dy, k * 0.65, k * 0.65, 0xC8FFFF, 1.45 * glow_pulse)
+        let (dx, dy) = ship.at(0.0, 0.98, 0.82)
+        f.fx(4.0, dx, dy, k * 0.72, k * 0.72, 0x62F4FF, 0.68 * glow_pulse)
+        f.fx(7.0, dx, dy, k * 0.42, k * 0.42, 0xA8FFFF, 0.82 * glow_pulse)
     }
 
     if w.upg_hull >= 1 {
         let hi_inst = is_installed_focus && preview_slot == 2
         let hi_oc = !is_installed_focus && preview_slot == 2 && w.upg_hull >= 2 && w.upg_hull < MAX_UPGRADE
         let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
-        f.objects.push(Instance { mesh: 30.0 + depth_off, hit: h_val, r: if hi_oc { 2.45 } else { r }, g: if hi_oc { 0.45 } else { g }, b: if hi_oc { 0.85 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_hull >= 3 { 1.44 } else { 1.04 }), ..base })
+        f.objects.push(Instance { mesh: 30.0 + depth_off, hit: h_val, r: if hi_oc { 2.45 } else { r }, g: if hi_oc { 0.45 } else { g }, b: if hi_oc { 0.85 } else { b }, glow: glow * (if hi_inst || hi_oc { 1.44 } else { 1.04 }), ..base })
     }
     if w.upg_hull >= 2 {
         let hi_inst = is_installed_focus && preview_slot == 2
         let hi_oc = !is_installed_focus && preview_slot == 2 && w.upg_hull < MAX_UPGRADE
         let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
-        f.objects.push(Instance { mesh: 31.0 + depth_off, hit: h_val, r: if hi_oc { 2.45 } else { r }, g: if hi_oc { 0.45 } else { g }, b: if hi_oc { 0.85 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_hull >= 3 { 1.50 } else { 1.08 }), ..base })
+        f.objects.push(Instance { mesh: 31.0 + depth_off, hit: h_val, r: if hi_oc { 2.45 } else { r }, g: if hi_oc { 0.45 } else { g }, b: if hi_oc { 0.85 } else { b }, glow: glow * (if hi_inst || hi_oc { 1.50 } else { 1.06 }), ..base })
     }
     // Hull Tier 3 & 4 visible Ace V-tail beacon tips + Apex dreadnought winglet strobes!
     if w.upg_hull >= 3 {
         for side in [-1.32f32, 1.32] {
             let (tx, ty) = ship.at(side, 2.45, 1.56)
-            f.fx(7.0, tx, ty, k * 0.52, k * 0.48, 0xFF4278, 1.35 * glow_pulse)
+            f.fx(7.0, tx, ty, k * 0.40, k * 0.36, 0xFF4278, 0.92 * glow_pulse)
         }
     }
     if w.upg_hull >= 4 {
         for side in [-3.02f32, 3.02] {
             let (wx, wy) = ship.at(side, 1.92, 0.56)
-            f.fx(7.0, wx, wy, k * 0.56, k * 0.52, 0xFFD452, 1.50 * glow_pulse)
+            f.fx(7.0, wx, wy, k * 0.42, k * 0.38, 0xFFD452, 0.98 * glow_pulse)
         }
     }
 
@@ -435,25 +435,25 @@ priv fn Flight.ship_attachments(mut f: Flight, w: World, ship: Stance, depth_off
         let hi_inst = is_installed_focus && preview_slot == 3
         let hi_oc = !is_installed_focus && preview_slot == 3 && w.upg_bombs < MAX_UPGRADE
         let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
-        f.objects.push(Instance { mesh: 32.0 + depth_off, hit: h_val, r: if hi_oc { 2.55 } else { r }, g: if hi_oc { 1.75 } else { g }, b: if hi_oc { 0.35 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_bombs >= 2 { 1.48 } else { 1.08 }), ..base })
+        f.objects.push(Instance { mesh: 32.0 + depth_off, hit: h_val, r: if hi_oc { 2.55 } else { r }, g: if hi_oc { 1.75 } else { g }, b: if hi_oc { 0.35 } else { b }, glow: glow * (if hi_inst || hi_oc { 1.48 } else if w.upg_bombs >= 2 { 1.14 } else { 1.04 }), ..base })
     }
     // Nova Stock Tier 2, 3 & 4 visible golden ordnance warhead readiness beacons along the wings!
     if w.upg_bombs >= 2 {
         for side in [-1.24f32, 1.24] {
-            let (bx, by) = ship.at(side, -0.78, 0.34)
-            f.fx(7.0, bx, by, k * 0.58, k * 0.52, 0xFFB838, 1.40 * glow_pulse)
+            let (bx, by) = ship.at(side, -0.78, 0.32)
+            f.fx(7.0, bx, by, k * 0.40, k * 0.36, 0xFFB838, 0.88 * glow_pulse)
         }
     }
     if w.upg_bombs >= 3 {
-        for side in [-2.16f32, 2.16] {
+        for side in [-2.14f32, 2.14] {
             let (bx, by) = ship.at(side, 0.42, 0.22)
-            f.fx(7.0, bx, by, k * 0.54, k * 0.48, 0xFFD452, 1.38 * glow_pulse)
+            f.fx(7.0, bx, by, k * 0.38, k * 0.34, 0xFFD452, 0.88 * glow_pulse)
         }
     }
     if w.upg_bombs >= 4 {
         for side in [-1.24f32, 1.24] {
-            let (bx, by) = ship.at(side, 0.55, 0.40)
-            f.fx(0.0, bx, by, k * 0.92, k * 0.92, 0xFFA424, 0.72 * glow_pulse)
+            let (bx, by) = ship.at(side, 0.55, 0.36)
+            f.fx(0.0, bx, by, k * 0.62, k * 0.62, 0xFFA424, 0.42 * glow_pulse)
         }
     }
 
@@ -461,45 +461,45 @@ priv fn Flight.ship_attachments(mut f: Flight, w: World, ship: Stance, depth_off
         let hi_inst = is_installed_focus && preview_slot == 4
         let hi_oc = !is_installed_focus && preview_slot == 4 && w.upg_blast < MAX_UPGRADE
         let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
-        f.objects.push(Instance { mesh: 33.0 + depth_off, hit: h_val, r: if hi_oc { 2.55 } else { r }, g: if hi_oc { 1.10 } else { g }, b: if hi_oc { 0.32 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_blast >= 2 { 1.52 } else { 1.12 }), ..base })
+        f.objects.push(Instance { mesh: 33.0 + depth_off, hit: h_val, r: if hi_oc { 2.55 } else { r }, g: if hi_oc { 1.10 } else { g }, b: if hi_oc { 0.32 } else { b }, glow: glow * (if hi_inst || hi_oc { 1.52 } else if w.upg_blast >= 2 { 1.14 } else { 1.06 }), ..base })
     }
     // Nova Blast Tier 2, 3 & 4 visible growing dorsal Supernova containment rings & solar core!
     if w.upg_blast >= 2 {
-        let (cx, cy) = ship.at(0.0, 1.56, 0.96)
-        f.fx(4.0, cx, cy, k * 0.78, k * 0.78, 0xFF8C24, 0.95 * glow_pulse)
-        f.fx(7.0, cx, cy, k * 0.56, k * 0.56, 0xFFE680, 1.42 * glow_pulse)
+        let (cx, cy) = ship.at(0.0, 1.56, 0.94)
+        f.fx(4.0, cx, cy, k * 0.58, k * 0.58, 0xFF8C24, 0.65 * glow_pulse)
+        f.fx(7.0, cx, cy, k * 0.36, k * 0.36, 0xFFE680, 0.82 * glow_pulse)
     }
     if w.upg_blast >= 3 {
-        let (cx, cy) = ship.at(0.0, 1.56, 0.96)
-        f.fx(4.0, cx, cy, k * 1.12, k * 1.12, 0xFF5E18, 0.88 * glow_pulse)
+        let (cx, cy) = ship.at(0.0, 1.56, 0.94)
+        f.fx(4.0, cx, cy, k * 0.82, k * 0.82, 0xFF5E18, 0.58 * glow_pulse)
     }
     if w.upg_blast >= 4 {
-        let (cx, cy) = ship.at(0.0, 1.56, 0.96)
-        f.fx(5.0, cx, cy, k * 1.42, k * 1.42, 0xFFD858, 0.95 * glow_pulse)
-        f.fx(0.0, cx, cy, k * 1.45, k * 1.45, 0xFF721C, 0.75 * glow_pulse)
+        let (cx, cy) = ship.at(0.0, 1.56, 0.94)
+        f.fx(5.0, cx, cy, k * 1.02, k * 1.02, 0xFFD858, 0.58 * glow_pulse)
+        f.fx(0.0, cx, cy, k * 0.96, k * 0.96, 0xFF721C, 0.42 * glow_pulse)
     }
 
     if w.upg_engine >= 1 {
         let hi_inst = is_installed_focus && preview_slot == 5
         let hi_oc = !is_installed_focus && preview_slot == 5 && w.upg_engine >= 2 && w.upg_engine < MAX_UPGRADE
         let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
-        f.objects.push(Instance { mesh: 34.0 + depth_off, hit: h_val, r: if hi_oc { 0.55 } else { r }, g: if hi_oc { 1.65 } else { g }, b: if hi_oc { 2.65 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_engine >= 3 { 1.48 } else { 1.08 }), ..base })
+        f.objects.push(Instance { mesh: 34.0 + depth_off, hit: h_val, r: if hi_oc { 0.55 } else { r }, g: if hi_oc { 1.65 } else { g }, b: if hi_oc { 2.65 } else { b }, glow: glow * (if hi_inst || hi_oc { 1.48 } else if w.upg_engine >= 3 { 1.14 } else { 1.04 }), ..base })
     }
     if w.upg_engine >= 2 {
         let hi_inst = is_installed_focus && preview_slot == 5
         let hi_oc = !is_installed_focus && preview_slot == 5 && w.upg_engine < MAX_UPGRADE
         let h_val = if hi_inst { focus_hit } else if hi_oc { overclock_holo } else { hit }
-        f.objects.push(Instance { mesh: 35.0 + depth_off, hit: h_val, r: if hi_oc { 0.55 } else { r }, g: if hi_oc { 1.65 } else { g }, b: if hi_oc { 2.65 } else { b }, glow: glow * (if hi_inst || hi_oc || w.upg_engine >= 3 { 1.54 } else { 1.14 }), ..base })
+        f.objects.push(Instance { mesh: 35.0 + depth_off, hit: h_val, r: if hi_oc { 0.55 } else { r }, g: if hi_oc { 1.65 } else { g }, b: if hi_oc { 2.65 } else { b }, glow: glow * (if hi_inst || hi_oc { 1.54 } else if w.upg_engine >= 3 { 1.16 } else { 1.06 }), ..base })
     }
     // Thrusters Tier 3 & 4 visible Mach overdrive nozzle rings!
     if w.upg_engine >= 3 {
         let (vx, vy) = ship.at(0.0, 3.18, 0.34)
-        f.fx(7.0, vx, vy, k * 0.62, k * 0.58, 0x80FFFF, 1.50 * glow_pulse)
+        f.fx(7.0, vx, vy, k * 0.44, k * 0.40, 0x80FFFF, 0.96 * glow_pulse)
     }
     if w.upg_engine >= 4 {
         for side in [-2.06f32, 2.06] {
             let (ox, oy) = ship.at(side, 3.28, -0.04)
-            f.fx(7.0, ox, oy, k * 0.68, k * 0.60, 0xB6FFFF, 1.65 * glow_pulse)
+            f.fx(7.0, ox, oy, k * 0.48, k * 0.42, 0xB6FFFF, 1.04 * glow_pulse)
         }
     }
 

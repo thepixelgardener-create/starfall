@@ -70,10 +70,10 @@ void main(){
         float stria=sin(local.x*3.7+sin(local.y*2.9)*1.4)*cos(local.z*4.1-local.x*1.8);
         float pits=sin(local.x*9.5)*sin(local.y*8.7)*sin(local.z*9.1);
         metal*=.74+.22*stria+.09*pits;
-        if(mesh_id==19 && surface.a<.5){
-            float vein=smoothstep(.80,.95,abs(sin(local.x*2.8+local.y*2.1)+cos(local.z*3.2)));
-            metal=mix(metal,vec3(.26,.96,1.),vein*.9);
-            emissive+=vein*1.65;
+        if(mesh_id==19 && surface.a<.1){
+            float vein=smoothstep(.92,.99,abs(sin(local.x*2.6+local.y*2.0)+cos(local.z*3.0)));
+            metal=mix(metal,vec3(.14,.78,1.),vein*.28);
+            emissive+=vein*.22;
         }
     } else if(is_boss && surface.a<.1) {
         // Heavy armored dreadnought grid trenches + sharp specular plate edges.

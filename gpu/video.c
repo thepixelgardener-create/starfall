@@ -812,10 +812,10 @@ static void hangar_card_parts(const FrameData *s) {
     };
     int pick = (s->upgrades2 >> 12) & 15;
     int bought_slot = s->hangar_used > 0 ? (s->hangar_used - 1) : -1;
-    // Local bounding centers (cy, cz) and half-extents for upgrade meshes 26..35 (models.blood).
-    static const float part_cy[10] = {-0.25f, -0.65f, 0.10f, 0.75f, -0.85f, 0.15f, 0.35f, 1.05f, 2.10f, 2.20f};
-    static const float part_cz[10] = {0.06f, 0.02f, 0.40f, 0.28f, 0.10f, 0.45f, 0.28f, 0.40f, 0.22f, 0.06f};
-    static const float part_rad[10] = {2.15f, 3.05f, 1.72f, 3.15f, 2.35f, 3.25f, 1.78f, 2.55f, 1.65f, 2.55f};
+    // Local bounding centers (cy, cz) and half-extents for upgrade meshes 26..35 (valkyrie_ship.blend).
+    static const float part_cy[10] = {-0.32f, -0.69f, 0.08f, 0.74f, -0.88f, 0.17f, 0.39f, 1.05f, 2.05f, 2.14f};
+    static const float part_cz[10] = {0.02f, -0.02f, 0.40f, 0.47f, 0.12f, 0.47f, 0.24f, 0.49f, 0.20f, 0.01f};
+    static const float part_rad[10] = {2.00f, 2.82f, 1.38f, 3.08f, 2.34f, 3.06f, 1.62f, 2.40f, 1.48f, 2.40f};
     static const float accent_rgb[6][3] = {
         {0.55f, 1.55f, 0.85f}, {0.35f, 1.45f, 1.65f}, {1.55f, 0.45f, 0.75f},
         {1.65f, 1.25f, 0.38f}, {1.65f, 0.78f, 0.32f}, {0.48f, 1.15f, 1.65f},
@@ -865,7 +865,7 @@ static void hangar_card_parts(const FrameData *s) {
         float wx = (cx_px - screen.left) / fmaxf(1.f, screen.unit);
         float wy = (cy_px - screen.top) / fmaxf(1.f, screen.unit);
         float fit_units = fminf(b.w, b.h - tag_pad) / fmaxf(1.f, screen.unit);
-        float scale = fit_units * ((is_sel || is_inst) ? 0.43f : 0.41f) / fmaxf(rad, 1.f);
+        float scale = fit_units * ((is_sel || is_inst) ? 0.48f : 0.45f) / fmaxf(rad, 1.f);
 
         float yaw = (is_sel || is_inst) ? (0.35f + t * 0.95f) : (0.42f + 0.30f * sinf(t * 0.65f + i * 1.15f));
         float pitch = (is_sel || is_inst) ? (-0.42f + 0.14f * sinf(t * 1.15f)) : -0.38f;
@@ -885,26 +885,26 @@ static void hangar_card_parts(const FrameData *s) {
         float ox = (cz_a * p2x - sz_a * p2y) * scale * inv_p;
         float oy = (sz_a * p2x + cz_a * p2y) * scale * inv_p;
 
-        float tr = (locked ? 0.48f : (is_sel || is_inst) ? 1.18f : 0.98f) * pf;
-        float tg = (locked ? 0.62f : (is_sel || is_inst) ? 1.24f : 1.04f) * pf;
-        float tb = (locked ? 0.95f : (is_sel || is_inst) ? 1.34f : 1.12f) * pf;
-        float glow = (locked ? 0.80f : (is_sel || is_inst) ? 1.90f : 1.35f) * pf;
+        float tr = (locked ? 0.56f : (is_sel || is_inst) ? 1.28f : 1.12f) * pf;
+        float tg = (locked ? 0.70f : (is_sel || is_inst) ? 1.34f : 1.18f) * pf;
+        float tb = (locked ? 1.02f : (is_sel || is_inst) ? 1.44f : 1.26f) * pf;
+        float glow = (locked ? 0.90f : (is_sel || is_inst) ? 2.05f : 1.55f) * pf;
         float hit = locked ? -0.78f
                   : is_inst ? (0.14f + 0.08f * sinf(t * 7.f))
                   : (is_sel ? 0.07f : 0.0f);
 
         glScissor(sx, sy, sx1 - sx, sy1 - sy);
         if (is_sel || is_inst)
-            glClearColor(0.018f * pf, 0.045f * pf, 0.102f * pf, 1.f);
+            glClearColor(0.024f * pf, 0.056f * pf, 0.120f * pf, 1.f);
         else
-            glClearColor(0.010f * pf, 0.022f * pf, 0.052f * pf, 1.f);
+            glClearColor(0.014f * pf, 0.032f * pf, 0.072f * pf, 1.f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         Particle lamp = {
             .x = wx - fit_units * 0.25f, .y = wy - fit_units * 0.25f,
             .w = fit_units * 0.9f, .h = fit_units * 0.9f,
             .r = accent_rgb[i][0], .g = accent_rgb[i][1], .b = accent_rgb[i][2],
-            .power = ((is_sel || is_inst) ? 1.50f : 0.82f) * pf, .kind = 4.f,
+            .power = ((is_sel || is_inst) ? 2.15f : 1.45f) * pf, .kind = 4.f,
         };
         Instance parts[2];
         size_t pcount = 0;
