@@ -828,8 +828,10 @@ priv fn Scene.place_lamps(mut s: Scene, w: World, l: Lens) {
     for f in w.foes {
         let (wide, tall) = f.kind.size()
         let (x, y) = l.at(f.x, f.y, wide.to_f32() * 0.5, tall.to_f32() * 0.5)
+        let (sn, cs) = if f.entry_steps > 0 { std.f32.sin_cos(enemy_entry_yaw(f)) } else { (0.0f32, 1.0f32) }
+        let (tail_x, tail_y) = (sn * l.scale, -cs * l.scale)
         match f.kind {
-            .Scout => s.canvas.lamp(x, y - l.scale * 2.2, Rgb { r: 2.2, g: 0.9, b: 0.2 }.times(size))
+            .Scout => s.canvas.lamp(x + tail_x * 2.2, y + tail_y * 2.2, Rgb { r: 2.2, g: 0.9, b: 0.2 }.times(size))
             .Weaver => s.canvas.lamp(x, y, Rgb { r: 1.8, g: 0.4, b: 2.4 }.times(size))
             .Dart => s.canvas.lamp(x, y - l.scale * 2.4, Rgb { r: 3.0, g: 1.7, b: 0.3 }.times(size))
             .Gunner => s.canvas.lamp(x, y, Rgb { r: 2.4, g: 1.1, b: 0.2 }.times(size * f.charge(w)))
@@ -840,7 +842,7 @@ priv fn Scene.place_lamps(mut s: Scene, w: World, l: Lens) {
                 s.canvas.lamp(x + l.scale * 1.7, y - l.scale * 7.4, Rgb { r: 5.0, g: 1.6, b: 0.6 }.times(size))
             }
             .Rock => if f.crystal { s.canvas.lamp(x, y, Rgb { r: 0.4, g: 1.9, b: 2.4 }.times(size)) }
-            .Striker => s.canvas.lamp(x, y - l.scale * 2.4, Rgb { r: 0.3, g: 1.6, b: 2.4 }.times(size))
+            .Striker => s.canvas.lamp(x + tail_x * 2.4, y + tail_y * 2.4, Rgb { r: 0.3, g: 1.6, b: 2.4 }.times(size))
             .Cruiser => s.canvas.lamp(x, y + l.scale * 1.6, Rgb { r: 2.6, g: 0.9, b: 0.5 }.times(size * f.charge(w)))
             .Turret => s.canvas.lamp(x, y + l.scale * 1.8, Rgb { r: 2.2, g: 0.6, b: 0.4 }.times(size * f.charge(w)))
             .Bulwark => s.canvas.lamp(x, y + l.scale * 3.0, (if f.armor > 0 { Rgb { r: 0.4, g: 2.4, b: 3.4 } } else { Rgb { r: 2.2, g: 1.0, b: 0.4 } }).times(size))
@@ -848,7 +850,7 @@ priv fn Scene.place_lamps(mut s: Scene, w: World, l: Lens) {
                 s.canvas.lamp(x, y - l.scale * 4.8, Rgb { r: 3.4, g: 1.4, b: 0.3 }.times(size))
                 s.canvas.lamp(x, y + l.scale * 2.4, Rgb { r: 2.6, g: 1.1, b: 0.3 }.times(size * f.charge(w)))
             }
-            .Viper => s.canvas.lamp(x, y - l.scale * 2.1, Rgb { r: 2.4, g: 0.6, b: 1.8 }.times(size))
+            .Viper => s.canvas.lamp(x + tail_x * 2.1, y + tail_y * 2.1, Rgb { r: 2.4, g: 0.6, b: 1.8 }.times(size))
             .Bomber => {
                 s.canvas.lamp(x, y - l.scale * 3.4, Rgb { r: 2.8, g: 1.1, b: 0.25 }.times(size))
                 s.canvas.lamp(x, y + l.scale * 2.0, Rgb { r: 2.6, g: 0.6, b: 0.4 }.times(size * f.charge(w)))
@@ -907,14 +909,27 @@ priv fn Scene.flame(mut s: Scene, x: f32, y: f32, way: f32, long: f32, wide: f32
     }
 }
 
+/// Rotate each nozzle and its plume with the ship during a flank entry.
+priv fn Scene.foe_jet(mut s: Scene, p: Pose, side: f32, back: f32, long: f32, wide: f32, ink: Rgb, beat: u64) {
+    if p.yaw == 0.0 {
+        s.flame(p.x + side * p.scale, p.y - back * p.scale, -1.0, long * p.scale, wide * p.scale, ink, beat)
+        return
+    }
+    let (sn, cs) = std.f32.sin_cos(p.yaw)
+    let x = p.x + (side * cs + back * sn) * p.scale
+    let y = p.y + (side * sn - back * cs) * p.scale
+    s.canvas.streak(x, y, x + long * sn * p.scale, y - long * cs * p.scale, wide * p.scale, ink)
+}
+
 priv fn Scene.draw_foe(mut s: Scene, f: Foe, w: World, l: Lens) {
     let (wide, tall) = f.kind.size()
     let (x, y) = l.at(f.x, f.y, wide.to_f32() * 0.5, tall.to_f32() * 0.5)
     let age = f.age.to_f32()
-    let pose = Pose { x, y, scale: l.scale, white: f.hurt.to_f32() * 0.2 }
+    let eyaw = enemy_entry_yaw(f)
+    let pose = Pose { x, y, scale: l.scale, yaw: eyaw, white: f.hurt.to_f32() * 0.2 }
     match f.kind {
         .Scout => {
-            s.flame(x, y - l.scale * 1.9, -1.0, l.scale * 2.6, l.scale * 0.35, Rgb { r: 1.6, g: 0.6, b: 0.12 }, f.age)
+            s.foe_jet(pose, 0.0, 1.9, 2.6, 0.35, Rgb { r: 1.6, g: 0.6, b: 0.12 }, f.age)
             s.canvas.model(s.models.scout, Pose { roll: std.f32.sin(age * 0.07 + units(f.home)) * 0.5, pitch: 0.15, ..pose })
         }
         .Weaver => s.canvas.model(s.models.weaver, Pose { yaw: age * 0.13, roll: std.f32.sin(age * 0.065) * 0.45, pulse: 1.0 + 0.4 * std.f32.sin(age * 0.2), ..pose })
@@ -923,8 +938,8 @@ priv fn Scene.draw_foe(mut s: Scene, f: Foe, w: World, l: Lens) {
             s.canvas.model(s.models.dart, Pose { roll: age * 0.09, ..pose })
         }
         .Gunner => {
-            s.flame(x - l.scale, y - l.scale * 2.4, -1.0, l.scale * 1.9, l.scale * 0.4, Rgb { r: 1.6, g: 0.45, b: 0.1 }, f.age)
-            s.flame(x + l.scale, y - l.scale * 2.4, -1.0, l.scale * 1.9, l.scale * 0.4, Rgb { r: 1.6, g: 0.45, b: 0.1 }, f.age + 7)
+            s.foe_jet(pose, -1.0, 2.4, 1.9, 0.4, Rgb { r: 1.6, g: 0.45, b: 0.1 }, f.age)
+            s.foe_jet(pose, 1.0, 2.4, 1.9, 0.4, Rgb { r: 1.6, g: 0.45, b: 0.1 }, f.age + 7)
             s.canvas.model(s.models.gunner, Pose { roll: std.f32.sin(age * 0.03) * 0.22, pitch: 0.12, pulse: f.charge(w), ..pose })
         }
         .Rock | .Pebble => {
@@ -948,9 +963,9 @@ priv fn Scene.draw_foe(mut s: Scene, f: Foe, w: World, l: Lens) {
         }
         .Striker => {
             for side in [-0.68f32, 0.68] {
-                s.flame(x + side * l.scale, y - l.scale * 2.2, -1.0, l.scale * 2.8, l.scale * 0.32, Rgb { r: 0.2, g: 1.0, b: 1.8 }, f.age)
+                s.foe_jet(pose, side, 2.2, 2.8, 0.32, Rgb { r: 0.2, g: 1.0, b: 1.8 }, f.age)
             }
-            s.canvas.model(s.models.striker, Pose { roll: f.dx.to_f32() / CELL.to_f32() * 1.1, pitch: 0.12, pulse: f.charge(w), ..pose })
+            s.canvas.model(s.models.striker, Pose { roll: enemy_bank(f, 1.1), pitch: 0.12, pulse: f.charge(w), ..pose })
         }
         .Cruiser => {
             for side in [-2.35f32, 2.35] {
@@ -968,13 +983,13 @@ priv fn Scene.draw_foe(mut s: Scene, f: Foe, w: World, l: Lens) {
         }
         .Gunship => {
             s.flame(x, y - l.scale * 4.6, -1.0, l.scale * 4.4, l.scale * 0.85, Rgb { r: 2.0, g: 0.85, b: 0.2 }, f.age)
-            s.canvas.model(s.models.gunship, Pose { roll: f.dx.to_f32() / CELL.to_f32() * 0.8, pitch: 0.1, pulse: f.charge(w), ..pose })
+            s.canvas.model(s.models.gunship, Pose { roll: enemy_bank(f, 0.8), pitch: 0.1, pulse: f.charge(w), ..pose })
         }
         .Viper => {
             for side in [-1.25f32, 1.25] {
-                s.flame(x + side * l.scale, y - l.scale * 2.0, -1.0, l.scale * 2.6, l.scale * 0.32, Rgb { r: 1.8, g: 0.85, b: 0.2 }, f.age)
+                s.foe_jet(pose, side, 2.0, 2.6, 0.32, Rgb { r: 1.8, g: 0.85, b: 0.2 }, f.age)
             }
-            s.canvas.model(s.models.viper, Pose { roll: f.dx.to_f32() / CELL.to_f32() * 1.15, pitch: 0.14, pulse: f.charge(w), ..pose })
+            s.canvas.model(s.models.viper, Pose { roll: enemy_bank(f, 1.15), pitch: 0.14, pulse: f.charge(w), ..pose })
         }
         .Bomber => {
             for side in [-1.75f32, 1.75] {

@@ -957,6 +957,60 @@ test "both terminal looks project tracking, locked and firing beams onto their c
     }
 }
 
+test "both terminal looks keep flank warnings clear of gauges and replay controls" {
+    provide { std.tasks.PoolTasks } {
+        for classic in [true, false] {
+            let r = Rig.new(MIN_COLS, MIN_ROWS)
+            r.game.classic = classic
+            let _ = r.press(' ')
+            for entry in [Entry.Left, .Right, .BackLeft, .BackRight] {
+                r.game.world.herald_edge(entry, .Striker, 2, 20, 4, 0, 52, 120)
+            }
+            r.game.world.shake = 10
+            r.game.world.change_left = 20
+            r.game.world.change_text = "SHIELD 1/1"
+            r.game.world.graze_flash = 12
+            r.game.world.graze_gain = 5
+            r.draw()
+            let row = if classic { 5i64 } else { 4 }
+            let side = r.stage.text.line(row)
+            assert side.starts_with(">!") && side.ends_with("!<")
+            assert side.contains("SHIELD 1/1") && side.contains("GRAZE +5%")
+            let rear = r.stage.text.line(r.rows - 2)
+            assert rear[0..12].contains("^!") && rear[48..60].contains("^!")
+            assert r.stage.text.line(r.rows - 1).contains("NOVA")
+
+            // Only the replay world has pending ships. Its paused cues must stay still.
+            let rep = Replay { seed: 21, width: r.game.world.width, height: r.game.world.height, steps: 20 }
+            assert r.game.open_replay(rep, false, false, false)
+            let .Some(deck) = std.mem.replace(mut r.game.replay_deck, .None) else { assert false; return }
+            deck.paused = true
+            deck.world.queue = std.mem.replace(mut r.game.world.queue, [])
+            r.game.replay_deck = .Some(move deck)
+            r.draw()
+            let replay_side = r.stage.text.line(row)
+            assert replay_side.starts_with(">!") && replay_side.ends_with("!<")
+            let replay_rear = r.stage.text.line(r.rows - 2)
+            assert replay_rear[0..12].contains("^!") && replay_rear[48..60].contains("^!")
+            assert r.stage.text.line(0).contains("REPLAY") && r.stage.text.line(r.rows - 1).contains("SCRUB")
+            let color = r.stage.text.inks[(row * r.cols).to_u64()]
+            r.game.clock += 6
+            r.draw()
+            assert color == r.stage.text.inks[(row * r.cols).to_u64()]
+            if !classic {
+                // At 2x zoom the frozen 60x20 arena has ten spare columns on each side.
+                r.cols = 140
+                r.rows = 42
+                r.draw()
+                let edges = r.stage.text.line(8)
+                let lanes = r.stage.text.line(40)
+                assert edges[8..10] == ">!" && edges[130..132] == "!<"
+                assert lanes[17..19] == "^!" && lanes[121..123] == "^!"
+            }
+        }
+    }
+}
+
 test "the minimum terminal preserves the best score and separates retry Act from the result" {
     provide { std.tasks.PoolTasks } {
         for classic in [true, false] {

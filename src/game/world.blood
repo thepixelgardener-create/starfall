@@ -16,8 +16,8 @@ pub const MAX_UPGRADE: u64 = 4
 pub const UPGRADE_COUNT: u64 = 6
 /// How long a post-pickup/upgrade stat change badge and HUD gauge pulse stay visible.
 pub const CHANGE_STEPS: u64 = 110
-/// How long a field Gun power-up boosts weapon tier and cadence (10 seconds at 60 Hz).
-pub const GUN_BOOST_STEPS: u64 = 600
+/// How long a field Gun power-up boosts weapon tier (5 seconds at 60 Hz).
+pub const GUN_BOOST_STEPS: u64 = 300
 /// Kills in a combo chain needed to gain +1 temporary weapon tier (x3 chain).
 pub const COMBO_BOOST_KILLS: u64 = 6
 /// Minimum ticks between random enemy powerup drops so pickups stay meaningful without spamming.
@@ -155,8 +155,10 @@ pub struct Foe {
     /// A dart that dives straight down where it was marked, instead of chasing the ship.
     straight: bool = false,
     /// The way in along an arc: steps left of `entry_full`, the place it ends, and how far below
-    /// the straight line there the arc dips. `cruise` is the fall speed it takes up when it leaves.
+    /// the straight line there the arc dips. `cruise` is the fall speed it takes up when it leaves,
+    /// `cruise_x` its post-entry horizontal speed. Rear entries bank inward as they climb.
     entry_steps: u64 = 0, entry_full: u64 = 0, aim_x: i64 = 0, aim_y: i64 = 0, curve: i64 = 0, cruise: i64 = 0,
+    start_x: i64 = 0, start_y: i64 = 0, cruise_x: i64 = 0, rear_entry: bool = false,
     /// Its part in a squadron's volley.
     squad: Squad = .Solo,
     /// A boss's armor takes hits in full and lets a quarter through, and a live shield pod halves
@@ -243,7 +245,7 @@ pub struct World {
     bombs: u64 = 0,
     bomb_cd: u64 = 0,
     gun: u64 = 1,
-    /// Remaining ticks of an active temporary field Gun power-up (+1 weapon tier & cadence).
+    /// Remaining combat ticks of a field Gun Boost. It shares the combo tier cap.
     gun_boost: u64 = 0,
     /// Alternates the wing barrel for Twin Shot (-1 left, +1 right) alongside the center barrel.
     gun_side: i64 = -1,
@@ -388,9 +390,9 @@ pub fn World.bomb_damage(w: World) -> i64 { 12 + std.num.min(w.upg_blast, MAX_UP
 /// Permanent weapon tier from Hangar Weapons upgrades (1=Single, 2=Rapid Single, 3=Twin, 4=Tri, 5=5-Way).
 pub fn World.base_gun(w: World) -> u64 { std.num.min(1 + w.upg_fire, MAX_GUN) }
 
-/// Temporary weapon tier bonus (+1 from field Gun power-up, +1 from x3+ combo chain).
+/// Temporary weapon tier bonus (+1 from field Gun power-up or x3+ combo chain, capped at +1 tier).
 pub fn World.gun_tier_bonus(w: World) -> u64 {
-    (if w.gun_boost > 0 { 1u64 } else { 0 }) + (if w.combo >= COMBO_BOOST_KILLS { 1u64 } else { 0 })
+    if w.gun_boost > 0 || w.combo >= COMBO_BOOST_KILLS { 1u64 } else { 0 }
 }
 
 /// Live weapon tier (1..=5) combining permanent hangar upgrades with combo and timed power-up boosts.
@@ -418,7 +420,7 @@ pub fn World.note_change(mut w: World, stat: u64, text: str) {
 
 /// What each kill pays, times its points, when it is the `kills`th of a chain.
 pub fn combo_multiplier(kills: u64) -> u64 {
-    if kills >= COMBO_FULL { 4 } else if kills >= 6 { 3 } else if kills >= 3 { 2 } else { 1 }
+    if kills >= COMBO_FULL { 4 } else if kills >= COMBO_BOOST_KILLS { 3 } else if kills >= 3 { 2 } else { 1 }
 }
 
 /// What the running chain pays now, from 1 to 4 (doubled up to 8x during Overdrive Break!).
@@ -976,9 +978,11 @@ pub fn World.reload(w: World) -> u64 {
         4 => 7
         _ => 5
     }
-    let speed_bonus: u64 = (if w.gun_boost > 0 { 1u64 } else { 0 })
-        + (if w.combo >= COMBO_FULL { 2u64 } else if w.combo >= 3 { 1u64 } else { 0 })
-    if base > speed_bonus + 4 { base - speed_bonus } else { 4 }
+    // At ×3 the tier replaces the ×2 speed bonus. A pickup adds speed when both boosts apply.
+    let chain = combo_multiplier(w.combo)
+    let speed = if chain == 2 || chain == 4 { 1u64 } else { 0 }
+    let paired = if w.gun_boost > 0 && chain >= 3 { 1u64 } else { 0 }
+    std.num.max(base - speed - paired, 5)
 }
 
 priv fn World.fire(mut w: World) {
@@ -1707,7 +1711,7 @@ priv fn World.move_foes(mut w: World) {
             .Turret | .Outpost | .Silo => f.y += f.dy
         } }
         if f.loot && f.age % 24 == 0 { f.hurt = 2 }
-        f.x = std.num.clamp(f.x, 0, edge)
+        if f.entry_steps == 0 { f.x = std.num.clamp(f.x, 0, edge) }
         f.went_x = f.x - w.foes[i].x
         f.went_y = f.y - w.foes[i].y
         w.foes[i] = f
@@ -1715,9 +1719,9 @@ priv fn World.move_foes(mut w: World) {
     }
     let bottom = w.height * CELL
     for f in w.foes {
-        if f.y >= bottom && f.wave > 0 && f.wave <= w.tallies.len() { w.tallies[f.wave - 1].lost += 1 }
+        if f.entry_steps == 0 && f.y >= bottom && f.wave > 0 && f.wave <= w.tallies.len() { w.tallies[f.wave - 1].lost += 1 }
     }
-    w.foes.retain { f => f.y < bottom }
+    w.foes.retain { f => f.entry_steps > 0 || f.y < bottom }
 }
 
 /// Comes down to `hold`, waits there for `stay` steps, and goes on at the speed it came.
@@ -1742,7 +1746,10 @@ pub fn bend(t: u64, full: u64, depth: i64) -> i64 {
 }
 
 /// Sends a foe in along an arc from where it is to `(x, y)`, where it stays for `stay` steps.
-pub fn Foe.sweep(mut f: Foe, x: i64, y: i64, curve: i64, steps: u64, stay: u64) {
+pub fn Foe.sweep(mut f: Foe, x: i64, y: i64, curve: i64, steps: u64, stay: u64, cruise_x: i64 = 0) {
+    f.rear_entry = false
+    f.start_x = f.x
+    f.start_y = f.y
     f.entry_steps = steps
     f.entry_full = steps
     f.aim_x = x
@@ -1751,23 +1758,40 @@ pub fn Foe.sweep(mut f: Foe, x: i64, y: i64, curve: i64, steps: u64, stay: u64) 
     f.hold = y
     f.stay = stay
     f.cruise = f.dy
+    f.cruise_x = cruise_x
 }
 
-/// One step along the arc. The last one lands exactly on its place.
+/// Sends a foe climbing up from the bottom-left or bottom-right flank rail, hugging the outer side
+/// wall while passing the player's rows before banking smoothly inward to `(x, y)` in upper space.
+pub fn Foe.rear_sweep(mut f: Foe, x: i64, y: i64, steps: u64, stay: u64, cruise_x: i64 = 0) {
+    f.sweep(x, y, 0, steps, stay, cruise_x)
+    f.rear_entry = true
+}
+
+/// The simulation and the demo pilot follow the same horizontal entry path.
+priv fn entry_x_after(f: Foe, steps: i64) -> i64 {
+    let full = f.entry_full.to_i64()
+    let t = std.num.min(full, (f.entry_full - f.entry_steps).to_i64() + steps)
+    let span = f.aim_x - f.start_x
+    if f.rear_entry { f.start_x + span * t * t / (full * full) }
+    else { f.start_x + span * t / full }
+}
+
+/// One step along the entry path. The last one lands exactly on its target place.
 priv fn Foe.enter(mut f: Foe) {
-    let t = f.entry_full - f.entry_steps
-    let left = f.entry_steps.to_i64()
-    let line = f.y - bend(t, f.entry_full, f.curve)
-    // The speeds are what it really moved, so a display can draw it between two steps.
-    f.dx = (f.aim_x - f.x) / left
-    f.dy = line + (f.aim_y - line) / left + bend(t + 1, f.entry_full, f.curve) - f.y
+    let t = f.entry_full - f.entry_steps + 1
+    let y = f.start_y + (f.aim_y - f.start_y) * t.to_i64() / f.entry_full.to_i64()
+    f.dx = entry_x_after(f, 1) - f.x
+    f.dy = y + bend(t, f.entry_full, f.curve) - f.y
     f.x += f.dx
     f.y += f.dy
     f.entry_steps -= 1
     if f.entry_steps > 0 { return }
     f.home = f.aim_x
-    f.dx = 0
+    f.dx = f.cruise_x
     f.dy = if f.stay > 0 { 0 } else { f.cruise }
+    // A 40-step approach must not spend the Gunner's entire warning in transit.
+    if f.kind == .Gunner { f.age = 0 }
     // The middle of a weaver's swing, so it doesn't jump.
     if f.kind == .Weaver { f.age = 24; f.dy = f.cruise }
 }
@@ -1990,7 +2014,7 @@ priv fn World.foe_fire(mut w: World, f: Foe) {
         w.blasts.push(Blast { kind: .Wave, x: f.x + 2 * CELL, y: f.y + 2 * CELL, size: 3, life: 12 })
     }
     match f.kind {
-        .Gunner => if f.age % gunner_reload(w.sector) == 40 {
+        .Gunner => if f.windup(w.sector) == WINDUP {
             if w.sector >= 2 { w.aim_ahead(f.x + 3 * CELL, f.y + 3 * CELL) } else { w.aim(f.x + 3 * CELL, f.y + 3 * CELL, 0) }
         }
         .Scout => if f.stay == VOLLEY_AT {
@@ -2173,9 +2197,9 @@ priv fn World.take_drops(mut w: World) {
                         w.credits += 40
                         w.prizes.push(Prize { x: d.x, y: d.y, points: w.worth(150) })
                         w.earn(150)
-                        w.note_change(1, "OVERCHARGE 10S +40 CR")
+                        w.note_change(1, "OVERCHARGE 5S +40 CR")
                     } else {
-                        w.note_change(1, "GUN BOOST 10S - ${gun_tier_name(w.effective_gun())}")
+                        w.note_change(1, "GUN BOOST 5S - ${gun_tier_name(w.effective_gun())}")
                     }
                 }
                 .Shield => if w.shield < w.max_shield() {
@@ -2366,10 +2390,10 @@ priv fn World.hurt_ship(mut w: World) {
     if w.lives > 0 { w.say("SHIP LOST", 90) }
 }
 
-/// Whether a foe has entered the visible playfield (not wholly above row 0).
-priv fn foe_on_screen(f: Foe) -> bool {
-    let (_, fh) = f.kind.size()
-    f.y + fh * CELL > 0
+/// Whether a foe has entered the visible playfield (inside all four arena edges).
+priv fn foe_on_screen(w: World, f: Foe) -> bool {
+    let (fw, fh) = f.kind.size()
+    f.x + fw * CELL > 0 && f.x < w.width * CELL && f.y + fh * CELL > 0 && f.y < w.height * CELL
 }
 
 /// Whether axis-aligned box `[x0, x1] x [y0, y1]` intersects the ship's current Nova Bomb radius.
@@ -2390,7 +2414,7 @@ pub fn World.has_targets(w: World) -> bool {
     let boss_offscreen = w.boss_waiting()
     let full_screen = w.bomb_full_screen()
     for f in w.foes {
-        if (boss_offscreen && f.kind == .Boss) || !foe_on_screen(f) { continue }
+        if (boss_offscreen && f.kind == .Boss) || !foe_on_screen(w, f) { continue }
         let (fw, fh) = f.kind.size()
         if w.in_bomb_range(f.x, f.y, f.x + fw * CELL, f.y + fh * CELL) { return true }
     }
@@ -2432,7 +2456,7 @@ pub fn World.bomb(mut w: World) -> bool {
     let dmg = w.bomb_damage()
     let boss_offscreen = w.boss_waiting()
     // The parts go first, so a boss that loses its shield pod takes the full force.
-    if !boss_offscreen && w.boss_index() is .Some(bi) && foe_on_screen(w.foes[bi]) {
+    if !boss_offscreen && w.boss_index() is .Some(bi) && foe_on_screen(w, w.foes[bi]) {
         let boss = w.foes[bi]
         for i in 0..w.parts.len() {
             if i < w.parts.len() && w.parts[i].alive {
@@ -2446,7 +2470,7 @@ pub fn World.bomb(mut w: World) -> bool {
     // Rocks add pebbles to the list as they break, and those survive.
     for i in 0..w.foes.len() {
         let f = w.foes[i]
-        if (boss_offscreen && f.kind == .Boss) || !foe_on_screen(f) { continue }
+        if (boss_offscreen && f.kind == .Boss) || !foe_on_screen(w, f) { continue }
         let (fw, fh) = f.kind.size()
         if w.in_bomb_range(f.x, f.y, f.x + fw * CELL, f.y + fh * CELL) {
             w.damage(i, dmg)

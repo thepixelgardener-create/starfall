@@ -103,6 +103,12 @@ faction pools (including `Crossfire`, `Gauntlet`, `Ambush`, `Vortex`, `Convoy`,
 `MeteorStorm`, `IonSurge`, `Siege`, `SwarmRush`), with every fifth level calling
 a three-phase dreadnought and Act Finales culminating in *The Architect*.
 
+`World.herald` queues the arrival tick and edge in `Pending`. A squadron shares
+one warning, then its fighters follow the first ship at fixed intervals.
+`World.arrive` starts the approach, and `entry_x_after` supplies the horizontal
+position to both the simulation and demo pilot. See
+[ADR 0009](decisions/0009-flank-warnings.md).
+
 Boss attack choreography (`boss_fire`, `step_special`, `unleash`, beam lock-on
 sightlines), pending-drop-aware pickup selection (`World.needed`, counting live
 uncollected Shield/Nova drops in flight alongside `drop_cycle`), and hardpoint
@@ -132,7 +138,7 @@ numbers wrap while simulation levels continue to increase.
 
 ## Replays, practice and profiles
 
-[`replay.blood`](../src/game/replay.blood) records runs in `SFR11` (carrying
+[`replay.blood`](../src/game/replay.blood) records runs in `SFR12` (carrying
 optional difficulty and starting-Act tags with fixed launch dimensions).
 `Recorder` records steering changes, bombs, bay upgrades (`0..=5`), bay upgrade
 cancellations (`CancelUpgrade`) and bay launches before they mutate `World`.

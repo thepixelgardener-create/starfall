@@ -470,7 +470,7 @@ static void gun_gauge(float x, float y, float u, int live_gun, int base_gun, int
 static void gun_boost_meter(const FrameData *s, float u) {
     if (s->phase != 1 || s->gun_boost <= 0)
         return;
-    float fill = SDL_clamp((float)s->gun_boost / 600.f, 0.f, 1.f);
+    float fill = SDL_clamp((float)s->gun_boost / 300.f, 0.f, 1.f);
     float pulse = s->reduced_motion ? .5f : (.5f + .5f * sinf(s->clock * 12.f));
     int accent = blend(0x8EFF99, AMBER, .35f * pulse);
     int tenths = (s->gun_boost + 5) / 6;
@@ -2348,13 +2348,48 @@ static void markers(const FrameData *s, const Marker *list, size_t n) {
             }
             center(x, bottom - 14 * u, u, "GAP", green);
         } else if (m->kind == 1) {
-            if (m->value) {
+            int col = blend(AMBER, PINK, s->reduced_motion ? .5f : pulse);
+            if (m->value == 1) {
                 rect(x - 1.5f * pitch, y, 3 * pitch, bottom - y, PINK, 17);
                 for (float a = y; a < bottom - pitch; a += 2.7f * pitch)
                     rect(x, a, u, pitch, PINK, 136);
+            } else if (m->value == 2 || m->value == 3) {
+                // Side entry telegraph: rail-aligned badge (`>!` / `!<`) + inward dashed approach guide.
+                bool from_left = m->value == 2;
+                float k = 1.65f * u;
+                float bw = 27 * u, bh = 19 * u, bar = 2.2f * u;
+                float bx = from_left ? (screen.left + 2.f) : (screen.left + screen.wide - bw - 2.f);
+                float by = y - bh * .5f;
+                float guide_start = from_left ? (bx + bw) : (bx - 7.5f * pitch);
+                rect(guide_start, y - 1.3f * pitch, 7.5f * pitch, 2.6f * pitch, AMBER, 18);
+                for (float d = 0.8f * pitch; d < 7.2f * pitch; d += 2.0f * pitch) {
+                    float dx = from_left ? (bx + bw + d) : (bx - d - pitch);
+                    rect(dx, y - 0.5f * u, pitch, u, AMBER, 155);
+                }
+                rect(bx, by, bw, bh, DARK, 232);
+                rect(from_left ? bx : (bx + bw - bar), by, bar, bh, col, 255);
+                float tx = from_left ? (bx + bar + (bw - bar) * .5f) : (bx + (bw - bar) * .5f);
+                center(tx, y - 3.5f * k, k, from_left ? ">!" : "!<", col);
+                continue;
+            } else if (m->value == 4) {
+                // Rear-side flank telegraph: vertical lane strictly on the outer flank + upward chevron at bottom edge!
+                float lane_top = screen.top + screen.tall * .26f;
+                float lx0 = fmaxf(screen.left, x - 2.4f * pitch);
+                float lx1 = fminf(screen.left + screen.wide, x + 2.4f * pitch);
+                float k = 1.65f * u;
+                float bw = 27 * u, bh = 19 * u, bar = 2.2f * u;
+                float bx = SDL_clamp(x - bw * .5f, screen.left + 2.f, screen.left + screen.wide - bw - 2.f);
+                float by = bottom - bh - 2.f;
+                rect(lx0, lane_top, fmaxf(0.f, lx1 - lx0), bottom - lane_top, PINK, 22);
+                for (float a = by - 1.4f * pitch; a > lane_top; a -= 2.4f * pitch)
+                    rect(x - 0.5f * u, a, u, pitch, col, 165);
+                rect(bx, by, bw, bh, DARK, 235);
+                rect(bx, by + bh - bar, bw, bar, col, 255);
+                center(bx + bw * .5f, by + (bh - bar) * .5f - 3.5f * k, k, "^!", col);
+                continue;
             }
             rect(x - 7 * u, y - 10 * u, 14 * u, 20 * u, DARK, 218);
-            center(x, y - 7 * u, 2 * u, "!", blend(AMBER, PINK, pulse));
+            center(x, y - 7 * u, 2 * u, "!", col);
         } else if (y >= screen.top + 10 * u && y < bottom - 4 * u) {
             if (m->kind == 2) {
                 strip(x - pitch, y - 5 * u, x, y + u, pitch * 2, 0, AMBER, AMBER, 225);

@@ -90,7 +90,11 @@ test "whole games stay in bounds, and reach a boss" {
                 assert w.foes.len() < 120 && w.shots.len() < 200 && w.foe_shots.len() < 300 && w.sparks.len() < 3000
                 for f in w.foes {
                     let (width, _) = f.kind.size()
-                    assert f.x >= 0 && f.x <= (w.width - width) * CELL
+                    if f.entry_steps > 0 {
+                        assert f.x >= -width * CELL && f.x <= w.width * CELL
+                    } else {
+                        assert f.x >= 0 && f.x <= (w.width - width) * CELL
+                    }
                 }
             }
         }
@@ -562,14 +566,14 @@ test "drops are caught, respect earned capacities, and report concrete post-pick
     w.advance(Steer {})
     assert w.bombs == 0 && w.credits == 120 && w.change_stat == 7 && w.change_text == "NO NOVA BAY +60 CR"
 
-    // Gun drops activate a timed 10-second temporary weapon boost (+1 tier & cadence), refreshing +40 CR if already active.
+    // Gun drops activate a timed 5-second temporary weapon boost (+1 tier), refreshing +40 CR if already active.
     w.drops.push(Drop { kind: .Gun, x: w.ship_x, y: w.ship_y })
     w.advance(Steer {})
-    assert w.gun_boost == GUN_BOOST_STEPS && w.effective_gun() == 2 && w.change_stat == 1 && w.change_text == "GUN BOOST 10S - RAPID SINGLE" && w.drops.is_empty()
+    assert w.gun_boost == GUN_BOOST_STEPS && w.effective_gun() == 2 && w.change_stat == 1 && w.change_text == "GUN BOOST 5S - RAPID SINGLE" && w.drops.is_empty()
     let cr_boost = w.credits
     w.drops.push(Drop { kind: .Gun, x: w.ship_x, y: w.ship_y })
     w.advance(Steer {})
-    assert w.gun_boost == GUN_BOOST_STEPS && w.credits == cr_boost + 40 && w.change_text == "OVERCHARGE 10S +40 CR"
+    assert w.gun_boost == GUN_BOOST_STEPS && w.credits == cr_boost + 40 && w.change_text == "OVERCHARGE 5S +40 CR"
 
     // Once Shield & Nova bays are upgraded in the hangar, field drops fill those unlocked slots up to capacity.
     w.upg_shield = 2
@@ -1307,32 +1311,49 @@ test "a hangar upgrade can be canceled before launch for a full Credit refund ac
     assert w.upgrade_is_service(1) && w.buy_upgrade(1) && w.shield == MAX_SHIELD
 }
 
+test "a Gun Boost and a six-kill chain share one tier at every hangar rank" {
+    for rank in 0..=MAX_UPGRADE {
+        let w = quiet()
+        w.upg_fire = rank
+        let boosted = std.num.min(rank + 2, MAX_GUN)
+        w.gun_boost = GUN_BOOST_STEPS
+        assert w.effective_gun() == boosted
+        let reload = w.reload()
+        w.combo = COMBO_BOOST_KILLS
+        assert w.effective_gun() == boosted && w.reload() == std.num.max(5, reload - 1)
+        w.gun_boost = 0
+        assert w.effective_gun() == boosted && w.reload() == reload
+        w.combo = 0
+        assert w.effective_gun() == rank + 1
+    }
+}
+
 test "combos and timed field Gun power-ups temporarily boost weapon tier and cadence without early permanent tri-shot" {
     let w = quiet()
     w.warp = 9999
     // Start bare LV0: single shot at reload 10.
-    assert w.effective_gun() == 1 && w.reload() == 10
+    assert GUN_BOOST_STEPS == 300 && w.effective_gun() == 1 && w.reload() == 10
     // Reaching x2 combo (3 kills) accelerates reload to 9 while staying single shot.
     w.combo = 3
     w.combo_left = COMBO_STEPS
     assert w.effective_gun() == 1 && w.reload() == 9
-    // Reaching x3 combo (6 kills) steps up to Rapid Single (tier 2, reload 7); x4 (10 kills) hits reload 6.
+    // Reaching x3 combo (6 kills) steps up to Rapid Single (tier 2, reload 8); x4 (10 kills) hits reload 7.
     w.combo = 6
-    assert w.effective_gun() == 2 && w.reload() == 7
+    assert w.effective_gun() == 2 && w.reload() == 8
     w.combo = 10
-    assert w.effective_gun() == 2 && w.reload() == 6
-    // Stacking a timed field Gun power-up with x3+ combo reaches Twin Shot (tier 3) — still not Tri-Shot in Stage 1!
+    assert w.effective_gun() == 2 && w.reload() == 7
+    // Pairing a 5s field Gun power-up with x4 combo stays capped at +1 tier (Rapid Single) with cadence reload 6!
     w.gun_boost = GUN_BOOST_STEPS
-    assert w.effective_gun() == 3 && w.reload() == 4
+    assert w.effective_gun() == 2 && w.reload() == 6
     w.shots.clear()
     while w.shots.is_empty() { w.advance(Steer {}) }
-    assert w.shots.len() == 2
-    // Taking a shield hit breaks combo boost immediately, leaving the timed Gun power-up intact.
+    assert w.shots.len() == 1
+    // Taking a shield hit breaks combo boost immediately, leaving the 5s Gun power-up intact at tier 2, reload 8.
     w.upg_shield = 1
     w.shield = 1
     w.foe_shots.push(aimed(w))
     w.advance(Steer {})
-    assert w.shield == 0 && w.combo == 0 && w.gun_boost > 0 && w.effective_gun() == 2
+    assert w.shield == 0 && w.combo == 0 && w.gun_boost > 0 && w.effective_gun() == 2 && w.reload() == 8
     // Timed Gun Boost pauses during warp/celebration and counts down to 0 in live combat.
     let left = w.gun_boost
     w.warp = 10
@@ -1342,6 +1363,13 @@ test "combos and timed field Gun power-ups temporarily boost weapon tier and cad
     w.gun_boost = 1
     w.advance(Steer {})
     assert w.gun_boost == 0 && w.effective_gun() == 1 && w.reload() == 10
+    // Normal reload floor stays at 5 (leaving 3 exclusively for Overdrive Break); LV1 + boost + combo caps at Twin Shot (tier 3).
+    w.upg_fire = 1
+    w.gun = 2
+    w.combo = 10
+    w.combo_left = COMBO_STEPS
+    w.gun_boost = GUN_BOOST_STEPS
+    assert w.effective_gun() == 3 && w.reload() == 5
 }
 
 test "random powerup drops are throttled by drop cooldown while boss warnings stay intact on pickup" {
@@ -1358,14 +1386,14 @@ test "random powerup drops are throttled by drop cooldown while boss warnings st
     }
     assert spawned <= 1 && w.credits >= 30 * 26
 
-    // Picking up a drop records change_text without overwriting an active boss warning notice (30-kill combo + LV1 + boost = TRI-SHOT).
+    // Picking up a drop records change_text without overwriting an active boss warning notice (LV1 + boost caps at TWIN SHOT).
     w.upg_fire = 1
     w.gun = 2
     w.say("CHARGE / RAIL SALVO", 48)
     w.drops.clear()
     w.drops.push(Drop { kind: .Gun, x: w.ship_x, y: w.ship_y })
     w.advance(Steer {})
-    assert w.notice == "CHARGE / RAIL SALVO" && w.change_text == "GUN BOOST 10S - TRI-SHOT" && w.change_stat == 1
+    assert w.notice == "CHARGE / RAIL SALVO" && w.change_text == "GUN BOOST 5S - TWIN SHOT" && w.change_stat == 1
 }
 
 test "wing grazes charge Slipstream Overdrive, ignite bullet-cancel Break, and activate all 4 Faction Resonances" {
@@ -1877,7 +1905,7 @@ test "Easy Hull LV4 promises auto-repair without false max hull gain, while Norm
     assert norm.upgrade_delta_text(2) == "MAX HULL +1 + AUTO-REPAIR"
 }
 
-test "weapon boost fires steadily with zero consecutive double-fires and grants all 600 usable combat ticks" {
+test "weapon boost fires steadily with zero consecutive double-fires and grants all 300 usable combat ticks" {
     let w = quiet()
     w.warp = 0
     w.safe = 9999
@@ -1899,7 +1927,7 @@ test "weapon boost fires steadily with zero consecutive double-fires and grants 
     }
     assert shots_seen >= 10
 
-    // Collecting a Gun pickup grants full GUN_BOOST_STEPS (600) combat ticks where fire() sees the boost.
+    // Collecting a Gun pickup grants full GUN_BOOST_STEPS (300) combat ticks where fire() sees the boost.
     let b = quiet()
     b.warp = 0
     b.safe = 9999

@@ -1095,3 +1095,38 @@ test "SFBM binary mesh decoder, base64 codec and live directory override loader 
         assert models.export_dir("/exported") == 41
     }
 }
+
+test "side and rear-flank heralds emit edge warning markers and rotate entering 3D enemy ships along heading" {
+    let w = World.new(76, 46, 91)
+    w.warp = 0
+    w.plan = [Wave { pattern: .Lull, steps: 9999 }]
+    w.tallies = [Tally {}]
+    w.herald_edge(.Left, .Viper, 14, 58, 14, 2 * CELL, 40, 100)
+    w.herald_edge(.BackRight, .Striker, 0, w.width - 14, 8, 0, 52, 120)
+    for _ in 0..BACK_HERALD + 15 {
+        w.safe = 10
+        w.shots.clear()
+        w.advance(Steer {})
+    }
+
+    w.herald_edge(.Left, .Viper, 14, 24, 12, 2 * CELL, 40, 100)
+    w.herald_edge(.Right, .Striker, 16, 48, 12, 2 * CELL, 40, 100)
+    w.herald_edge(.BackLeft, .Striker, 0, 16, 10, 0, 52, 120)
+
+    let f = Flight {}
+    f.battle(w, 0.0, 1.0)
+    let (saw_left_m, saw_right_m, saw_back_m) = (false, false, false)
+    for m in f.markers {
+        if m.kind == 1 && m.value == 2 { saw_left_m = true }
+        if m.kind == 1 && m.value == 3 { saw_right_m = true }
+        if m.kind == 1 && m.value == 4 { saw_back_m = true }
+    }
+    assert saw_left_m && saw_right_m && saw_back_m
+
+    let (saw_side_yaw, saw_rear_yaw) = (false, false)
+    for o in f.objects {
+        if o.mesh.floor() == 36.0 && o.yaw < -0.5 { saw_side_yaw = true; assert o.roll.abs() <= 0.65 }
+        if o.mesh.floor() == 13.0 && o.yaw.abs() > 2.2 { saw_rear_yaw = true }
+    }
+    assert saw_side_yaw && saw_rear_yaw
+}

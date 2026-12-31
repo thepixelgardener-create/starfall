@@ -782,6 +782,27 @@ priv fn faction_tint(f: Faction) -> Rgb {
     }
 }
 
+/// Heading yaw for ships sweeping in from the sides or climbing up from the rear flanks.
+/// Smoothly turns nose-down during the final ticks of entry as the ship locks into formation.
+priv fn enemy_entry_yaw(foe: Foe) -> f32 {
+    if foe.entry_steps == 0 || (foe.went_x == 0 && foe.went_y == 0) { return 0.0 }
+    let raw = std.f32.atan2(-foe.went_x.to_f32(), foe.went_y.to_f32() * 2.0)
+    if foe.entry_steps >= 10 { raw } else { raw * (foe.entry_steps.to_f32() / 10.0) }
+}
+
+/// Keep the hull readable even on wide fields where a fast sweep can cross several cells per tick.
+priv fn enemy_bank(foe: Foe, gain: f32) -> f32 {
+    std.f32.clamp(units(foe.dx) * gain, -0.65, 0.65)
+}
+
+/// Emits an enemy thruster exhaust plume rotated by `yaw` (local `(lx, ly)` with nose at `+y`).
+priv fn Flight.foe_jet(mut f: Flight, x: f32, y: f32, lx: f32, ly: f32, yaw: f32, w: f32, len: f32, color: u32, power: f32) {
+    let (sn, cs) = std.f32.sin_cos(yaw)
+    let jx = x + cs * lx - sn * ly
+    let jy = y + sn * lx + cs * ly
+    f.fx(1.0, jx, jy, w, len, color, power, yaw + 3.14159)
+}
+
 priv fn Flight.enemy(mut f: Flight, foe: Foe, lag: f32, level: u64) {
     let (width, height) = foe.kind.size()
     let age = foe.age.to_f32() - lag
@@ -791,22 +812,22 @@ priv fn Flight.enemy(mut f: Flight, foe: Foe, lag: f32, level: u64) {
         f.markers.push(Marker { x, y: y - height.to_f32() - 0.6, kind: 2 })
     }
     let ft = faction_tint(level_faction(level))
-    let o = Instance { x, y, mesh: 1.0, hit: foe.hurt.to_f32() * 0.18, r: ft.r, g: ft.g, b: ft.b }
+    let eyaw = enemy_entry_yaw(foe)
+    let o = Instance { x, y, mesh: 1.0, yaw: eyaw, hit: foe.hurt.to_f32() * 0.18, r: ft.r, g: ft.g, b: ft.b }
     match foe.kind {
         .Scout => {
-            f.fx(1.0, x, y - 3.0, 0.69, 1.42, 0xFF712A, 1.55, 3.14159)
+            f.foe_jet(x, y, 0.0, -3.0, eyaw, 0.69, 1.42, 0xFF712A, 1.55)
             f.objects.push(Instance { roll: std.f32.sin(age * 0.06 + units(foe.home)) * 0.36, scale: 1.03, ..o })
         }
         .Weaver => f.objects.push(Instance { mesh: 2.0, yaw: age * 0.074, roll: std.f32.sin(age * 0.062) * 0.34, ..o })
         .Dart => {
-            f.fx(1.0, x, y - 3.91, 0.65, 2.2, 0xFFB822, 2.8, 3.14159)
+            f.foe_jet(x, y, 0.0, -3.91, eyaw, 0.65, 2.2, 0xFFB822, 2.8)
             f.objects.push(Instance { mesh: 3.0, roll: age * 0.065, ..o })
         }
         .Gunner => {
-            let warm = (foe.age % gunner_reload(level)).to_f32()
-            let charge = std.f32.clamp(1.0 - (warm - 40.0).abs() * 0.055, 0.0, 1.0)
+            let charge = foe.windup(level).to_f32() / WINDUP.to_f32()
             for s in [-1.0f32, 1.0] {
-                f.fx(1.0, x + s, y - 3.5, 0.79, 1.2, 0xFF512C, 1.3, 3.14159)
+                f.foe_jet(x, y, s, -3.5, eyaw, 0.79, 1.2, 0xFF512C, 1.3)
                 if charge > 0.0 { f.fx(7.0, x + s * 2.35, y + 3.0, 2.0, 1.6, 0xFF263D, charge * 3.0) }
             }
             f.objects.push(Instance { mesh: 4.0, glow: 1.0 + charge, roll: std.f32.sin(age * 0.034) * 0.16, ..o })
@@ -837,14 +858,14 @@ priv fn Flight.enemy(mut f: Flight, foe: Foe, lag: f32, level: u64) {
         }
         .Striker => {
             for s in [-0.68f32, 0.68] {
-                f.fx(1.0, x + s, y - 2.9, 0.58, 1.65, 0x48D4FF, 1.9, 3.14159)
+                f.foe_jet(x, y, s, -2.9, eyaw, 0.58, 1.65, 0x48D4FF, 1.9)
             }
-            f.objects.push(Instance { mesh: 13.0, roll: units(foe.dx) * 0.85, ..o })
+            f.objects.push(Instance { mesh: 13.0, roll: enemy_bank(foe, 0.85), ..o })
         }
         .Cruiser => {
             let charge = foe.windup(level).to_f32() / WINDUP.to_f32()
             for s in [-2.35f32, 2.35] {
-                f.fx(1.0, x + s, y - 4.0, 0.92, 1.75, 0xFF9040, 1.7, 3.14159)
+                f.foe_jet(x, y, s, -4.0, eyaw, 0.92, 1.75, 0xFF9040, 1.7)
             }
             if charge > 0.05 {
                 f.fx(7.0, x, y + 2.8, 3.2, 2.0, 0xFF3A52, charge * 3.1)
@@ -876,11 +897,12 @@ priv fn Flight.enemy(mut f: Flight, foe: Foe, lag: f32, level: u64) {
         }
         .Gunship => {
             let charge = foe.windup(level).to_f32() / WINDUP.to_f32()
-            // Roaring main vertical rocket booster plume!
+            // Roaring main rocket booster plume rotated along live entry heading!
             let burn = 2.6 + 0.35 * std.f32.sin(age * 0.65)
-            f.fx(1.0, x, y - 5.2 - burn * 0.4, 1.25, burn, 0xFF7824, 2.8, 3.14159)
-            f.fx(1.0, x, y - 4.9 - burn * 0.2, 0.62, burn * 0.65, 0xFFF29A, 3.2, 3.14159)
-            f.fx(0.0, x, y - 4.8, 2.8, 2.8, 0xFF4214, 0.95)
+            let (sn, cs) = std.f32.sin_cos(eyaw)
+            f.foe_jet(x, y, 0.0, -5.2 - burn * 0.4, eyaw, 1.25, burn, 0xFF7824, 2.8)
+            f.foe_jet(x, y, 0.0, -4.9 - burn * 0.2, eyaw, 0.62, burn * 0.65, 0xFFF29A, 3.2)
+            f.fx(0.0, x + sn * 4.8, y - cs * 4.8, 2.8, 2.8, 0xFF4214, 0.95)
             // Twin wing-mounted turret flashes & missile bay glow!
             for s in [-3.35f32, 3.35] {
                 if charge > 0.05 { f.fx(7.0, x + s, y + 2.8, 2.2, 1.6, 0xFFD848, charge * 2.8) }
@@ -888,18 +910,18 @@ priv fn Flight.enemy(mut f: Flight, foe: Foe, lag: f32, level: u64) {
             if charge > 0.1 {
                 f.fx(7.0, x, y + 3.6, 3.0, 1.9, 0xFF5628, charge * 3.0)
             }
-            f.objects.push(Instance { mesh: 23.0, glow: 1.1 + charge * 0.9, roll: units(foe.dx) * 0.75, ..o })
+            f.objects.push(Instance { mesh: 23.0, glow: 1.1 + charge * 0.9, roll: enemy_bank(foe, 0.75), ..o })
         }
         .Viper => {
             for s in [-1.25f32, 1.25] {
-                f.fx(1.0, x + s, y - 2.6, 0.56, 1.65, 0xFF8832, 1.85, 3.14159)
+                f.foe_jet(x, y, s, -2.6, eyaw, 0.56, 1.65, 0xFF8832, 1.85)
             }
-            f.objects.push(Instance { mesh: 36.0, roll: units(foe.dx) * 1.05, glow: 1.15, ..o })
+            f.objects.push(Instance { mesh: 36.0, roll: enemy_bank(foe, 1.05), glow: 1.15, ..o })
         }
         .Bomber => {
             let charge = foe.windup(level).to_f32() / WINDUP.to_f32()
             for s in [-1.75f32, 1.75] {
-                f.fx(1.0, x + s, y - 3.9, 0.95, 1.9, 0xFF7A28, 1.9, 3.14159)
+                f.foe_jet(x, y, s, -3.9, eyaw, 0.95, 1.9, 0xFF7A28, 1.9)
             }
             if charge > 0.08 {
                 for s in [-2.95f32, 2.95] {
@@ -1072,8 +1094,13 @@ pub fn Flight.battle(mut f: Flight, w: World, lag: f32, t: f32, reduced_motion: 
         }
     }
     for p in w.queue {
-        let (width, _) = p.kind.size()
-        f.markers.push(Marker { x: p.x.to_f32() + width.to_f32() * 0.5, y: 1.8, kind: 1, value: if p.kind == .Dart { 1 } else { 0 } })
+        let (width, height) = p.kind.size()
+        match p.entry {
+            .Top => f.markers.push(Marker { x: p.x.to_f32() + width.to_f32() * 0.5, y: 1.8, kind: 1, value: if p.kind == .Dart { 1 } else { 0 } })
+            .Left => f.markers.push(Marker { x: 1.8, y: p.y.to_f32() * 2.0 + height.to_f32(), kind: 1, value: 2 })
+            .Right => f.markers.push(Marker { x: w.width.to_f32() - 1.8, y: p.y.to_f32() * 2.0 + height.to_f32(), kind: 1, value: 3 })
+            .BackLeft | .BackRight => f.markers.push(Marker { x: p.x.to_f32() + width.to_f32() * 0.5, y: w.height.to_f32() * 2.0 - 2.2, kind: 1, value: 4 })
+        }
     }
     if w.lane_left > 0 {
         f.markers.push(Marker { x: w.lane.to_f32() + 0.5, y: 0.0, kind: 3 })
@@ -1629,6 +1656,25 @@ priv fn Game.show_screen(mut g: Game, name: str) {
         g.world.drops.push(Drop { kind: .Gun, x: g.world.ship_x + CELL, y: g.world.ship_y })
         g.world.graze_flash = 42
         g.world.graze_gain = 5
+    } else if name == "flank" {
+        g.world.warp = 0
+        g.world.foes.clear()
+        g.world.queue.clear()
+        g.world.foe_shots.clear()
+        g.world.shots.clear()
+        g.world.notice_left = 0
+        g.world.plan = [Wave { pattern: .Lull, steps: 9999 }]
+        g.world.tallies = [Tally {}]
+        g.world.herald_edge(.Left, .Viper, 12, 26, 11, 2 * CELL, 48, 120)
+        g.world.herald_edge(.BackRight, .Striker, 0, g.world.width - 16, 8, 0, 54, 140)
+        for _ in 0..BACK_HERALD + 18 {
+            g.world.safe = 10
+            g.world.shots.clear()
+            g.world.advance(Steer {})
+        }
+        g.world.herald_edge(.Left, .Scout, 18, 22, 16, 2 * CELL, 42, 0)
+        g.world.herald_edge(.Right, .Viper, 14, g.world.width - 26, 13, 2 * CELL, 44, 0)
+        g.world.herald_edge(.BackLeft, .Striker, 0, 14, 10, 0, 56, 140)
     } else if name == "hangar" || name == "hangar_bought" {
         let bought = name == "hangar_bought"
         g.world.credits = std.num.max(g.world.credits, if bought { 1000 } else { 360 })
@@ -1643,7 +1689,7 @@ priv fn Game.show_screen(mut g: Game, name: str) {
         g.world.upgrade_pending = true
         g.tick()
         if bought {
-            g.world.gun_boost = 400
+            g.world.gun_boost = 200
             let _ = g.world.buy_upgrade(1)
             g.upgrade_pick = HANGAR_LAUNCH
         } else { g.upgrade_pick = 1 }

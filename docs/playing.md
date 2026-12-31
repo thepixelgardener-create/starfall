@@ -2,15 +2,22 @@
 
 Run `./starfall` for fullscreen. Use `./starfall --windowed` for a resizable window or `./starfall --terminal` for the terminal edition. Both editions share the same 60 Hz simulation, **100-level four-faction campaign**, **Graze → Slipstream Overdrive** combat hook, destructible boss parts, persistent profile, and a dual switchable **Amiga Cruise / Chillwave** soundtrack over native SDL3 audio (with automatic `pw-cat` fallback, or set `STARFALL_AUDIO=pw-cat`). `./starfall --help` lists every option.
 
-Press **Space** (or **A** / **RT** on a gamepad) to launch. Starting in Act I launches a bare Stock **MK.I** fighter (`1` Hull on Normal/Hard or `2` on Easy, `0` Shields, `0` Nova Bombs, `0` upgrades) with a single nose cannon; jumping directly into **Act II–IV** grants scaled faction starting upgrades, Hull, Shields, Nova Bombs, and Credits matching that front. Your ship fires automatically, keeping center coverage at every weapon tier. Tap to make a small correction (brief taps register even between frames), or hold forward/back to build thrust for a dash. Skim enemy fire with your outer wingtips to **Graze** for bonus score, combo sustain, and **Overdrive** charge. Target glowing boss wing turrets and pods, chain kills for up to **×4** (**×8** during Overdrive) — holding a **×3** chain (`6+` kills) temporarily steps your weapon up by **+1 tier** and accelerates reload — and unlock **Nova Bombs** in the hangar for tactical localized blasts that start at 16 cells and never waste a charge while cooling down or when no threats are inside your blast radius. Pressing two bomb keys together spends only one.
+Press **Space** (or **A** / **RT** on a gamepad) to launch. In Act I, your stock fighter starts with a single nose cannon and one Hull point on Normal or Hard, two on Easy. Later Acts give you a stronger starting loadout. Your ship fires automatically. Tap to make small corrections or hold forward or back to dash. Skim enemy fire with your wingtips to **Graze** and charge **Overdrive**. Chain kills for up to **×4** score, or **×8** during Overdrive.
 
-Field pickups are drawn as clean glowing silhouettes (no brackets or text banners obscuring nearby bullets): green **Gun Boost** cores grant a **10-second** temporary **+1 weapon tier & fire-rate surge** (stacking with combo weapon boost), while cyan **Shield** pods and amber **Nova** charges fill the emitter and ordnance slots you unlock in the hangar. The moment you catch a pickup, hit a combo surge, or buy an upgrade, the matching HUD gauge pulses and a clear status pill reports exactly what changed (such as `GUN BOOST 10S - RAPID SINGLE`, `COMBO BOOST - TWIN SHOT`, `SHIELD 1/1`, or `NO SHIELD BAY +60 CR`).
+Unlock Shield and Nova bays in the hangar, then catch cyan **Shield** pods and amber **Nova** charges to fill them. A Nova Bomb starts with a 16-cell radius. You keep the charge if the bomb is cooling down or there are no targets in range. Pressing two bomb keys together spends only one.
 
 Switching display modes or resizing the window mid-flight never shifts your ship, enemies or safe lanes; in the terminal, shrinking the window too small for the active field automatically pauses the run until it fits again.
 
 **Try this on your first launch.** Start in Act I and hold your line. Let the first two cyan pairs skim your wings. Slide across when the gap moves and line up your nose between the next two lights. A clean double graze adds up to 24% charge. The cyan practice shots dissolve on contact with your nose. Watch for the **`LIVE FIRE NEXT`** cue before the red shots flank the fourth pair — those are live. If you land the opening kill and all four pairs, your first Break can wipe out those red shots.
 
 Leave the title alone for 20 seconds and the autopilot shows a **demo** cycling across the four faction fronts. Press Space or click to launch straight from the demo. A steering key takes you back to the title.
+
+## New in 0.24
+
+- **Watch the edges.** `>!` and `!<` mark the row where enemies will sweep in. Move clear of that row. A `^!` at the bottom warns of an interceptor climbing along the near wall. Steer inward far enough to clear your wings. Interceptors hold fire during the climb, but a collision can still cost you a ship. Replay Theater shows the same warnings.
+- **Gun Boost lasts five seconds.** A green pickup or a six-kill chain raises your weapon by one tier, up to 5-Way Barrage. With both active you fire faster, up to the normal rate limit, and keep the same tier. Another pickup refreshes the timer and pays 40 CR.
+- **Explosions vary between kills.** Listen for a sharp crack, a plasma burst, tearing metal or a double pop. Press **K** on the title screen to audition them in the Sounds tab.
+- **Replays use SFR12.** Your profile, settings and medals carry over. The new flight paths and gun timing change the outcome of recorded inputs, so use Starfall 0.23 to play SFR11 files. To keep an old Last Flight, copy [`last.sfr`](#saved-progress) before completing another ranked run.
 
 ## Controls
 
@@ -94,7 +101,7 @@ In Act I you launch in a completely bare stock **MK.I** fighter (`1` Hull on Nor
 
 | Key | System | Progression (4 ranks) & visible airframe hardware |
 | --- | --- | --- |
-| 1 | **Weapons** | Advances permanent gun tier stage by stage (**Single -> Rapid Single -> Twin -> Tri-Shot at LV3 -> 5-Way Barrage at LV4**); combos (`6+` kills) and 10s field Gun Boosts temporarily surge higher; bolts on **Twin Rail-Cannons** & **Quad Blasters + Nose Lance** |
+| 1 | **Weapons** | Advances permanent gun tier stage by stage (**Single -> Rapid Single -> Twin -> Tri-Shot at LV3 -> 5-Way Barrage at LV4**); bolts on **Twin Rail-Cannons** & **Quad Blasters + Nose Lance** |
 | 2 | **Shield Cap** | Unlocks and expands shield emitter capacity (`0 -> 4` slots to charge via field Shield pickups), adds clear auto-recharge at MAX; bolts on **Aegis Emitter Fins** & **Aegis Projector Rails** |
 | 3 | **Hull Armor** | Expands max hull (`+1` per rank up to `5`; Easy starts at `2` Hull and hits the `5`-Hull cap at LV3, so Easy LV4 unlocks boss auto-repair plus `+1` repair), repairs `+1` hull, extends post-hit safety, adds respawn shield (once Shield is unlocked) & boss auto-repair; bolts on **Stealth Canards** & **Twin Ace V-Tails** |
 | 4 | **Nova Stock** | Unlocks and expands Nova Bomb bays (`0 -> 4` slots armed via field Nova pickups and boss clears) and shortens bomb cooldown (`7s -> 4s`); bolts on **Wing Nova Pods** |
@@ -140,7 +147,7 @@ Every completed ranked flight is automatically saved as your **Last Flight** (`l
 You can also inspect or verify saved `.sfr` files from the command line:
 
 - `./starfall --replay FILE` opens `FILE` directly in Replay Theater (works with `--windowed` or `--terminal`).
-- `./starfall --replay-check FILE` deterministically simulates `FILE` headless and prints its summary (`SFR11 | seed ... | act ... | level ... | score ... | grazes ... | bosses ... | hazard ...`), exiting nonzero on invalid or corrupted replays.
+- `./starfall --replay-check FILE` deterministically simulates `FILE` headless and prints its summary (`SFR12 | seed ... | act ... | level ... | score ... | grazes ... | bosses ... | hazard ...`), exiting nonzero on invalid or corrupted replays.
 
 - **Boss Practice (`B` from Game Over):** Once you reach a boss in a run, press **B** (or click **PRACTICE BOSS**) to jump straight into that boss fight with the exact ship upgrades, Hull, Shields, Nova Bombs, Credits, Overdrive charge, and RNG captured at boss arrival. Defeating the boss displays **`PRACTICE CLEAR!`**, and pressing **Space** launches an instant rematch.
 - **Retry Same Seed (`E` from Game Over):** Press **E** (or click **RETRY SEED**) to fly the exact seed, logical arena size, difficulty, and starting Act of your last ranked run again (`Space` repeats the same seed from its Game Over screen).

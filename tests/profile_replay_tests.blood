@@ -204,36 +204,36 @@ test "a replay costs little: nothing for steps where nothing changes" {
     let w = World.new(60, 24, 9)
     let r = Recorder.new(w)
     for _ in 0..5000 { r.step(Steer {}) }
-    assert r.replay.events.is_empty() && r.replay.encode() == "SFR11 9 60 24 5000\n\n"
+    assert r.replay.events.is_empty() && r.replay.encode() == "SFR12 9 60 24 5000\n\n"
     r.step(Steer { x: -1 })
     r.bomb()
     r.step(Steer { x: 1, target: .Some((1200, 600)) })
     r.step(Steer { target: .Some((1260, 540)) })
     r.step(Steer { target: .Some((1260, 540)) })
-    assert r.replay.encode() == "SFR11 9 60 24 5004\n5000k-1,0 1b m1200,600 1m60,-60\n"
+    assert r.replay.encode() == "SFR12 9 60 24 5004\n5000k-1,0 1b m1200,600 1m60,-60\n"
     assert Replay.decode(r.replay.encode()) == .Some(r.replay.clone())
 }
 
 test "text that isn't a safe replay is refused" {
-    for text in ["", "\n", "SFR11", "SFR1 1 60 24 10\n", "SFR2 1 60 24 10\n", "SFR3 1 60 24 10\n", "SFR4 1 60 24 10\n", "SFR5 1 60 24 10\n", "SFR6 1 60 24 10\n", "SFR7 1 60 24 10\n", "SFR8 1 60 24 10\n", "SFR9 1 60 24 10\n", "SFR10 1 60 24 10\n", "SFR12 1 60 24 10\n",
-        "SFR11 1 60 24\n", "SFR11 x 60 24 10\n", "SFR11 1 10 24 10\n", "SFR11 1 60 5 10\n",
-        "SFR11 1 201 24 10\n", "SFR11 1 60 101 10\n", "SFR11 1 999999 24 10\n", "SFR11 1 60 24 432001\n", "SFR11 1 60 24 99999999999\n",
-        "SFR11 18446744073709551615 60 24 10\n", "SFR11 1 60 24 10\n5",
-        "SFR11 1 60 24 10\nz", "SFR11 1 60 24 10\n5é", "SFR11 1 60 24 10\nk5,0", "SFR11 1 60 24 10\nk1", "SFR11 1 60 24 10\nk1,1,1",
-        "SFR11 1 60 24 10\nb7", "SFR11 1 60 24 10\nl1", "SFR11 1 60 24 10\nx1", "SFR11 1 60 24 10\nr1,1", "SFR11 1 60 24 10\nr70,30", "SFR11 1 60 24 10\n8b 8b", "SFR11 1 60 24 10\nm9223372036854775807,0",
-        "SFR11 1 60 24 10\nm-9223372036854775808,0", "SFR11 1 60 24 10\n99999999999999999999b"] {
+    for text in ["", "\n", "SFR12", "SFR1 1 60 24 10\n", "SFR2 1 60 24 10\n", "SFR3 1 60 24 10\n", "SFR4 1 60 24 10\n", "SFR5 1 60 24 10\n", "SFR6 1 60 24 10\n", "SFR7 1 60 24 10\n", "SFR8 1 60 24 10\n", "SFR9 1 60 24 10\n", "SFR10 1 60 24 10\n", "SFR11 1 60 24 10\n", "SFR13 1 60 24 10\n",
+        "SFR12 1 60 24\n", "SFR12 x 60 24 10\n", "SFR12 1 10 24 10\n", "SFR12 1 60 5 10\n",
+        "SFR12 1 201 24 10\n", "SFR12 1 60 101 10\n", "SFR12 1 999999 24 10\n", "SFR12 1 60 24 432001\n", "SFR12 1 60 24 99999999999\n",
+        "SFR12 18446744073709551615 60 24 10\n", "SFR12 1 60 24 10\n5",
+        "SFR12 1 60 24 10\nz", "SFR12 1 60 24 10\n5é", "SFR12 1 60 24 10\nk5,0", "SFR12 1 60 24 10\nk1", "SFR12 1 60 24 10\nk1,1,1",
+        "SFR12 1 60 24 10\nb7", "SFR12 1 60 24 10\nl1", "SFR12 1 60 24 10\nx1", "SFR12 1 60 24 10\nr1,1", "SFR12 1 60 24 10\nr70,30", "SFR12 1 60 24 10\n8b 8b", "SFR12 1 60 24 10\nm9223372036854775807,0",
+        "SFR12 1 60 24 10\nm-9223372036854775808,0", "SFR12 1 60 24 10\n99999999999999999999b"] {
         assert Replay.decode(text) is .None
     }
     // Oversized byte payload (> MAX_REPLAY_BYTES) is rejected before building unbounded event vectors.
-    let huge = "SFR11 1 60 24 10\n"
+    let huge = "SFR12 1 60 24 10\n"
     while huge.len() <= MAX_REPLAY_BYTES { huge.push("1b 1b 1b 1b 1b 1b 1b 1b 1b 1b 1b 1b ") }
     assert Replay.decode(huge) is .None
     // Zero-wait event flood (> 64 events on one step) is rejected cleanly.
-    let flood = "SFR11 1 60 24 10\n"
+    let flood = "SFR12 1 60 24 10\n"
     for _ in 0..65u64 { flood.push("b ") }
     assert Replay.decode(flood) is .None
     // 64 events on one step is still accepted at the exact boundary.
-    let ok_burst = "SFR11 1 60 24 10\n"
+    let ok_burst = "SFR12 1 60 24 10\n"
     for _ in 0..64u64 { ok_burst.push("b ") }
     assert Replay.decode(ok_burst) is .Some(_)
     // Every cut of a real one is either refused or safe to play.
@@ -313,6 +313,34 @@ test "the pilot steps out of the way of a shot, a foe and a wall of shots with o
     }
     for _ in 0..140 { w.advance(autopilot(w)) }
     assert w.hits == 0 && w.foe_shots.is_empty()
+}
+
+test "the pilot protects either wing from a rear flanker before it spawns" {
+    for edge in [Entry.BackLeft, .BackRight] {
+        let w = World.new(50, 18, 1)
+        w.warp = 0
+        w.safe = 0
+        w.sector = 2
+        w.plan = [Wave { pattern: .Lull, steps: 300 }]
+        w.tallies = [Tally {}]
+        w.herald_edge(edge, .Viper, 0, 20, 4, 0, 54, 80)
+        w.sector_step = w.queue[0].at - 12
+        let left = w.queue[0].x
+        let (width, _) = FoeKind.Viper.size()
+        // Only the outermost wing overlaps. The pickup would keep the pilot here.
+        let wing = if edge == .BackLeft { left + width - 1 } else { left - SHIP_WIDTH + 1 }
+        w.ship_x = wing * CELL
+        w.drops.push(Drop { kind: .Gun, x: w.ship_x + CELL, y: w.ship_y - 4 * CELL })
+        let pending = threats(w)
+        let ram = danger(left * CELL, left * CELL, pending.view_of(), std.i64.MAX)
+        assert ram > 0 && danger(w.ship_x, w.ship_x, pending.view_of(), std.i64.MAX) == ram
+        for _ in 0..11 { w.advance(autopilot(w)) }
+        assert w.foes.is_empty() && w.queue.len() == 1
+        if edge == .BackLeft { assert w.ship_x > (left + width) * CELL }
+        else { assert w.ship_x + SHIP_WIDTH * CELL < left * CELL }
+        for _ in 0..55 { w.advance(autopilot(w)) }
+        assert w.queue.is_empty() && w.hits == 0
+    }
 }
 
 test "the pilot goes for a pickup and lines up with a foe" {
@@ -438,15 +466,15 @@ test "replays preserve difficulty and between-stage hangar upgrades deterministi
     assert same(w, played) && played.difficulty == 2 && played.sector == 52 && played.upg_hull == 3 && played.upg_fire == 2 && played.credits == w.credits
 
     // Invalid difficulty, faction and upgrade tokens are rejected.
-    for bad in ["SFR11 1 60 24 10 d3\n", "SFR11 1 60 24 10 d-1\n", "SFR11 1 60 24 10 f4\n", "SFR11 1 60 24 10 x\n",
-        "SFR11 1 60 24 10 d1 d2\n", "SFR11 1 60 24 10 f0 f3\n",
-        "SFR11 1 60 24 10\nu\n", "SFR11 1 60 24 10\nu6\n", "SFR11 1 60 24 10\nu12\n", "SFR11 1 60 24 10\nx0\n"] {
+    for bad in ["SFR12 1 60 24 10 d3\n", "SFR12 1 60 24 10 d-1\n", "SFR12 1 60 24 10 f4\n", "SFR12 1 60 24 10 x\n",
+        "SFR12 1 60 24 10 d1 d2\n", "SFR12 1 60 24 10 f0 f3\n",
+        "SFR12 1 60 24 10\nu\n", "SFR12 1 60 24 10\nu6\n", "SFR12 1 60 24 10\nu12\n", "SFR12 1 60 24 10\nx0\n"] {
         assert Replay.decode(bad) is .None
     }
 
     // Out-of-dock upgrade, cancel, and launch tokens are rejected by Playback.advance without mutating World.
     for tok in ["5u0", "5x", "5l"] {
-        let .Some(bad_r) = Replay.decode("SFR11 1 60 24 20 d0\n$tok\n") else { assert false; return }
+        let .Some(bad_r) = Replay.decode("SFR12 1 60 24 20 d0\n$tok\n") else { assert false; return }
         let clean_w = bad_r.start()
         let test_w = bad_r.start()
         let pb = Playback {}
@@ -522,7 +550,7 @@ priv fn verify_parallel_replay(seed: u64, width: i64, height: i64, diff: i32, ac
         rec_w.leave_hangar()
     }
 
-    // 2. Round-trip through SFR11 text.
+    // 2. Round-trip through SFR12 text.
     let text = rec.replay.encode()
     let .Some(decoded) = Replay.decode(text) else {
         assert false
@@ -1003,7 +1031,7 @@ test "ReplayDeck scans bookmarks, seeks bit-exact, tracks hit crosshairs, steps 
         assert !rep.save_file("/state/starfall/last.sfr/blocked.sfr")
         assert Replay.load_file(sfr_path) == .Some(rep.clone())
         let summary = replay_check_summary(loaded, loaded.play())
-        assert summary.starts_with("SFR11 | seed 17 | act I |") && summary.contains(" | hazard ")
+        assert summary.starts_with("SFR12 | seed 17 | act I |") && summary.contains(" | hazard ")
     }
 }
 
@@ -1085,7 +1113,7 @@ test "unencodable replays preserve prior last.sfr without retrying and transient
 test "invalid dock replays are rejected consistently by Playback, ReplayDeck.try_open, Game.open_replay and load_last_replay" {
     provide { std.sys.MemFs } {
         // 1. Out-of-dock upgrade action (u0 outside hangar).
-        let .Some(out_of_dock) = Replay.decode("SFR11 1 60 24 20 d0\n5u0\n") else { assert false; return }
+        let .Some(out_of_dock) = Replay.decode("SFR12 1 60 24 20 d0\n5u0\n") else { assert false; return }
         let pb = Playback {}
         let pw = out_of_dock.start()
         while pb.advance(out_of_dock, mut pw) { pw.sounds.clear() }
@@ -1160,7 +1188,7 @@ test "invalid dock replays are rejected consistently by Playback, ReplayDeck.try
         let zero_w = World.new(76, 34, 3)
         zero_w.upgrade_pending = true
         zero_w.credits = 0
-        let .Some(zero_r) = Replay.decode("SFR11 3 76 34 10\nu0\n") else { assert false; return }
+        let .Some(zero_r) = Replay.decode("SFR12 3 76 34 10\nu0\n") else { assert false; return }
         let zero_pb = Playback {}
         assert !zero_pb.advance(zero_r, mut zero_w) && zero_pb.invalid && zero_w.upg_fire == 0 && zero_w.credits == 0
 

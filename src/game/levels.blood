@@ -66,12 +66,19 @@ pub struct Wave { pattern: Pattern, steps: u64, flip: bool = false }
 @derive(Copy)
 pub struct Tally { sent: u64 = 0, lost: u64 = 0, settled: bool = false }
 
+/// Which border an incoming foe enters from. Rear entries (`BackLeft`/`BackRight`) are strictly
+/// confined to the outer left or outer right side lanes so nothing ambushes from dead-center behind.
+@derive(Copy, Eq)
+pub enum Entry { Top, Left, Right, BackLeft, BackRight }
+
 /// A foe that is announced before it comes: marks flash where it will appear, then it spawns at
 /// `at`, a `sector_step`. `dx` replaces its sideways speed when `steer` is set.
 @derive(Copy)
 pub struct Pending {
     kind: FoeKind, x: i64, y: i64 = 0, at: u64, wave: u64 = 0, loot: bool = false, bounty: bool = false,
     hold: i64 = 0, stay: u64 = 0, dx: i64 = 0, steer: bool = false, crystal: bool = false,
+    entry: Entry = .Top, aim_x: i64 = 0, aim_y: i64 = 0, curve: i64 = 0, sweep_steps: u64 = 0,
+    squad: Squad = .Solo,
 }
 
 /// Campaign dimensions.
@@ -79,18 +86,17 @@ pub const TOTAL_LEVELS: u64 = 100
 pub const LEVELS_PER_FACTION: u64 = 25
 pub const BOSS_LEVEL_STEPS: u64 = 1500
 
-/// Steps between squadrons, between the ships of one, and from the edge of the sky to a place in
-/// line. A ship holds that place until `SQUAD_LEAVES` steps after its squadron began to arrive.
+/// Each formation warns once, enters in file and fires together before the next cue.
 priv const SQUAD_EVERY: u64 = 150
-priv const SQUAD_GAP: u64 = 8
-priv const SQUAD_ENTRY: u64 = 64
-priv const SQUAD_LEAVES: u64 = 140
+priv const SQUAD_GAP: u64 = 6
+priv const SQUAD_ENTRY: u64 = 40
 /// Steps a boss gathers itself before a big attack.
 priv const CHARGE: u64 = 48
 /// The second curtain row is independent of the hull's normal special.
 priv const CURTAIN: u64 = 10
-/// Steps of warning before an announced foe comes.
+/// Steps of warning before an announced foe comes (longer for rear-side flankers).
 priv const HERALD: u64 = 42
+priv const BACK_HERALD: u64 = 50
 /// The lanes of an asteroid belt, in the order rocks take them, so two in a row are never side by side.
 priv const BELT_LANES: [i64; 5] = [0, 3, 1, 4, 2]
 
@@ -599,11 +605,62 @@ priv fn World.send(mut w: World, kind: FoeKind, x: i64, y: i64, tag: u64) -> u64
     at
 }
 
-/// Announces a foe now and sends it `HERALD` steps later.
+/// Left column for a rear-flank (`BackLeft` / `BackRight`) entry, strictly along the outer wall.
+pub fn back_flank_col(width: i64, foe_width: i64, right_side: bool) -> i64 {
+    if right_side { std.num.max(width - foe_width - 1, 0) } else { 1 }
+}
+
+/// Announces a foe now and sends it `HERALD` (or `BACK_HERALD` for rear-side entries) steps later.
 priv fn World.herald(mut w: World, p: Pending) {
-    let (width, _) = p.kind.size()
-    w.blasts.push(Blast { kind: .Wave, x: (p.x + width / 2) * CELL, y: CELL, size: 4, life: 30 })
-    w.queue.push(Pending { at: w.sector_step + HERALD, ..p })
+    let (width, height) = p.kind.size()
+    let lead = if p.entry == .BackLeft || p.entry == .BackRight { BACK_HERALD } else { HERALD }
+    let (x, y) = (p.x, p.y)
+    let (bx, by) = match p.entry {
+        .Top => (x * CELL + width * CELL / 2, CELL)
+        .Left => (CELL, y * CELL + height * CELL / 2)
+        .Right => ((w.width - 1) * CELL, y * CELL + height * CELL / 2)
+        .BackLeft | .BackRight => (x * CELL + width * CELL / 2, (w.height - 1) * CELL)
+    }
+    w.blasts.push(Blast { kind: .Wave, x: bx, y: by, size: 4, life: 30 })
+    w.queue.push(Pending { at: w.sector_step + lead, ..p })
+}
+
+/// Announces a ship entering from a specific screen edge (`Left`, `Right`, `BackLeft`, or `BackRight`).
+pub fn World.herald_edge(mut w: World, entry: Entry, kind: FoeKind, entry_y: i64, aim_x: i64, aim_y: i64,
+    curve: i64, steps: u64, stay: u64) {
+    match entry {
+        .Left => w.herald_side(kind, false, entry_y, aim_x, aim_y, curve, steps, stay, 0)
+        .Right => w.herald_side(kind, true, entry_y, aim_x, aim_y, curve, steps, stay, 0)
+        .BackLeft => w.herald_back_side(kind, false, aim_x, aim_y, steps, stay, 0)
+        .BackRight => w.herald_back_side(kind, true, aim_x, aim_y, steps, stay, 0)
+        .Top => w.herald(Pending { kind, x: aim_x, y: entry_y, at: 0, stay })
+    }
+}
+
+/// Announces a ship sweeping smoothly in from the left or right edge of the arena.
+priv fn World.herald_side(mut w: World, kind: FoeKind, from_right: bool, entry_y: i64, aim_x: i64, aim_y: i64,
+    curve: i64, steps: u64, stay: u64, tag: u64, loot: bool = false, squad: Squad = .Solo) {
+    let (fw, fh) = kind.size()
+    let y = std.num.clamp(entry_y, 2, std.num.max(w.height * 2 / 5 - fh, 2))
+    let gx = std.num.clamp(aim_x, 2, std.num.max(w.width - fw - 2, 2))
+    let gy = std.num.clamp(aim_y, 2, std.num.max(w.height * 2 / 5 - fh, 2))
+    let entry: Entry = if from_right { .Right } else { .Left }
+    let x = if from_right { w.width - fw } else { 0 }
+    let sweep_steps = if steps > 0 { steps } else { 46 }
+    w.herald(Pending { kind, x, y, at: 0, wave: tag, loot, stay, entry, aim_x: gx, aim_y: gy, curve, sweep_steps, squad })
+}
+
+/// Announces a flanker rocketing up from the bottom edge strictly on the left or right outer side.
+priv fn World.herald_back_side(mut w: World, kind: FoeKind, right_side: bool, aim_x: i64, aim_y: i64,
+    steps: u64, stay: u64, tag: u64, loot: bool = false) {
+    let (fw, _) = kind.size()
+    let entry: Entry = if right_side { .BackRight } else { .BackLeft }
+    let x = back_flank_col(w.width, fw, right_side)
+    let gx = std.num.clamp(aim_x, 2, std.num.max(w.width - fw - 2, 2))
+    let gy = std.num.clamp(aim_y, 2, std.num.max(w.height / 3, 2))
+    let sweep_steps = if steps > 0 { steps } else { 54 }
+    let hold_steps = if stay > 0 { stay } else { 95 }
+    w.herald(Pending { kind, x, y: w.height - 1, at: 0, wave: tag, loot, stay: hold_steps, entry, aim_x: gx, aim_y: gy, sweep_steps })
 }
 
 /// Flashes marks over announced foes and sends those that are due.
@@ -613,26 +670,61 @@ priv fn World.release(mut w: World) {
     for p in w.queue {
         if p.at <= w.sector_step { due.push(p); continue }
         if (p.at - w.sector_step) % 6 == 0 {
-            let (width, _) = p.kind.size()
-            let x = std.num.clamp(p.x + width / 2, 0, w.width - 1) * CELL + CELL / 2
-            w.sparks.push(Spark { x, y: CELL, dx: 0, dy: CELL / 12, char: '!', life: 10 })
+            let (width, height) = p.kind.size()
+            match p.entry {
+                .Top => {
+                    let x = std.num.clamp(p.x + width / 2, 0, w.width - 1) * CELL + CELL / 2
+                    w.sparks.push(Spark { x, y: CELL, dx: 0, dy: CELL / 12, char: '!', life: 10 })
+                }
+                .Left => {
+                    let y = std.num.clamp(p.y + height / 2, 1, w.height - 2) * CELL
+                    w.sparks.push(Spark { x: CELL / 2, y, dx: CELL / 10, dy: 0, char: '>', life: 10 })
+                }
+                .Right => {
+                    let y = std.num.clamp(p.y + height / 2, 1, w.height - 2) * CELL
+                    w.sparks.push(Spark { x: (w.width - 1) * CELL + CELL / 2, y, dx: -CELL / 10, dy: 0, char: '<', life: 10 })
+                }
+                .BackLeft | .BackRight => {
+                    let x = std.num.clamp(p.x + width / 2, 0, w.width - 1) * CELL + CELL / 2
+                    w.sparks.push(Spark { x, y: (w.height - 1) * CELL, dx: 0, dy: -CELL / 10, char: '^', life: 10 })
+                }
+            }
         }
     }
     w.queue.retain { p => p.at > w.sector_step }
-    for p in due {
-        let at = w.send(p.kind, p.x, p.y, p.wave)
-        w.foes[at].loot = p.loot
-        w.foes[at].bounty = p.bounty
-        if p.crystal { w.foes[at].crystallize() }
-        // Without a place of its own, a kind that holds one takes its usual one.
-        if p.stay > 0 {
-            w.foes[at].hold = p.hold
-            w.foes[at].stay = p.stay
+    for p in due { w.arrive(p) }
+}
+
+/// Place a foe on the edge it was announced on. Its spawn column sets its cruise direction.
+priv fn World.arrive(mut w: World, p: Pending) {
+    if p.entry != .Top && w.foes.len() >= FOE_LIMIT { return }
+    let at = w.send(p.kind, p.x, if p.entry == .Top { p.y } else { 0 }, p.wave)
+    let f = w.foes[at]
+    f.loot = p.loot
+    f.bounty = p.bounty
+    f.squad = p.squad
+    if p.crystal { f.crystallize() }
+    if p.steer { f.dx = p.dx }
+    match p.entry {
+        .Left | .Right => {
+            let (width, _) = p.kind.size()
+            f.x = if p.entry == .Left { -width * CELL } else { w.width * CELL }
+            f.y = p.y * CELL
+            let stay = if p.stay > 0 { p.stay } else { f.stay }
+            let cruise_x = if p.squad == .Solo { f.dx } else { 0 }
+            f.sweep(p.aim_x * CELL, p.aim_y * CELL, p.curve, p.sweep_steps, stay, cruise_x)
         }
-        if p.steer { w.foes[at].dx = p.dx }
-        // An announced dart keeps to its mark, unless it was sent to chase.
-        if p.kind == .Dart { w.foes[at].straight = !p.steer }
+        .BackLeft | .BackRight => {
+            f.x = p.x * CELL
+            f.y = w.height * CELL
+            f.rear_sweep(p.aim_x * CELL, p.aim_y * CELL, p.sweep_steps, p.stay, f.dx)
+        }
+        .Top => {
+            if p.stay > 0 { f.hold = p.hold; f.stay = p.stay }
+            if p.kind == .Dart { f.straight = !p.steer }
+        }
     }
+    w.foes[at] = f
 }
 
 /// Pays for waves that are over and were wiped out with nothing slipping past.
@@ -704,9 +796,9 @@ priv fn World.pace(w: World, base: u64) -> u64 {
     if w.sector_event == .SwarmRush { std.num.max(raw * 4 / 5, 12) } else { raw }
 }
 
-/// Sends ship `i` of squadron `n` in from a top corner. It dips across the sky and climbs into
-/// line; the first ship takes the far end, so they never cross. Squadrons take turns at the two
-/// sides and at two heights.
+/// Sends ship `i` of squadron `n` in from the left or right side edge. It curves across the upper
+/// sky and climbs into line; the first ship takes the far end, so they never cross. Squadrons take
+/// turns at the two sides and at two heights.
 priv fn World.join_squadron(mut w: World, n: u64, i: i64, flip: bool, tag: u64) {
     let size = squad_size(w.width)
     let from_right = (n % 2 == 1) != flip
@@ -714,14 +806,20 @@ priv fn World.join_squadron(mut w: World, n: u64, i: i64, flip: bool, tag: u64) 
     let apart: i64 = if w.width < 70 { 8 } else { 9 }
     let left = (w.width - 5 - (size - 1) * apart) / 2
     let row = 1 + w.height / 8 + (n % 2).to_i64() * 2
-    let late = i.to_u64() * SQUAD_GAP + SQUAD_ENTRY
+    let late = HERALD + i.to_u64() * SQUAD_GAP + SQUAD_ENTRY
     let squad: Squad = if place == size / 2 { .Leader } else if place == 0 || place == size - 1 { .Wing } else { .Escort }
     // Tau and Space SI squadrons deploy fast Strikers in shooter slots.
     let f = level_faction(w.sector)
     let kind: FoeKind = if (f == .Tau || f == .SpaceSI) && squad != .Escort { .Striker } else { .Scout }
-    let at = w.send(kind, if from_right { w.width - 5 } else { 0 }, 0, tag)
-    w.foes[at].sweep((left + place * apart) * CELL, row * CELL, w.height * CELL / 4, SQUAD_ENTRY, SQUAD_LEAVES - late)
-    w.foes[at].squad = squad
+    let (fw, _) = kind.size()
+    let p = Pending {
+        kind, wave: tag, squad, at: 0, entry: if from_right { .Right } else { .Left },
+        x: if from_right { w.width - fw } else { 0 }, y: 2 + w.height / 7 + (n % 2).to_i64() * 2,
+        aim_x: left + place * apart, aim_y: row, curve: w.height * CELL / 5,
+        sweep_steps: SQUAD_ENTRY, stay: SQUAD_EVERY - late,
+    }
+    // One badge for the whole file. Followers use the same path after the lead ship arrives.
+    if i == 0 { w.herald(p) } else { w.arrive(p) }
 }
 
 /// Ships in a squadron.
@@ -745,7 +843,8 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
                 }
                 return
             }
-            if t == 0 || t % w.pace(74) != 0 || !room || ends_soon { return }
+            let pace = w.pace(74)
+            if t == 0 || t % pace != 0 || !room || ends_soon { return }
             if w.sector == 1 && at == 0 {
                 // Keep random aimed fire out of the introductory wing drill.
                 for side in [-1i64, 1] {
@@ -753,6 +852,7 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
                 }
                 return
             }
+            let beat = t / pace
             let x = w.roll(w.width - 6)
             let pick = w.roll(100)
             let foe: FoeKind = match level_faction(w.sector) {
@@ -760,6 +860,13 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
                 .SpaceAliens => if pick < 38 { .Weaver } else if pick < 66 { .Viper } else if pick < 85 { .Dart } else { .Scout }
                 .Tau => if pick < 38 { .Striker } else if pick < 66 { .Viper } else if pick < 86 { .Scout } else { .Gunner }
                 .SpaceSI => if pick < 35 { .Striker } else if pick < 62 { .Viper } else if pick < 82 { .Weaver } else { .Dart }
+            }
+            if beat % 3 == 1 && foe != .Rock && foe != .Dart {
+                let from_right = (beat % 2 == 1) != flip
+                let ey = 3 + w.height / 6 + (beat % 2).to_i64() * 2
+                let gx = std.num.clamp(x, 8, w.width - 13)
+                w.herald_side(foe, from_right, ey, gx, 2 + w.height / 6, w.height * CELL / 10, 44, 70, tag)
+                return
             }
             let _ = w.send(foe, if foe == .Weaver { std.num.clamp(x, 8, w.width - 13) } else { x }, 0, tag)
         }
@@ -792,8 +899,13 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
             if t % every != 0 || !room || ends_soon { return }
             let n = (t / every).to_i64()
             let lane = n % 3
-            let x = w.across(lane * 2 + 1, 6, flip, 5)
-            let _ = w.send(.Weaver, std.num.clamp(x, 8, w.width - 13), 0, tag)
+            let x = std.num.clamp(w.across(lane * 2 + 1, 6, flip, 5), 8, w.width - 13)
+            if lane == 2 {
+                let from_right = ((n / 3) % 2 == 1) != flip
+                w.herald_side(.Weaver, from_right, 3 + w.height / 5, x, 2 + w.height / 7, w.height * CELL / 10, 42, 0, tag)
+            } else {
+                let _ = w.send(.Weaver, x, 0, tag)
+            }
         }
         .Shower => {
             let every: u64 = if act_intensity >= 2 { 58 } else { 72 }
@@ -856,19 +968,26 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
         .Squadron => {
             let n = t / SQUAD_EVERY
             let local = t % SQUAD_EVERY
-            let i = (local / SQUAD_GAP).to_i64()
-            if local % SQUAD_GAP != 0 || i >= squad_size(w.width) || n * SQUAD_EVERY + SQUAD_LEAVES > wave.steps { return }
-            if w.foes.len() + 1 > FOE_LIMIT { return }
-            w.join_squadron(n, i, flip, tag)
+            if (n + 1) * SQUAD_EVERY > wave.steps { return }
+            if local == 0 { w.join_squadron(n, 0, flip, tag); return }
+            if local <= HERALD { return }
+            let since = local - HERALD
+            let i = (since / SQUAD_GAP).to_i64()
+            if since % SQUAD_GAP == 0 && i < squad_size(w.width) { w.join_squadron(n, i, flip, tag) }
         }
         .Pincer => {
             let every: u64 = if act_intensity >= 2 { 76 } else { 95 }
             if t % every != 0 || !room || ends_soon { return }
-            let _ = w.send(.Weaver, 8, 0, tag)
-            let _ = w.send(.Weaver, w.width - 13, 0, tag)
-            if (t / every) % 2 == 1 {
-                let x = w.across(1, 2, flip, 3)
-                w.herald(Pending { kind: .Dart, x, at: 0, wave: tag })
+            let n = t / every
+            let ey = 3 + w.height / 5 + (n % 2).to_i64() * 2
+            let gy = 2 + w.height / 7
+            w.herald_side(.Weaver, false, ey, 10, gy, w.height * CELL / 10, 42, 0, tag)
+            w.herald_side(.Weaver, true, ey, w.width - 15, gy, w.height * CELL / 10, 42, 0, tag)
+            if n % 2 == 1 && w.foes.len() + 2 <= FOE_LIMIT {
+                let flank_kind: FoeKind = if act_intensity >= 1 { .Viper } else { .Scout }
+                let (fw, _) = flank_kind.size()
+                w.herald_back_side(flank_kind, false, w.across(1, 4, false, fw), 2 + w.height / 6, 54, 80, tag)
+                w.herald_back_side(flank_kind, true, w.across(3, 4, false, fw), 2 + w.height / 6, 54, 80, tag)
             }
         }
         .Belt => {
@@ -892,8 +1011,9 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
             if n % 3 != 1 || left { let _ = w.send(.Turret, inset, 0, tag) }
             if n % 3 != 1 || !left { let _ = w.send(.Turret, w.width - 6 - inset, 0, tag) }
             if n % 2 == 1 {
-                let x = if left { 0 } else { w.width - 6 }
-                w.herald(Pending { kind: .Striker, x, at: 0, wave: tag, hold: w.height / 4 * CELL, stay: 140 })
+                let gy = 2 + w.height / 5
+                let gx = if left { w.width / 4 } else { w.width * 3 / 4 - 6 }
+                w.herald_side(.Striker, !left, gy + 2, gx, gy, w.height * CELL / 10, 44, 140, tag)
             }
         }
         .Armada => {
@@ -909,8 +1029,9 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
                 for i in -1..=1i64 { let _ = w.send(.Scout, w.across(1, 2, flip, 5) + i * 7, -2 * i.abs(), tag) }
             } else {
                 w.herald(Pending { kind: .Cruiser, x: w.across(1, 2, flip, 9), at: 0, wave: tag, hold: (w.height / 7 + 1) * CELL, stay, loot: true })
-                w.herald(Pending { kind: .Striker, x: 0, at: 0, wave: tag })
-                w.herald(Pending { kind: .Striker, x: w.width - 6, at: 0, wave: tag })
+                let sy = 2 + w.height / 6
+                w.herald_side(.Striker, false, sy + 2, w.across(1, 5, false, 6), sy, w.height * CELL / 10, 44, 200, tag)
+                w.herald_side(.Striker, true, sy + 2, w.across(4, 5, false, 6), sy, w.height * CELL / 10, 44, 200, tag)
             }
         }
         // Heavy Shielded Blockade Ships anchor across mid-sky lanes while agile raiders flank through the gaps!
@@ -941,20 +1062,22 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
                 w.herald(Pending { kind: .Gunship, x, at: 0, wave: tag, hold, stay })
             }
             if second {
-                w.herald(Pending { kind: .Dart, x: w.across(1, 4, flip, 3), at: 0, wave: tag })
-                w.herald(Pending { kind: .Dart, x: w.across(3, 4, flip, 3), at: 0, wave: tag })
+                w.herald_back_side(.Viper, flip, w.across(if flip { 3 } else { 1 }, 4, false, 6), 2 + w.height / 5, 54, 95, tag)
+                w.herald(Pending { kind: .Dart, x: w.across(if flip { 1 } else { 3 }, 4, false, 3), at: 0, wave: tag })
             } else {
-                let _ = w.send(.Striker, if flip { 0 } else { w.width - 6 }, 0, tag)
+                let sy = 2 + w.height / 5
+                w.herald_side(.Striker, !flip, sy + 2, w.across(1, 2, flip, 6), sy, w.height * CELL / 10, 44, 150, tag)
             }
         }
-        // Synchronized outer-edge crossfire anchors with center lane pressure.
+        // Synchronized outer-edge crossfire anchors sweeping in from the sides with center lane pressure.
         .Crossfire => {
             if (t == 0 || t == wave.steps / 2) && w.foes.len() + 4 <= FOE_LIMIT {
-                let hold = (w.height / 4 + (if t > 0 { 3 } else { 0 })) * CELL
+                let gy = w.height / 4 + (if t > 0 { 2 } else { 0 })
                 let stay = std.num.max(wave.steps / 2, 110) - 35
                 let left_kind: FoeKind = if act_intensity >= 1 { .Striker } else { .Gunner }
-                w.herald(Pending { kind: left_kind, x: 2, at: 0, wave: tag, hold, stay })
-                w.herald(Pending { kind: left_kind, x: w.width - 9, at: 0, wave: tag, hold, stay })
+                let (fw, _) = left_kind.size()
+                w.herald_side(left_kind, false, gy + 1, 3, gy, w.height * CELL / 12, 42, stay, tag)
+                w.herald_side(left_kind, true, gy + 1, w.width - fw - 3, gy, w.height * CELL / 12, 42, stay, tag)
             }
             let every: u64 = if act_intensity >= 2 { 52 } else { 66 }
             if t > 20 && t % every == 0 && room && !ends_soon {
@@ -986,44 +1109,58 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
                 x += 9
             }
         }
-        // Curved edge-sweeping flank raiders with clear arrival heralds.
+        // True side-sweeping flank raiders plus occasional rear-side interceptors (strictly on the outer sides!).
         .Ambush => {
             let every: u64 = if act_intensity >= 2 { 56 } else { 70 }
             if t % every != 0 || !room || ends_soon { return }
             let n = t / every
             let from_right = (n % 2 == 1) != flip
-            let start_x = if from_right { w.width - 6 } else { 0 }
-            let goal_x = w.across(if n % 3 == 0 { 1 } else if n % 3 == 1 { 3 } else { 2 }, 4, from_right, 6)
             let kind: FoeKind = if act_intensity >= 1 && n % 2 == 1 { .Striker } else { .Scout }
-            let idx = w.send(kind, start_x, 0, tag)
-            w.foes[idx].sweep(goal_x * CELL, (w.height / 5 + (n % 2).to_i64() * 3) * CELL, w.height * CELL / 4, 52, 85)
-            w.foes[idx].squad = .Leader
-            if n % 2 == 1 {
-                w.herald(Pending { kind: .Dart, x: w.across(1, 2, from_right, 3), at: 0, wave: tag })
+            let (fw, _) = kind.size()
+            let goal_x = w.across(if n % 3 == 0 { 1 } else if n % 3 == 1 { 3 } else { 2 }, 4, from_right, fw)
+            let goal_y = w.height / 5 + (n % 2).to_i64() * 2
+            if n % 3 == 2 {
+                // Rear-side interceptor: telegraphed strictly on the left or right outer rail!
+                let gx = if from_right { w.across(3, 4, false, fw) } else { w.across(1, 4, false, fw) }
+                w.herald_back_side(kind, from_right, gx, goal_y, 54, 85, tag)
+            } else {
+                w.herald_side(kind, from_right, goal_y + 3, goal_x, goal_y, w.height * CELL / 8, 48, 85, tag, false, .Leader)
             }
         }
-        // Counter-weaving spiral formations rich in grazes and Overdrive fuel.
+        // Counter-weaving spiral formations rich in grazes, with side-entering Weavers and rear-side flank pressure.
         .Vortex => {
             let every: u64 = if act_intensity >= 2 { 48 } else { 60 }
             if t % every != 0 || !room || ends_soon { return }
             let n = t / every
             let lx = std.num.clamp(w.across(1 + (n % 3).to_i64(), 6, flip, 5), 8, w.width - 13)
             let rx = std.num.clamp(w.width - 5 - lx, 8, w.width - 13)
-            let _ = w.send(.Weaver, lx, 0, tag)
-            if (rx - lx).abs() >= 8 && w.foes.len() < FOE_LIMIT { let _ = w.send(.Weaver, rx, 0, tag) }
+            if n % 2 == 1 {
+                let ey = 3 + w.height / 5
+                w.herald_side(.Weaver, false, ey, lx, 2 + w.height / 7, w.height * CELL / 10, 42, 0, tag)
+                if (rx - lx).abs() >= 8 && w.foes.len() < FOE_LIMIT {
+                    w.herald_side(.Weaver, true, ey, rx, 2 + w.height / 7, w.height * CELL / 10, 42, 0, tag)
+                }
+            } else {
+                let _ = w.send(.Weaver, lx, 0, tag)
+                if (rx - lx).abs() >= 8 && w.foes.len() < FOE_LIMIT { let _ = w.send(.Weaver, rx, 0, tag) }
+            }
             if n == 2 && w.foes.len() < FOE_LIMIT {
                 w.herald(Pending { kind: .Cruiser, x: w.across(1, 2, flip, 9), at: 0, wave: tag, hold: (w.height / 6) * CELL, stay: 160 })
+            } else if n == 3 && w.foes.len() < FOE_LIMIT {
+                let right_side = !flip
+                w.herald_back_side(.Viper, right_side, w.across(if right_side { 3 } else { 1 }, 4, false, 6), 2 + w.height / 5, 54, 90, tag)
             }
         }
-        // Armored Bulwark escorting a high-credit Bounty Cruiser down the center lane.
+        // Armored Bulwark escorting a high-credit Bounty Cruiser down the center lane, flanked from the sides.
         .Convoy => {
             if t == 12 && w.foes.len() + 5 <= FOE_LIMIT {
                 let mid = w.across(1, 2, flip, 11)
                 let stay = std.num.max(wave.steps * 2 / 3, 140)
                 w.herald(Pending { kind: .Bulwark, x: mid, at: 0, wave: tag, hold: (w.height * 2 / 5) * CELL, stay })
                 w.herald(Pending { kind: .Cruiser, x: std.num.clamp(mid + 1, 0, w.width - 9), at: 0, wave: tag, hold: (w.height / 5) * CELL, stay, bounty: true })
-                let _ = w.send(.Viper, std.num.max(mid - 7, 1), -2, tag)
-                let _ = w.send(.Viper, std.num.min(mid + 13, w.width - 6), -2, tag)
+                let vy = 2 + w.height / 4
+                w.herald_side(.Viper, false, vy + 2, std.num.max(mid - 7, 2), vy, w.height * CELL / 10, 44, 140, tag)
+                w.herald_side(.Viper, true, vy + 2, std.num.min(mid + 12, w.width - 8), vy, w.height * CELL / 10, 44, 140, tag)
             } else if t == wave.steps / 2 && w.foes.len() + 3 <= FOE_LIMIT {
                 w.herald(Pending { kind: .Dart, x: w.across(1, 4, flip, 3), at: 0, wave: tag })
                 w.herald(Pending { kind: .Dart, x: w.across(3, 4, flip, 3), at: 0, wave: tag })
@@ -1043,12 +1180,12 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
                 w.herald(Pending { kind: right_kind, x: rx, at: 0, wave: tag })
             }
             if n % 2 == 1 {
-                let _ = w.send(.Viper, w.across(1, 2, flip, 6), 0, tag)
+                w.herald_side(.Viper, !flip, 3 + w.height / 5, w.across(1, 2, flip, 6), 2 + w.height / 6, w.height * CELL / 10, 44, 110, tag)
             } else {
                 let _ = w.send(.Rock, w.across(1, 2, !flip, 7), -2, tag)
             }
         }
-        // Missile Corvettes & Asteroid Rocket Silos unleashing destructible homing missile salvos!
+        // Missile Corvettes & Asteroid Rocket Silos backed by rear-side flanking Vipers!
         .MissileRun => {
             if (t == 0 || t == wave.steps / 2) && w.foes.len() + 5 <= FOE_LIMIT {
                 let second = t > 0
@@ -1061,20 +1198,24 @@ priv fn run_wave(mut w: World, at: u64, t: u64) {
                 }
                 w.herald(Pending { kind: .Silo, x: w.across(1, 2, flip != second, 8), at: 0, wave: tag })
             } else if t == wave.steps / 4 && w.foes.len() + 2 <= FOE_LIMIT {
-                let _ = w.send(.Viper, if flip { 2 } else { w.width - 8 }, 0, tag)
-                let _ = w.send(.Viper, if flip { w.width - 8 } else { 2 }, 0, tag)
+                w.herald_back_side(.Viper, false, w.across(1, 4, false, 6), 2 + w.height / 5, 54, 105, tag)
+                w.herald_back_side(.Viper, true, w.across(3, 4, false, 6), 2 + w.height / 5, 54, 105, tag)
             }
         }
-        // Fast sweeping Viper fighter formations backed by an Asteroid Gun Outpost!
+        // Fast side-entering Viper formations with occasional rear-side flank interceptors!
         .ViperWing => {
             let every: u64 = if act_intensity >= 2 { 58 } else { 72 }
             if t % every != 0 || !room || ends_soon { return }
             let n = t / every
             let from_right = (n % 2 == 1) != flip
-            let start_x = if from_right { w.width - 6 } else { 0 }
             let goal_x = w.across(if n % 3 == 0 { 1 } else if n % 3 == 1 { 3 } else { 2 }, 4, from_right, 6)
-            let idx = w.send(.Viper, start_x, 0, tag)
-            w.foes[idx].sweep(goal_x * CELL, (w.height / 5 + (n % 2).to_i64() * 2) * CELL, w.height * CELL / 5, 48, 95)
+            let goal_y = w.height / 5 + (n % 2).to_i64() * 2
+            if n % 3 == 2 {
+                let gx = if from_right { w.across(3, 4, false, 6) } else { w.across(1, 4, false, 6) }
+                w.herald_back_side(.Viper, from_right, gx, goal_y, 52, 95, tag)
+            } else {
+                w.herald_side(.Viper, from_right, goal_y + 3, goal_x, goal_y, w.height * CELL / 10, 44, 95, tag)
+            }
             if n == 1 && w.foes.len() + 2 <= FOE_LIMIT {
                 w.herald(Pending { kind: .Outpost, x: w.across(1, 2, flip, 8), at: 0, wave: tag })
             }
@@ -1123,15 +1264,15 @@ priv fn World.watch_boss(mut w: World) {
 priv fn World.summon(mut w: World, design: u64, phase: u64) {
     let left: i64 = 1
     let right = w.width - 8
-    let y = (w.height / 3) * CELL
+    let row = w.height / 3
+    let y = row * CELL
     if design == 0 {
         if phase == 2 {
-            let at = w.send(.Weaver, 8, 0, 0)
-            w.foes[at].loot = true
-            let _ = w.send(.Weaver, w.width - 13, 0, 0)
+            w.herald_side(.Weaver, false, row, 10, row - 1, w.height * CELL / 12, 42, 0, 0, true)
+            w.herald_side(.Weaver, true, row, w.width - 15, row - 1, w.height * CELL / 12, 42, 0, 0)
         } else {
-            w.herald(Pending { kind: .Gunner, x: left, at: 0, hold: y, stay: 600, loot: true })
-            w.herald(Pending { kind: .Gunner, x: right, at: 0, hold: y, stay: 600 })
+            w.herald_side(.Gunner, false, row, 2, row, 0, 40, 600, 0, true)
+            w.herald_side(.Gunner, true, row, w.width - 9, row, 0, 40, 600, 0)
         }
     } else if design == 1 {
         if phase == 2 {
@@ -1147,34 +1288,33 @@ priv fn World.summon(mut w: World, design: u64, phase: u64) {
             w.herald(Pending { kind: .Turret, x: left, at: 0, loot: true })
             w.herald(Pending { kind: .Turret, x: right, at: 0 })
         } else {
-            w.herald(Pending { kind: .Striker, x: left, at: 0, hold: y, stay: 400, loot: true })
-            w.herald(Pending { kind: .Striker, x: right, at: 0, hold: y, stay: 400 })
+            w.herald_side(.Striker, false, row, 4, row, w.height * CELL / 12, 42, 400, 0, true)
+            w.herald_side(.Striker, true, row, w.width - 10, row, w.height * CELL / 12, 42, 400, 0)
         }
     } else if design == 4 {
         if phase == 2 {
             w.herald(Pending { kind: .Rock, x: left, at: 0, dx: 9, steer: true, crystal: true, loot: true })
             w.herald(Pending { kind: .Rock, x: right, at: 0, dx: -9, steer: true, crystal: true })
         } else {
-            w.herald(Pending { kind: .Striker, x: left, at: 0, hold: y, stay: 400, loot: true })
-            w.herald(Pending { kind: .Striker, x: right, at: 0, hold: y, stay: 400 })
+            w.herald_side(.Striker, false, row, 4, row, w.height * CELL / 12, 42, 400, 0, true)
+            w.herald_side(.Striker, true, row, w.width - 10, row, w.height * CELL / 12, 42, 400, 0)
         }
     } else if design == 5 {
         if phase == 2 {
             w.herald(Pending { kind: .Cruiser, x: left, at: 0, hold: y, stay: 400, steer: true, loot: true })
             w.herald(Pending { kind: .Turret, x: right, at: 0 })
         } else {
-            w.herald(Pending { kind: .Striker, x: left, at: 0, hold: y, stay: 400, loot: true })
-            w.herald(Pending { kind: .Striker, x: right, at: 0, hold: y, stay: 400 })
+            w.herald_side(.Striker, false, row, 4, row, w.height * CELL / 12, 42, 400, 0, true)
+            w.herald_side(.Striker, true, row, w.width - 10, row, w.height * CELL / 12, 42, 400, 0)
             w.herald(Pending { kind: .Dart, x: w.width / 2 - 1, at: 0 })
         }
     } else {
         if phase == 2 {
-            w.herald(Pending { kind: .Gunner, x: left, at: 0, hold: y, stay: 500, loot: true })
-            w.herald(Pending { kind: .Gunner, x: right, at: 0, hold: y, stay: 500 })
+            w.herald_side(.Gunner, false, row, 2, row, 0, 40, 500, 0, true)
+            w.herald_side(.Gunner, true, row, w.width - 9, row, 0, 40, 500, 0)
         } else {
-            let at = w.send(.Weaver, 8, 0, 0)
-            w.foes[at].loot = true
-            let _ = w.send(.Weaver, w.width - 13, 0, 0)
+            w.herald_side(.Weaver, false, row, 10, row - 1, w.height * CELL / 12, 42, 0, 0, true)
+            w.herald_side(.Weaver, true, row, w.width - 15, row - 1, w.height * CELL / 12, 42, 0, 0)
             w.herald(Pending { kind: .Dart, x: w.width / 2 - 1, at: 0 })
         }
     }

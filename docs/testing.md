@@ -26,7 +26,7 @@ git diff --exit-code -- package.lock
 
 Tests cover the paths they reach. `SDL_AUDIO_DRIVER=dummy` lets the native SDL3 audio stream tests run cleanly on headless hosts and CI. The executable build also exercises the entry point and native link. When you need every test to execute again, use `BLOOD_NO_VERDICT_CACHE=1 blood test --release`.
 
-`blood lint src/ tests/` (configured by [`blood-lint.json`](../blood-lint.json) with `{"lexicon": true}`) must exit `0` with zero warnings now that Replay Theater wires all `Replay` exports into `main`; inspect any new advice. To verify a saved `.sfr` replay headlessly, run `./starfall --replay-check FILE` (prints the deterministic `SFR11` run summary and exits `0`, or exits `1` on malformed/out-of-dock replays), or inspect it interactively with `./starfall --replay FILE`. See [`invariants.md`](invariants.md) for the review bar and the [CI workflow](../.github/workflows/ci.yml) for automated gates.
+`blood lint src/ tests/` (configured by [`blood-lint.json`](../blood-lint.json) with `{"lexicon": true}`) must exit `0` with zero warnings now that Replay Theater wires all `Replay` exports into `main`; inspect any new advice. To verify a saved `.sfr` replay headlessly, run `./starfall --replay-check FILE` (prints the deterministic `SFR12` run summary and exits `0`, or exits `1` on malformed/out-of-dock replays), or inspect it interactively with `./starfall --replay FILE`. See [`invariants.md`](invariants.md) for the review bar and the [CI workflow](../.github/workflows/ci.yml) for automated gates.
 
 ## Offscreen rendering
 
@@ -58,7 +58,7 @@ printf '%s\n' "$capture_dir/canyon.png"
 | `STARFALL_SECTOR` | Starting level 1–100. Use a positive start step |
 | `STARFALL_STYLE` | 0 shaded ASCII, 1 clean 3D, 2 ultra 3D, 3 dense ASCII, 4 retro low |
 | `STARFALL_DENSITY` | ASCII density from −5 to +7 |
-| `STARFALL_SCREEN` | `pilot`, `pause`, `hangar`, `hangar_bought`, `catalog`, `medal`, `demo`, `victory`, `over`, `over_boss`, `boost`, `replay`, `title_replay`, `seeded`, `practice` or `practice_clear` |
+| `STARFALL_SCREEN` | `pilot`, `pause`, `hangar`, `hangar_bought`, `catalog`, `medal`, `demo`, `victory`, `over`, `over_boss`, `boost`, `flank`, `replay`, `title_replay`, `seeded`, `practice` or `practice_clear` |
 | `STARFALL_CAT_TAB` / `STARFALL_CAT_ITEM` | Catalog tab (`0–3`) and item index when `STARFALL_SCREEN=catalog` |
 | `STARFALL_CAPTURE` | Output PNG path. Use a new path for each capture |
 
@@ -67,6 +67,12 @@ Use `STARFALL_SCREEN=pilot` for the real autopilot with normal collision and sco
 For the first Break, use `STARFALL_STEP=412 STARFALL_FRAMES=1 STARFALL_SCREEN=pilot` at 1280×720. For the victory report, use `STARFALL_SECTOR=100 STARFALL_STEP=1660 STARFALL_SCREEN=victory STARFALL_FRAMES=240`. The latter stages the final kill, so the report counts only the level played.
 
 To compare frame times, omit `STARFALL_CAPTURE`, use a release build, and hold the driver, scene, resolution, style and frame count constant. Record the reported microseconds per frame and renderer. Software and hardware timings are not directly comparable.
+
+## Flank attacks
+
+Use `STARFALL_SCREEN=flank STARFALL_STEP=480 STARFALL_FRAMES=1` with the [capture command](#reproduce-a-scene). Check both side badges, the lower-left warning, the Viper sweeping in from the left and the Striker climbing on the right. Repeat with `STARFALL_SCREEN=boost` to check the full timer and pickup message.
+
+For a playable check, fly the first Flank Raid in Act I. Dodge by moving out of the marked row. In level 3, move off the right wall when the rear warning appears. Open Last Flight, pause, and step across the arrival. Check the warning disappears as the ship arrives in the window and both terminal looks. Repeat with reduced motion. The seeded dodge tests run without shields or launch protection.
 
 ## Interactive checks
 

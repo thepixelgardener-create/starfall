@@ -422,7 +422,11 @@ test "whole games through several sectors stay sane, in small and large skies" {
                     assert w.wave_at <= w.plan.len() && w.boss_phase <= 3
                     for f in w.foes {
                         let (width, _) = f.kind.size()
-                        assert f.x >= 0 && f.x <= (w.width - width) * CELL && f.design < BOSS_DESIGNS
+                        if f.entry_steps > 0 {
+                            assert f.x >= -width * CELL && f.x <= w.width * CELL && f.design < BOSS_DESIGNS
+                        } else {
+                            assert f.x >= 0 && f.x <= (w.width - width) * CELL && f.design < BOSS_DESIGNS
+                        }
                     }
                 }
             }
@@ -466,15 +470,24 @@ test "a squadron sweeps in one by one, lines up, fires together once and leaves"
                 // Off to one side, out of the way of the gun.
                 w.ship_x = 0
                 w.advance(Steer {})
-                assert w.foes.len() == 1 && w.foes[0].entry_steps > 0 && w.notice == "SQUADRON"
+                assert w.foes.is_empty() && w.queue.len() == 1 && w.notice == "SQUADRON"
+                assert w.queue[0].entry == (if flip { .Right } else { .Left })
+                for _ in 0..HERALD { w.advance(Steer {}) }
+                assert w.foes.len() == 1 && w.foes[0].entry_steps == SQUAD_ENTRY
                 assert w.foes[0].x < 2 * CELL || w.foes[0].x > (width - 7) * CELL
                 let volleys: u64 = 0
-                for _ in 0..148 {
+                for _ in HERALD..SQUAD_EVERY + 2 {
                     w.shots.clear()
                     let before = w.foe_shots.len()
                     w.advance(Steer {})
-                    // Between them they keep clear of each other and inside the sky.
-                    for f in w.foes { assert f.x >= 0 && f.x <= (width - 5) * CELL && f.y < w.ship_y }
+                    // Between them they keep clear of each other and inside the sky once settled.
+                    for f in w.foes {
+                        if f.entry_steps > 0 {
+                            assert f.x >= -5 * CELL && f.x <= width * CELL && f.y < w.ship_y
+                        } else {
+                            assert f.x >= 0 && f.x <= (width - 5) * CELL && f.y < w.ship_y
+                        }
+                    }
                     if w.foe_shots.len() > before {
                         volleys += 1
                         assert w.foe_shots.len() == before + 3
@@ -490,13 +503,34 @@ test "a squadron sweeps in one by one, lines up, fires together once and leaves"
                     for j in 0..i { assert (w.foes[i].x - w.foes[j].x).abs() >= 8 * CELL }
                 }
                 // The second one comes from the other side, and the wave sends no more than two.
-                w.shots.clear()
-                w.advance(Steer {})
-                w.advance(Steer {})
-                for _ in 0..148 { w.shots.clear(); w.advance(Steer {}) }
+                assert w.queue.len() == 1 && w.queue[0].entry == (if flip { .Left } else { .Right })
+                for _ in 0..SQUAD_EVERY - 3 { w.shots.clear(); w.advance(Steer {}) }
                 assert w.tallies[0].sent == size * 2
             }
         }
+    }
+}
+
+test "a squadron cannot ram a stock ship on either wall before the pilot can react" {
+    for right in [false, true] {
+        let w = calm(MIN_WIDTH, MIN_HEIGHT, 21)
+        w.sector = 51
+        w.plan = [Wave { pattern: .Squadron, steps: 300, flip: !right }]
+        w.tallies = [Tally {}]
+        // The second formation enters lower. Park at the forward limit on its arrival side.
+        w.sector_step = SQUAD_EVERY
+        w.ship_x = if right { (w.width - SHIP_WIDTH) * CELL } else { 0 }
+        w.ship_y = (w.height / 3) * CELL
+        for t in 0..HERALD + SQUAD_ENTRY {
+            // Allow half a second to react, then steer down through the entire approach.
+            w.advance(if t < 30 { Steer {} } else { Steer { y: 1 } })
+            if t < HERALD {
+                assert w.foes.is_empty() && w.queue.len() == 1
+                assert w.queue[0].entry == (if right { .Right } else { .Left })
+            }
+            assert w.hits == 0 && w.safe == 0
+        }
+        assert w.tallies[0].sent == squad_size(w.width).to_u64()
     }
 }
 
@@ -504,7 +538,7 @@ test "squadrons appear in the campaign, and wiping one out is a sweep" {
     let found = false
     for lv in 1..=TOTAL_LEVELS {
         for wv in level_script(lv) {
-            if wv.pattern == .Squadron { found = true; assert wv.steps >= SQUAD_EVERY + SQUAD_LEAVES }
+            if wv.pattern == .Squadron { found = true; assert wv.steps >= 2 * SQUAD_EVERY }
         }
     }
     assert found
@@ -611,7 +645,7 @@ test "an armada brings two cruisers and then a flagship that carries supplies" {
 
 test "Tau and Space SI squadrons fly fast strikers in shooter slots and hold their places" {
     let w = staged(.Squadron, 51, 96, 300)
-    for _ in 0..SQUAD_ENTRY + 40 { w.safe = 9; w.shots.clear(); w.advance(Steer {}) }
+    for _ in 0..HERALD + SQUAD_ENTRY + 30 { w.safe = 9; w.shots.clear(); w.advance(Steer {}) }
     let strikers: u64 = 0
     for f in w.foes {
         assert (f.kind == .Striker) == (f.squad != .Escort)
@@ -1086,4 +1120,172 @@ test "needed drops account for uncollected pickups in flight, phase shifts prese
         if d.notice == "LIVE FIRE NEXT" { saw_live_fire = true }
     }
     assert saw_live_fire && d.notice == "LIVE FIRE NEXT"
+}
+
+test "ships enter smoothly from left and right screen edges across side-entry waves" {
+    let w = calm(76, 46, 19)
+    w.sector = 2
+    w.plan = [Wave { pattern: .Lull, steps: 9999 }]
+    w.tallies = [Tally {}]
+    w.herald_edge(.Left, .Viper, 14, 24, 12, 2 * CELL, 40, 100)
+    w.herald_edge(.Right, .Striker, 16, 48, 12, 2 * CELL, 40, 100)
+    assert w.queue.len() == 2 && w.queue[0].entry == .Left && w.queue[1].entry == .Right
+    // Release both heralds and verify they start off the left/right edges, not popped inside the arena.
+    for _ in 0..HERALD {
+        w.safe = 10
+        w.shots.clear()
+        w.advance(Steer {})
+    }
+    assert w.queue.is_empty() && w.foes.len() == 2
+    assert w.foes[0].x < 0 && w.foes[0].entry_steps > 0
+    assert w.foes[1].x > (w.width - 5) * CELL && w.foes[1].entry_steps > 0
+    // Off-edge foes are excluded from Nova Bomb targets before crossing onto the playfield.
+    w.upg_bombs = 1
+    w.bombs = 1
+    w.upg_blast = MAX_UPGRADE
+    assert !w.has_targets() && !w.bomb() && w.bombs == 1
+    // After their entry sweep completes, both settle inside upper combat space with entry_steps == 0.
+    for _ in 0..44 {
+        w.safe = 10
+        w.shots.clear()
+        w.advance(Steer {})
+    }
+    for f in w.foes {
+        let (fw, _) = f.kind.size()
+        assert f.entry_steps == 0 && f.x >= 0 && f.x <= (w.width - fw) * CELL && f.y < w.ship_y
+    }
+}
+
+test "side gunners finish entering before winding up their first shot" {
+    let w = calm(MIN_WIDTH, MIN_HEIGHT, 23)
+    w.sector = 5
+    w.plan = [Wave { pattern: .Lull, steps: 300 }]
+    w.tallies = [Tally {}]
+    w.herald_edge(.Left, .Gunner, 6, 2, 6, 0, 40, 600)
+    w.herald_edge(.Right, .Gunner, 6, w.width - 9, 6, 0, 40, 600)
+    let approach = w.queue[0].sweep_steps
+    for _ in 0..HERALD + approach {
+        w.advance(Steer {})
+        assert w.foe_shots.is_empty()
+    }
+    assert w.foes.len() == 2
+    for f in w.foes { assert f.entry_steps == 0 && f.windup(w.sector) == 0 }
+    for tick in 1..=FIRES_AT {
+        w.advance(Steer {})
+        if tick < FIRES_AT { assert w.foe_shots.is_empty() }
+        if tick > FIRES_AT - WINDUP {
+            for f in w.foes { assert f.windup(w.sector) == tick + WINDUP - FIRES_AT }
+        }
+    }
+    assert w.foe_shots.len() == 2
+}
+
+test "a stock ship can dodge each Viper flank after the warning while staying put causes a ram" {
+    for size in [(MIN_WIDTH, MIN_HEIGHT), (76i64, 46i64)] {
+        for entry in [Entry.Left, .Right, .BackLeft, .BackRight] {
+            let right = entry == .Right || entry == .BackRight
+            let rear = entry == .BackLeft || entry == .BackRight
+            for dodge in [false, true] {
+                let w = calm(size.0, size.1, 23)
+                w.sector = 2
+                w.plan = [Wave { pattern: .ViperWing, steps: 300, flip: right }]
+                w.tallies = [Tally {}]
+                // Start on the threatened wall. The first Viper enters high, the third from behind.
+                w.ship_x = if right { (w.width - SHIP_WIDTH) * CELL } else { 0 }
+                if rear { w.sector_step = 144 } else { w.ship_y = (w.height / 3) * CELL }
+                w.advance(Steer {})
+                assert w.queue.len() == 1 && w.queue[0].entry == entry
+                let warning = w.queue[0]
+                let lead = if rear { BACK_HERALD } else { HERALD }
+                assert warning.at == w.sector_step + lead
+                // Allow half a second to react, then steer away with normal directional input.
+                for t in 0..(lead + warning.sweep_steps) {
+                    let steer = if !dodge || t < 30 { Steer {} }
+                        else if rear { steer_toward_col(w, w.width / 2) }
+                        else { Steer { y: 1 } }
+                    w.advance(steer)
+                    if t + 1 == lead { assert w.foes.len() == 1 && w.foes[0].kind == .Viper }
+                    if w.hits > 0 { break }
+                    assert w.safe == 0 && w.shield == 0 && w.bombs == 0
+                }
+                if dodge { assert w.hits == 0 }
+                else { assert w.hits == 1 && w.last_hazard == .Collision(.Viper) }
+            }
+        }
+    }
+}
+
+test "rear entries arrive strictly on outer left and right sides with long telegraphs and hold fire while climbing" {
+    for width in [50i64, 76, 116] {
+        // Even if caller requests a centered aim, rear entry always pins spawn column strictly to outer side.
+        let w = calm(width, 36, 23)
+        w.sector = 2
+        w.plan = [Wave { pattern: .Lull, steps: 9999 }]
+        w.tallies = [Tally {}]
+        w.ship_x = (width / 2 - 2) * CELL
+        w.herald_edge(.BackLeft, .Striker, 0, width / 2, 8, 0, 52, 120)
+        w.herald_edge(.BackRight, .Viper, 0, width / 2, 8, 0, 52, 120)
+        assert w.queue.len() == 2
+        let (sw, _) = FoeKind.Striker.size()
+        let (vw, _) = FoeKind.Viper.size()
+        assert w.queue[0].entry == .BackLeft && w.queue[0].x == back_flank_col(width, sw, false)
+        assert w.queue[1].entry == .BackRight && w.queue[1].x == back_flank_col(width, vw, true)
+        assert w.queue[0].at == w.sector_step + BACK_HERALD && w.queue[1].at == w.sector_step + BACK_HERALD
+        // Wait through the full BACK_HERALD telegraph before spawning.
+        for _ in 0..BACK_HERALD - 1 {
+            w.safe = 10
+            w.shots.clear()
+            w.advance(Steer {})
+        }
+        assert w.foes.is_empty() && w.queue.len() == 2
+        w.safe = 10
+        w.shots.clear()
+        w.advance(Steer {})
+        assert w.foes.len() == 2 && w.queue.is_empty()
+        assert w.foes[0].rear_entry && w.foes[1].rear_entry
+        // While climbing past the player's rows, they stay strictly on the outer sides and never fire.
+        for _ in 0..55 {
+            w.safe = 10
+            w.shots.clear()
+            w.advance(Steer {})
+            for f in w.foes {
+                if f.y >= w.ship_y - 4 * CELL {
+                    let (fw, _) = f.kind.size()
+                    let left_wall = f.x <= (width / 4) * CELL
+                    let right_wall = f.x + fw * CELL >= (width * 3 / 4) * CELL
+                    assert left_wall || right_wall
+                }
+                if f.entry_steps > 0 { assert w.foe_shots.is_empty() }
+            }
+        }
+        // Once settled in upper formation, entry finishes cleanly and cruising begins.
+        for f in w.foes {
+            let (fw, _) = f.kind.size()
+            assert f.entry_steps == 0 && f.x >= 0 && f.x <= (width - fw) * CELL && f.y <= 10 * CELL
+        }
+    }
+
+    // Verify campaign patterns naturally emit both side entries and outer-side-only rear entries.
+    let saw_side = false
+    let saw_rear_side = false
+    for p in [Pattern.Ambush, .ViperWing, .Pincer, .Crossfire, .Vortex] {
+        let w = calm(76, 46, 31)
+        w.sector = 12
+        w.plan = [Wave { pattern: p, steps: 320, flip: false }, Wave { pattern: .Lull, steps: 120 }]
+        w.tallies = [Tally {}, Tally {}]
+        for _ in 0..320 {
+            w.safe = 10
+            w.shots.clear()
+            w.advance(Steer {})
+            for q in w.queue {
+                if q.entry == .Left || q.entry == .Right { saw_side = true }
+                if q.entry == .BackLeft || q.entry == .BackRight {
+                    saw_rear_side = true
+                    let (fw, _) = q.kind.size()
+                    assert q.x == back_flank_col(w.width, fw, q.entry == .BackRight)
+                }
+            }
+        }
+    }
+    assert saw_side && saw_rear_side
 }

@@ -9,7 +9,7 @@
 | Run tests, captures or benchmarks | [Testing](testing.md) |
 | Build from a clean checkout | [Development](development.md) |
 | Fly a run, controls & scoring | [Player guide](playing.md) |
-| Plan the next release | [0.21 plan](plan-0.21.md) · [Shmup pitfalls](research/shmup-pitfalls.md) |
+| Catch up on 0.24 | [Release notes](playing.md#new-in-024) · [Flank tests](testing.md#flank-attacks) |
 | Explore Blood ecosystem ideas | [Research](research/blood-games.md) |
 | Submit a change | [Contributing](../CONTRIBUTING.md) |
 

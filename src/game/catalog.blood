@@ -335,7 +335,7 @@ pub fn catalog_item_spec1(tab: i32, idx: i32) -> str {
             10 => "SPEED +12% | OVERDRIVE CHARGE +15%"
             11 => "SPEED +48% | OVERDRIVE CHARGE +60%"
             12 => "5 HULL | 4 SHIELD | 5-WAY GUN | FULL NOVA"
-            13 => "10S TEMP GUN BOOST (+1 TIER + CADENCE)"
+            13 => "5S TEMP GUN BOOST (+1 TIER CAP)"
             _ => "CHARGES UNLOCKED SHIELD OR NOVA SLOTS (+60 CR FULL)"
         }
     }
@@ -370,9 +370,9 @@ pub fn catalog_item_spec1(tab: i32, idx: i32) -> str {
         return match idx {
             0 => "SYNTH: STEREO ALT-PAN PLASMA CHIRP"
             1 => "SYNTH: TIGHT LOW-MID METALLIC THUD"
-            2 => "SYNTH: FAST NOISE CRACK + SUB DROP"
-            3 => "SYNTH: LAYERED SUB + BANDPASS BURN"
-            4 => "SYNTH: DEEP SUB WAVE + STEREO DEBRIS"
+            2 => "SYNTH: 4-VARIANT CRACK / PLASMA / TEAR / POP"
+            3 => "SYNTH: 4-VARIANT MULTI-TIMBRAL DETONATION"
+            4 => "SYNTH: 4-VARIANT HEAVY SUB + STEREO DEBRIS"
             5 => "SYNTH: RESONANT ARMOR IMPACT PING"
             6 => "SYNTH: 6-STAGE CASCADING CHAIN DETONATION"
             7 => "SYNTH: MASSIVE SUB SHOCKWAVE + SWEEP"
@@ -424,7 +424,7 @@ pub fn catalog_item_spec2(tab: i32, idx: i32) -> str {
             10 => "FLARED AFTERBURNER SHROUDS + DORSAL VERNIER"
             11 => "OUTBOARD MACH NACELLES + 5-NOZZLE PLASMA DRIVE"
             12 => "MAXIMUM VALKYRIE-IX CONFIGURATION IN FULL GLORY"
-            13 => "STACKS WITH X3 COMBO BOOST; REFRESHES FOR +40 CR"
+            13 => "PAIRS WITH X3 COMBO FOR CADENCE; REFRESHES +40 CR"
             _ => "GLOWING 3D SILHOUETTES CLEAR OF NEARBY BULLETS"
         }
     }

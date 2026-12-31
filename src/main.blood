@@ -2,7 +2,7 @@
 namespace starfall
 
 /// The same as in `package.blood`.
-pub const GAME_VERSION: str = "0.23"
+pub const GAME_VERSION: str = "0.24"
 priv const FRAME_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND
 priv const USAGE: str = "Usage: starfall [option]
 
@@ -45,7 +45,7 @@ pub fn replay_dir() -> str needs { std.sys.Env } {
 pub fn replay_check_summary(r: Replay, w: World) -> str {
     let h = w.last_hazard.label(w.sector)
     let hazard = if h.is_empty() { "NONE" } else { h }
-    "SFR11 | seed ${r.seed} | act ${level_faction(w.start_level).act_roman()} | level ${level_number(w.sector)} | score ${w.score} | grazes ${w.grazes} | bosses ${w.bosses_beaten} | hazard $hazard"
+    "$VERSION | seed ${r.seed} | act ${level_faction(w.start_level).act_roman()} | level ${level_number(w.sector)} | score ${w.score} | grazes ${w.grazes} | bosses ${w.bosses_beaten} | hazard $hazard"
 }
 
 /// Reads a required CLI path operand at `next_idx`, rejecting missing, empty, or flag-like values.
@@ -56,12 +56,18 @@ priv fn next_path_arg(args: Vec<str>, next_idx: u64) -> Option<str> {
     .Some(val.clone())
 }
 
+/// Both replay commands require a recording made with the current simulation rules.
+priv fn load_cli_replay(path: str) -> Option<Replay> needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(r) = Replay.load_file(path) else {
+        std.sys.Stdio.eprintln("starfall: invalid or unreadable replay '$path' (Starfall $GAME_VERSION requires $VERSION)")
+        return .None
+    }
+    .Some(move r)
+}
+
 /// Headless deterministic verifier for `--replay-check FILE`.
 priv fn run_replay_check(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let .Some(r) = Replay.load_file(path) else {
-        std.sys.Stdio.eprintln("starfall: invalid or unreadable replay '$path'")
-        return 1
-    }
+    let .Some(r) = load_cli_replay(path) else { return 1 }
     let w = r.play()
     if !r.is_valid_playback(w) {
         std.sys.Stdio.eprintln("starfall: replay '$path' contains invalid dock actions")
@@ -135,10 +141,7 @@ pub fn main() -> u8 {
             return run_replay_check(path)
         }
         let initial_replay: Option<Replay> = if replay_file is .Some(path) {
-            let .Some(loaded) = Replay.load_file(path) else {
-                std.sys.Stdio.eprintln("starfall: invalid or unreadable replay '$path'")
-                return 1
-            }
+            let .Some(loaded) = load_cli_replay(path) else { return 1 }
             if ReplayDeck.try_open(loaded, false, true, false) is .None {
                 std.sys.Stdio.eprintln("starfall: replay '$path' contains invalid dock actions")
                 return 1

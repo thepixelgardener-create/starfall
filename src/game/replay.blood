@@ -5,7 +5,7 @@
 /// change to the rules makes old replays play out differently: bump `VERSION` with it.
 namespace starfall
 
-priv const VERSION: str = "SFR11"
+priv const VERSION: str = "SFR12"
 /// Maximum encoded replay size on disk or wire (256 KiB).
 pub const MAX_REPLAY_BYTES: u64 = 262_144
 /// Maximum number of recorded events accepted by `Replay.decode`.
@@ -689,14 +689,16 @@ priv const LOOK_FOES: i64 = 34
 /// What a hit costs the pilot, against one point for each cell it has to fly.
 priv const HIT: i64 = 10_000
 
-/// Something on its way down to the ship's rows: it is there from step `from` to `to`, and `x` cells
-/// `[x, x + width)` of it are solid. It moves sideways as `foe` or at `dx` a step.
-@derive(Copy)
-priv struct Threat { from: i64, to: i64, x: i64, width: i64, dx: i64, foe: Option<Foe> = .None, weight: i64 }
+/// Shots travel at a fixed horizontal speed. A queued flanker reserves its entry
+/// column until it spawns, when the pilot can follow its actual flight path.
+priv enum ThreatPath { Shot(i64, i64), Flank(i64), Flying(Foe) }
+
+/// A danger of the given width in the ship's rows from step `from` through `to`.
+priv struct Threat { from: i64, to: i64, width: i64, path: ThreatPath }
 
 /// Where the left of a foe will be in `t` steps, when the ship's left is then at `ship`.
 priv fn Foe.x_after(f: Foe, t: i64, ship: i64) -> i64 {
-    if f.entry_steps > 0 { return f.x + (f.aim_x - f.x) * std.num.min(t, f.entry_steps.to_i64()) / f.entry_steps.to_i64() }
+    if f.entry_steps > 0 { return entry_x_after(f, t) }
     match f.kind {
         .Weaver => {
             let at = (f.age.to_i64() + t) % 96
@@ -708,14 +710,23 @@ priv fn Foe.x_after(f: Foe, t: i64, ship: i64) -> i64 {
     }
 }
 
-/// The steps from now until something falling at `speed` with its top at `y` and `tall` high meets the
-/// ship's rows, and until it has passed them.
+/// The steps from now until something moving vertically at `speed` (down if `> 0`, up if `< 0`)
+/// with its top at `y` and `tall` high meets the ship's rows, and until it has passed them.
 priv fn meeting(ship_y: i64, y: i64, tall: i64, speed: i64) -> Option<(i64, i64)> {
     let above = ship_y - y - tall
     let below = ship_y + SHIP_HEIGHT * CELL - y
-    if below <= 0 { return .None }
-    if speed <= 0 { return if above <= 0 { .Some((0, LOOK_FOES)) } else { .None } }
-    .Some((std.num.max(above, 0) / speed, below / speed + 1))
+    if speed > 0 {
+        if below <= 0 { return .None }
+        return .Some((std.num.max(above, 0) / speed, below / speed + 1))
+    }
+    if speed < 0 {
+        if above >= 0 { return .None }
+        let climb = -speed
+        let dist_enter = y - (ship_y + SHIP_HEIGHT * CELL)
+        let dist_leave = y + tall - ship_y
+        return .Some((std.num.max(dist_enter, 0) / climb, dist_leave / climb + 1))
+    }
+    if above <= 0 && below > 0 { .Some((0, LOOK_FOES)) } else { .None }
 }
 
 priv fn threats(w: World) -> Vec<Threat> {
@@ -724,14 +735,25 @@ priv fn threats(w: World) -> Vec<Threat> {
         if s.guide != 0 { continue }
         // A row of slack above, for a shot part way into its cell.
         if meeting(w.ship_y, s.y, CELL, s.dy) is .Some(when) {
-            if when.0 <= LOOK_SHOTS { found.push(Threat { from: when.0, to: when.1, x: s.x, width: CELL, dx: s.dx, weight: HIT }) }
+            if when.0 <= LOOK_SHOTS { found.push(Threat { from: when.0, to: when.1, width: CELL, path: .Shot(s.x, s.dx) }) }
         }
     }
     for f in w.foes {
         let (width, height) = f.kind.size()
-        let speed = if f.stay > 0 && f.y >= f.hold { 0 } else { f.dy }
+        let speed = if f.entry_steps > 0 {
+            let avg = (f.aim_y - f.y) / f.entry_steps.to_i64()
+            if avg != 0 { avg } else { f.dy }
+        } else if f.stay > 0 && f.y >= f.hold { 0 } else { f.dy }
         if meeting(w.ship_y, f.y, height * CELL, speed) is .Some(when) {
-            if when.0 <= LOOK_FOES { found.push(Threat { from: when.0, to: when.1, x: f.x, width: width * CELL, dx: 0, foe: .Some(f), weight: HIT }) }
+            if when.0 <= LOOK_FOES { found.push(Threat { from: when.0, to: when.1, width: width * CELL, path: .Flying(f) }) }
+        }
+    }
+    for p in w.queue {
+        if p.entry != .BackLeft && p.entry != .BackRight { continue }
+        let wait = if p.at > w.sector_step { (p.at - w.sector_step).to_i64() } else { 0 }
+        if wait <= LOOK_FOES {
+            let (width, _) = p.kind.size()
+            found.push(Threat { from: wait, to: wait + 28, width: width * CELL, path: .Flank(p.x * CELL) })
         }
     }
     found
@@ -743,16 +765,20 @@ priv fn danger(from: i64, goal: i64, dangers: [Threat], cap: i64) -> i64 {
     let cost: i64 = 0
     for d in dangers {
         // Shots only hurt the middle of the ship, foes any part of it.
-        let (left, right) = if d.foe is .Some(_) { (0i64, SHIP_WIDTH * CELL) } else { (2 * CELL, 3 * CELL) }
+        let (left, right) = if d.path is .Shot(_, _) { (2 * CELL, 3 * CELL) } else { (0i64, SHIP_WIDTH * CELL) }
         let worst: i64 = 0
         // Its way through the ship's rows, a few steps at a time.
         let t = d.from
         while t <= d.to {
             let ship = from + std.num.clamp(goal - from, -CELL * t, CELL * t)
-            let x = if d.foe is .Some(f) { f.x_after(t, ship) } else { d.x + d.dx * t }
+            let x = match d.path {
+                .Shot(start, dx) => start + dx * t
+                .Flank(start) => start
+                .Flying(f) => f.x_after(t, ship)
+            }
             let gap = std.num.max(ship + left - (x + d.width), x - (ship + right))
             // Sooner is worse: a later one may still be dodged, or shot.
-            let price = if gap < CELL / 2 { d.weight - t * 60 } else if gap < 2 * CELL { 40 - t / 4 } else { 0 }
+            let price = if gap < CELL / 2 { HIT - t * 60 } else if gap < 2 * CELL { 40 - t / 4 } else { 0 }
             worst = std.num.max(worst, price)
             t += 3
         }

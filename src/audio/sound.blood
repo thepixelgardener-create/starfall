@@ -60,7 +60,7 @@ pub struct Mixer {
     graze_left: u64 = 0, graze_step: u64 = 0
     music_gain: f32 = 0.0, fx_gain: f32 = 0.0
     heartbeat: f32 = 1.0, duck: f32 = 0.0
-    random: u64 = 113, gun_flip: u64 = 0
+    random: u64 = 113, gun_flip: u64 = 0, blast_variant: u64 = 0
     breakup_stage: u64 = 6, breakup_wait: u64 = 0, breakup_pan: f32 = 0.0
 }
 
@@ -98,37 +98,111 @@ pub fn Mixer.new() -> Mixer {
     }
 }
 
-/// A short pressure wave and hot powder crack lead the much longer stereo burn.
+/// Picks a seeded explosion archetype (`0..4`) that never repeats the previous detonation.
 @budget(max_heap_allocs: 0)
-priv fn Mixer.sfx_blast(mut m: Mixer, sub_hi: f32, sub_lo: f32, gain: f32, pan: f32, dur_ms: f32, delay_ms: f32, width: f32) {
-    // Keep the drop close to mono. Its first few cycles carry the punch on small speakers.
-    m.sfx.layer(.Sine, .LowPass, sub_hi, sub_lo, dur_ms * 0.125, 480.0, 115.0, 0.84,
-        gain * 0.90, 0.0, dur_ms * 0.78, 1.0, delay_ms, 2.0, 0.055, 0.0, 2.25, 0.035)
-    m.sfx.layer(.Noise, .BandPass, 0.0, 0.0, 1.0, 4600.0, 720.0, 1.55,
-        gain * 0.82, pan, 25.0, 0.5, delay_ms, 1.0, 0.0, 1.0, 2.9, 0.14)
-    m.sfx.layer(.Sine, .LowPass, 760.0, 128.0, 5.5, 1800.0, 280.0, 1.7,
-        gain * 0.61, pan * 0.62, 42.0, 0.6, delay_ms, 1.73, 0.16, 0.18, 2.7, 0.12)
-
-    let pl = audio.clamp_f32(pan - width, -0.88, 0.88)
-    let pr = audio.clamp_f32(pan + width, -0.88, 0.88)
-    m.sfx.layer(.Noise, .LowPass, 0.0, 0.0, 1.0, 5200.0, 140.0, 1.28,
-        gain * 0.415, pl, dur_ms, 2.2, delay_ms + 2.0, 1.0, 0.0, 1.0, 2.6, 0.26)
-    m.sfx.layer(.Noise, .LowPass, 0.0, 0.0, 1.0, 4370.0, 165.0, 1.4,
-        gain * 0.415, pr, dur_ms * 1.12, 3.5, delay_ms + 8.0, 1.0, 0.0, 1.0, 2.4, 0.30)
+priv fn Mixer.next_blast_style(mut m: Mixer) -> u64 {
+    let r = audio.rng_bipolar(mut m.random)
+    let step: u64 = if r < -0.333 { 1 } else if r < 0.333 { 2 } else { 3 }
+    m.blast_variant = (m.blast_variant + step) % 4
+    m.blast_variant
 }
 
-priv fn Mixer.debris(mut m: Mixer, pan: f32, gain: f32, count: u64) {
+/// Multi-timbral zero-alloc explosion synthesizer across four distinct archetypes so rapid kills
+/// never sound monotonous: (0) powder crack + wide fireball, (1) plasma core rupture,
+/// (2) heavy metallic hull tear, (3) concussive double-pop fuel detonation.
+@budget(max_heap_allocs: 0)
+priv fn Mixer.sfx_blast_styled(mut m: Mixer, style: u64, sub_hi: f32, sub_lo: f32, gain: f32, pan: f32, dur_ms: f32, delay_ms: f32, width: f32) {
+    let j1 = audio.rng_bipolar(mut m.random)
+    let j2 = audio.rng_bipolar(mut m.random)
+    let p_var = 1.0 + j1 * 0.12
+    let d_var = 1.0 + j2 * 0.10
+    let c_var = 1.0 + j2 * 0.15
+    let sh = sub_hi * p_var
+    let sl = sub_lo * p_var
+    let dur = dur_ms * d_var
+    let pl = audio.clamp_f32(pan - width, -0.88, 0.88)
+    let pr = audio.clamp_f32(pan + width, -0.88, 0.88)
+
+    match style % 4 {
+        1 => {
+            // 1. Plasma core rupture: tight sub punch, high-voltage arc snap, FM reactor ring-down & ionized fizz.
+            m.sfx.layer(.Sine, .LowPass, sh * 1.16, sl * 0.96, dur * 0.095, 520.0, 120.0, 0.88,
+                gain * 0.88, 0.0, dur * 0.74, 1.0, delay_ms, 2.0, 0.085, 0.0, 2.3, 0.04)
+            m.sfx.layer(.Pulse, .BandPass, 2350.0 * p_var, 320.0 * p_var, 18.0, 5600.0 * c_var, 680.0, 2.05,
+                gain * 0.76, pan, 30.0, 0.5, delay_ms, 1.0, 0.0, 0.42, 2.75, 0.16)
+            m.sfx.layer(.Sine, .BandPass, 1080.0 * p_var, 195.0 * p_var, 20.0, 2600.0 * c_var, 390.0, 2.2,
+                gain * 0.58, pan * 0.65, 62.0, 0.6, delay_ms, 2.41, 0.62, 0.20, 2.55, 0.18)
+            m.sfx.layer(.Noise, .BandPass, 0.0, 0.0, 1.0, 6200.0 * c_var, 340.0, 1.18,
+                gain * 0.42, pl, dur * 0.88, 2.0, delay_ms + 2.0, 1.0, 0.0, 1.0, 2.5, 0.28)
+            m.sfx.layer(.Noise, .LowPass, 0.0, 0.0, 1.0, 4100.0 * c_var, 195.0, 1.35,
+                gain * 0.40, pr, dur * 1.02, 3.0, delay_ms + 7.0, 1.0, 0.0, 1.0, 2.35, 0.30)
+        }
+        2 => {
+            // 2. Heavy armor crunch / metallic hull rip: weighted sub boom, crisp shrapnel crack & gritty saw tear.
+            m.sfx.layer(.Sine, .LowPass, sh * 0.92, sl * 0.88, dur * 0.15, 440.0, 105.0, 0.86,
+                gain * 0.93, 0.0, dur * 0.82, 1.0, delay_ms, 2.0, 0.05, 0.0, 2.4, 0.035)
+            m.sfx.layer(.Noise, .HighPass, 0.0, 0.0, 1.0, 2900.0 * c_var, 860.0, 1.25,
+                gain * 0.72, pan, 22.0, 0.5, delay_ms, 1.0, 0.0, 1.0, 2.85, 0.15)
+            m.sfx.layer(.Saw, .LowPass, 440.0 * p_var, 74.0 * p_var, 26.0, 1920.0 * c_var, 220.0, 1.95,
+                gain * 0.58, pan * 0.58, 76.0, 0.7, delay_ms, 1.0, 0.0, 0.26, 2.65, 0.14)
+            m.sfx.layer(.Noise, .LowPass, 0.0, 0.0, 1.0, 3900.0 * c_var, 120.0, 1.35,
+                gain * 0.43, pl, dur * 1.05, 2.4, delay_ms + 3.0, 1.0, 0.0, 1.0, 2.65, 0.25)
+            m.sfx.layer(.Noise, .LowPass, 0.0, 0.0, 1.0, 3250.0 * c_var, 140.0, 1.45,
+                gain * 0.41, pr, dur * 1.16, 4.0, delay_ms + 11.0, 1.0, 0.0, 1.0, 2.45, 0.28)
+        }
+        3 => {
+            // 3. Concussive double-pop / secondary fuel detonation: quick breach snap into hotter secondary burst.
+            let second_dly = delay_ms + 22.0 + (j1 + 1.0) * 7.0
+            let sweep: f32 = if j2 < 0.0 { 0.22 } else { -0.22 }
+            m.sfx.layer(.Sine, .LowPass, sh * 1.06, sl, dur * 0.115, 500.0, 118.0, 0.85,
+                gain * 0.88, 0.0, dur * 0.76, 1.0, delay_ms, 2.0, 0.06, 0.0, 2.25, 0.04)
+            m.sfx.layer(.Noise, .BandPass, 0.0, 0.0, 1.0, 5200.0 * c_var, 960.0, 1.7,
+                gain * 0.80, pan, 19.0, 0.5, delay_ms, 1.0, 0.0, 1.0, 2.9, 0.13)
+            m.sfx.layer(.Sine, .BandPass, 890.0 * p_var, 152.0 * p_var, 14.0, 2750.0 * c_var, 320.0, 1.9,
+                gain * 0.66, pan * 0.72, 54.0, 0.6, second_dly, 1.93, 0.38, 0.28, 2.7, 0.16)
+            m.sfx.layer(.Noise, .LowPass, 0.0, 0.0, 1.0, 5400.0 * c_var, 155.0, 1.25,
+                gain * 0.415, pl, dur * 0.94, 2.0, delay_ms + 3.0, 1.0, 0.0, 1.0, 2.55, 0.26, false, sweep)
+            m.sfx.layer(.Noise, .LowPass, 0.0, 0.0, 1.0, 4150.0 * c_var, 180.0, 1.38,
+                gain * 0.405, pr, dur * 1.08, 3.2, second_dly, 1.0, 0.0, 1.0, 2.4, 0.30, false, -sweep)
+        }
+        _ => {
+            // 0. Classic powder crack + wide stereo fireball burn.
+            m.sfx.layer(.Sine, .LowPass, sh, sl, dur * 0.125, 480.0, 115.0, 0.84,
+                gain * 0.90, 0.0, dur * 0.78, 1.0, delay_ms, 2.0, 0.055, 0.0, 2.25, 0.035)
+            m.sfx.layer(.Noise, .BandPass, 0.0, 0.0, 1.0, 4600.0 * c_var, 720.0, 1.55,
+                gain * 0.82, pan, 25.0, 0.5, delay_ms, 1.0, 0.0, 1.0, 2.9, 0.14)
+            m.sfx.layer(.Sine, .LowPass, 760.0 * p_var, 128.0 * p_var, 5.5, 1800.0 * c_var, 280.0, 1.7,
+                gain * 0.61, pan * 0.62, 42.0, 0.6, delay_ms, 1.73, 0.16, 0.18, 2.7, 0.12)
+            m.sfx.layer(.Noise, .LowPass, 0.0, 0.0, 1.0, 5200.0 * c_var, 140.0, 1.28,
+                gain * 0.415, pl, dur, 2.2, delay_ms + 2.0, 1.0, 0.0, 1.0, 2.6, 0.26)
+            m.sfx.layer(.Noise, .LowPass, 0.0, 0.0, 1.0, 4370.0 * c_var, 165.0, 1.4,
+                gain * 0.415, pr, dur * 1.12, 3.5, delay_ms + 8.0, 1.0, 0.0, 1.0, 2.4, 0.30)
+        }
+    }
+}
+
+/// Classic pressure wave and stereo burn blast (used for Nova Bombs, ship loss, and sector warp).
+@budget(max_heap_allocs: 0)
+priv fn Mixer.sfx_blast(mut m: Mixer, sub_hi: f32, sub_lo: f32, gain: f32, pan: f32, dur_ms: f32, delay_ms: f32, width: f32) {
+    m.sfx_blast_styled(0, sub_hi, sub_lo, gain, pan, dur_ms, delay_ms, width)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn Mixer.debris(mut m: Mixer, pan: f32, gain: f32, count: u64, style: u64 = 0) {
     let offsets: [f32; 4] = [55.0, 91.0, 163.0, 230.0]
+    let base_f: f32 = match style % 4 { 1 => 2750.0, 2 => 1680.0, 3 => 2420.0, _ => 2250.0 }
+    let fm_r: f32 = match style % 4 { 1 => 2.38, 2 => 1.37, 3 => 1.85, _ => 1.61 }
     for i in 0..count {
         let jitter = audio.rng_bipolar(mut m.random)
         let side = pan * 0.6 + (if i % 2 == 0 { 0.46 } else { -0.46 })
-        // Alternating hot fragments and pitched ricochets. Pan out from the impact.
-        let f = 2250.0 + 540.0 * jitter
+        // Alternating hot fragments and pitched ricochets, tinted by explosion archetype.
+        let f = base_f + 560.0 * jitter
         let travel: f32 = if i % 2 == 0 { 0.35 } else { -0.35 }
-        m.sfx.layer(if i % 2 == 0 { .Sine } else { .Noise }, .BandPass,
+        let wave: SfxWave = if (i + style) % 2 == 0 { .Sine } else { .Noise }
+        m.sfx.layer(wave, .BandPass,
             f, f * 0.48, 24.0, 4400.0 + jitter * 1150.0, 920.0, 1.95,
             gain / (1.0 + 0.27 * i.to_f32()), side, 48.0 + jitter * 16.0, 0.7,
-            offsets[i] + jitter * 9.0, 1.61, 0.27, 0.58, 2.1, 0.31, false, travel)
+            offsets[i] + jitter * 9.0, fm_r, 0.27, 0.58, 2.1, 0.31, false, travel)
     }
 }
 
@@ -140,9 +214,10 @@ priv fn Mixer.advance_breakup(mut m: Mixer) {
         let i = m.breakup_stage
         let f = i.to_f32()
         let pan = m.breakup_pan + (if i % 2 == 0 { -0.44 } else { 0.44 })
-        m.sfx_blast(133.0 - f * 7.0, 36.0 - f * 2.4, 0.225 + f * 0.023, pan,
+        let style = (m.blast_variant + i) % 4
+        m.sfx_blast_styled(style, 133.0 - f * 7.0, 36.0 - f * 2.4, 0.225 + f * 0.023, pan,
             310.0 + f * 71.0, 0.0, 0.38)
-        if i == 2 || i == 5 { m.debris(pan, 0.12, 2) }
+        if i == 2 || i == 5 { m.debris(pan, 0.12, 2, style) }
         m.breakup_stage += 1
         m.breakup_wait = (113 + i * 36) * 48
     }
@@ -202,16 +277,19 @@ pub fn Mixer.trigger(mut m: Mixer, e: SoundEvent, duck_scale: f32 = 1.0) {
                 if heavy { 0.072 } else { 0.136 }, p, 55.0, 0.7, 0.0, 2.76, 0.23, 0.1, 1.5, 0.24, false, toward * 0.31 * velocity)
         }
         .Small => {
-            m.sfx_blast(145.0 * pitch, 36.0 * pitch, 0.255, p, 198.0, 0.0, 0.26)
-            m.debris(p, 0.081, 1)
+            let style = m.next_blast_style()
+            m.sfx_blast_styled(style, 145.0 * pitch, 36.0 * pitch, 0.255, p, 198.0, 0.0, 0.26)
+            m.debris(p, 0.081, 1, style)
         }
         .Medium => {
-            m.sfx_blast(118.0 * pitch, 29.0 * pitch, 0.31, p, 345.0, 0.0, 0.36)
-            m.debris(p, 0.142, 2)
+            let style = m.next_blast_style()
+            m.sfx_blast_styled(style, 118.0 * pitch, 29.0 * pitch, 0.31, p, 345.0, 0.0, 0.36)
+            m.debris(p, 0.142, 2, style)
         }
         .Large => {
-            m.sfx_blast(98.0 * pitch, 24.0 * pitch, 0.37, p, 550.0, 0.0, 0.48)
-            m.debris(p, 0.19, 4)
+            let style = m.next_blast_style()
+            m.sfx_blast_styled(style, 98.0 * pitch, 24.0 * pitch, 0.37, p, 550.0, 0.0, 0.48)
+            m.debris(p, 0.19, 4, style)
         }
         .Breakup => {
             m.sfx.cinema.strike(.Breakup, p * 0.5 - 0.36, m.random)
